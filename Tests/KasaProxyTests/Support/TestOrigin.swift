@@ -323,3 +323,52 @@ final class SilentServer {
         try? self.channel.close().wait()
     }
 }
+
+/// A server that is not HTTP: it reads until the client stops sending, then
+/// sends everything back behind a greeting and hangs up. Only a relay that
+/// passes on the end of one direction while keeping the other open gets an
+/// answer out of it.
+final class EchoAfterEndServer {
+    let port: Int
+    private let channel: Channel
+
+    init(group: EventLoopGroup) throws {
+        self.channel = try ServerBootstrap(group: group)
+            .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(Handler())
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .wait()
+        self.port = self.channel.localAddress?.port ?? 0
+    }
+
+    func stop() {
+        try? self.channel.close().wait()
+    }
+
+    private final class Handler: ChannelInboundHandler {
+        typealias InboundIn = ByteBuffer
+        typealias OutboundOut = ByteBuffer
+
+        private var received = ByteBuffer()
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            var buffer = self.unwrapInboundIn(data)
+            self.received.writeBuffer(&buffer)
+        }
+
+        func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+            guard case .some(.inputClosed) = event as? ChannelEvent else { return }
+            var reply = context.channel.allocator.buffer(capacity: self.received.readableBytes + 16)
+            reply.writeString("you said: ")
+            reply.writeBuffer(&self.received)
+            context.writeAndFlush(self.wrapOutboundOut(reply)).assumeIsolated().whenComplete { _ in
+                context.close(promise: nil)
+            }
+        }
+    }
+}

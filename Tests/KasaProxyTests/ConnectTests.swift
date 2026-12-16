@@ -51,6 +51,23 @@ final class ConnectTests: ProxyTestCase {
         XCTAssertEqual(TestOrigin.digest(try Data(contentsOf: URL(fileURLWithPath: output))), TestOrigin.digest(upload))
     }
 
+    func testTunnelPassesOnBytesSentAheadAndTheEndOfOneDirection() throws {
+        // Not TLS and not HTTP inside the tunnel: the proxy must not care.
+        // The payload is sent in one piece with the CONNECT, before the
+        // proxy has answered, and the server answers only after it has seen
+        // the client's end of stream.
+        self.policy.onConnect { _ in .tunnel }
+        let server = try EchoAfterEndServer(group: self.group)
+        defer { server.stop() }
+
+        let client = try RawClient(port: self.proxyPort)
+        client.send("CONNECT 127.0.0.1:\(server.port) HTTP/1.1\r\nHost: 127.0.0.1:\(server.port)\r\n\r\n\u{0}\u{1}not http")
+        XCTAssertEqual(client.read(until: "\r\n\r\n"), "HTTP/1.1 200 Connection Established\r\n\r\n")
+        client.send(", and more")
+        client.endOutput()
+        XCTAssertEqual(client.readToEnd(), "you said: \u{0}\u{1}not http, and more")
+    }
+
     func testMissingTokenIsAnsweredWith407WhenThePolicyDeniesIt() throws {
         self.policy.onConnect { connect in
             connect.sessionToken == nil ? .deny(status: 407, reason: "a kasa session token is required") : .intercept
@@ -154,18 +171,18 @@ final class ConnectTests: ProxyTestCase {
 
 /// A client that sends bytes exactly as given, for requests curl would
 /// never produce.
-enum RawClient {
-    /// Connects to the loopback port, sends `request`, and returns
-    /// everything received until the peer closes or stays silent.
-    static func exchange(port: Int, send request: String, readTimeout: TimeInterval = 5) throws -> String {
-        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw POSIXError(.EIO) }
-        defer { close(descriptor) }
+final class RawClient {
+    private let descriptor: Int32
+
+    /// Connects to a port on the loopback interface.
+    init(port: Int, readTimeout: TimeInterval = 5) throws {
+        self.descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard self.descriptor >= 0 else { throw POSIXError(.EIO) }
 
         var timeout = timeval(tv_sec: Int(readTimeout), tv_usec: 0)
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(self.descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var noSignal: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(self.descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
 
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -173,26 +190,66 @@ enum RawClient {
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
         let connected = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                connect(self.descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard connected == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard connected == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+            close(self.descriptor)
+            throw POSIXError(code)
+        }
+    }
 
-        let bytes = Array(request.utf8)
+    deinit {
+        close(self.descriptor)
+    }
+
+    func send(_ text: String) {
+        let bytes = Array(text.utf8)
         var sent = 0
         while sent < bytes.count {
-            let count = bytes[sent...].withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+            let count = bytes[sent...].withUnsafeBytes { write(self.descriptor, $0.baseAddress, $0.count) }
             guard count > 0 else { break }
             sent += count
         }
+    }
 
+    /// Shuts down the sending direction, as a client does that has nothing
+    /// more to say but still wants the answer.
+    func endOutput() {
+        shutdown(self.descriptor, SHUT_WR)
+    }
+
+    /// Reads until `marker` has been seen, the peer closes, or the peer
+    /// stays silent for the read timeout.
+    func read(until marker: String) -> String {
+        var received: [UInt8] = []
+        var byte: UInt8 = 0
+        let wanted = Array(marker.utf8)
+        while Darwin.read(self.descriptor, &byte, 1) == 1 {
+            received.append(byte)
+            if received.count >= wanted.count, received.suffix(wanted.count).elementsEqual(wanted) { break }
+        }
+        return String(decoding: received, as: UTF8.self)
+    }
+
+    /// Reads until the peer closes or stays silent for the read timeout.
+    func readToEnd() -> String {
         var received: [UInt8] = []
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
         while true {
-            let count = read(descriptor, &buffer, buffer.count)
+            let count = Darwin.read(self.descriptor, &buffer, buffer.count)
             guard count > 0 else { break }
             received.append(contentsOf: buffer[..<count])
         }
         return String(decoding: received, as: UTF8.self)
+    }
+
+    /// Connects, sends `request`, and returns everything received until the
+    /// peer closes or stays silent.
+    static func exchange(port: Int, send request: String, readTimeout: TimeInterval = 5) throws -> String {
+        let client = try RawClient(port: port, readTimeout: readTimeout)
+        client.send(request)
+        return client.readToEnd()
     }
 }
