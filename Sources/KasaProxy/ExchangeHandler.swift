@@ -61,8 +61,8 @@ final class ExchangeHandler: ChannelDuplexHandler {
         /// another one.
         let mustClose: Bool
         var evaluation: Task<Void, Never>?
-        /// `evaluate` answered `.forward`: `completed` is owed.
-        var forwarded = false
+        /// `evaluate` has returned its verdict: `completed` is owed.
+        var evaluated = false
         var completionReported = false
         /// Method of the request as sent to the origin.
         var originMethod: HTTPMethod = .GET
@@ -395,7 +395,9 @@ final class ExchangeHandler: ChannelDuplexHandler {
         let handler = NIOLoopBound(self, eventLoop: eventLoop)
         exchange.evaluation = Task {
             let verdict = await policy.evaluate(policyHead, connection: connection)
-            eventLoop.execute { handler.value.receive(verdict, for: id) }
+            eventLoop.execute {
+                handler.value.receive(verdict, for: id, head: policyHead, connection: connection)
+            }
         }
     }
 
@@ -404,16 +406,27 @@ final class ExchangeHandler: ChannelDuplexHandler {
         return lowered == "proxy-authorization" || lowered == "proxy-connection"
     }
 
-    private func receive(_ verdict: ProxyRequestVerdict, for id: UInt64) {
-        guard case .evaluating = self.state, let exchange = self.exchange, exchange.id == id else { return }
+    private func receive(
+        _ verdict: ProxyRequestVerdict,
+        for id: UInt64,
+        head: ProxyRequestHead,
+        connection: ProxyConnection
+    ) {
+        guard case .evaluating = self.state, let exchange = self.exchange, exchange.id == id else {
+            // The client left while the policy was deciding. The policy was
+            // asked, so it is told how it ended, now that it has answered.
+            self.runtime.policy.completed(head, status: nil, connection: connection)
+            self.runtime.emit(.request(host: head.host, port: head.port, status: nil))
+            return
+        }
         exchange.evaluation = nil
+        exchange.evaluated = true
 
         switch verdict {
         case .deny(let status, let reason):
             self.answer(status: (400...599).contains(status) ? status : 403, reason: reason)
 
         case .forward(let rewritten, let redact):
-            exchange.forwarded = true
             guard let request = self.originRequest(from: rewritten, redact: redact, for: exchange) else {
                 return self.answer(
                     status: 502,
@@ -506,12 +519,14 @@ final class ExchangeHandler: ChannelDuplexHandler {
         // head onto the wire. The connect timeout of the bootstrap covers
         // only the first of the three.
         let id = exchange.id
-        exchange.deadline = context.eventLoop.assumeIsolated().scheduleTask(
-            in: TimeAmount(seconds: self.runtime.configuration.connectTimeout)
-        ) { [weak self] in
-            guard let self, let exchange = self.exchange, exchange.id == id else { return }
-            exchange.deadline = nil
-            self.originFailed(.connectTimeout)
+        let timeout = self.runtime.configuration.connectTimeout
+        if timeout > 0 {
+            exchange.deadline = context.eventLoop.assumeIsolated().scheduleTask(in: TimeAmount(seconds: timeout)) {
+                [weak self] in
+                guard let self, let exchange = self.exchange, exchange.id == id else { return }
+                exchange.deadline = nil
+                self.originFailed(.connectTimeout)
+            }
         }
 
         OriginHandler.connect(
@@ -864,7 +879,7 @@ final class ExchangeHandler: ChannelDuplexHandler {
     }
 
     private func reportCompletion(of exchange: Exchange) {
-        guard exchange.forwarded, !exchange.completionReported, let head = exchange.policyHead else { return }
+        guard exchange.evaluated, !exchange.completionReported, let head = exchange.policyHead else { return }
         exchange.completionReported = true
         self.runtime.policy.completed(head, status: exchange.status, connection: exchange.connection)
         self.runtime.emit(.request(host: head.host, port: head.port, status: exchange.status))
@@ -897,12 +912,14 @@ final class ExchangeHandler: ChannelDuplexHandler {
         let flushed = context.eventLoop.makePromise(of: Void.self)
         flushed.futureResult.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
         context.writeAndFlush(self.wrapOutboundOut(.body(context.channel.allocator.buffer(capacity: 0))), promise: flushed)
+        self.resumeReading()
     }
 
     /// Closes at once.
     private func abort() {
         self.context?.close(promise: nil)
         self.tearDown()
+        self.resumeReading()
     }
 
     private func cancelTimers() {

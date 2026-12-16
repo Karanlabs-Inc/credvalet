@@ -31,6 +31,8 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     private let encoder: ClientResponseEncoder
     private var state: State = .waiting
     private var decision: Task<Void, Never>?
+    /// Closes a connection on which no request ever arrives.
+    private var firstRequestTimer: Scheduled<Void>?
 
     init(runtime: ProxyRuntime, decoder: ByteToMessageHandler<HTTPRequestDecoder>, encoder: ClientResponseEncoder) {
         self.runtime = runtime
@@ -38,10 +40,27 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
         self.encoder = encoder
     }
 
+    func handlerAdded(context: ChannelHandlerContext) {
+        let timeout = self.runtime.configuration.clientIdleTimeout
+        guard timeout > 0 else { return }
+        self.firstRequestTimer = context.eventLoop.assumeIsolated().scheduleTask(in: TimeAmount(seconds: timeout)) {
+            [weak self] in
+            guard let self, case .waiting = self.state else { return }
+            context.close(promise: nil)
+        }
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.firstRequestTimer?.cancel()
+        self.firstRequestTimer = nil
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch self.state {
         case .waiting:
             guard case .head(let head) = self.unwrapInboundIn(data) else { return }
+            self.firstRequestTimer?.cancel()
+            self.firstRequestTimer = nil
             if head.method == .CONNECT {
                 self.beginConnect(head, context: context)
             } else {
@@ -57,6 +76,8 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        self.firstRequestTimer?.cancel()
+        self.firstRequestTimer = nil
         self.decision?.cancel()
         self.decision = nil
         if case .passing = self.state {} else { self.state = .finished }
@@ -227,7 +248,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
             .channelOption(.socketOption(.so_keepalive), value: 1)
             .channelOption(.tcpOption(.tcp_nodelay), value: 1)
             .channelOption(.allowRemoteHalfClosure, value: true)
-            .connectTimeout(TimeAmount(seconds: runtime.configuration.connectTimeout))
+            .connectTimeout(TimeAmount(seconds: runtime.configuration.connectTimeout > 0 ? runtime.configuration.connectTimeout : 60))
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(TunnelHandler())

@@ -55,8 +55,11 @@ final class FailureTests: ProxyTestCase {
         let result = try self.curl(["--max-time", "0.5", self.originURL("/hello")])
         XCTAssertEqual(result.exitCode, 28, "curl was meant to give up")
         XCTAssertTrue(eventually { cancelled.isSet }, "the policy's task is cancelled when the client is gone")
-        XCTAssertEqual(self.origin.requests.count, 0)
-        XCTAssertEqual(self.policy.completions.count, 0, "nothing was forwarded, so nothing completed")
+        // The verdict comes too late to be acted on. The policy still hears
+        // how it ended, once, after it has answered.
+        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
+        XCTAssertNil(self.policy.completions.first?.status)
+        XCTAssertEqual(self.origin.requests.count, 0, "a verdict for a client that is gone is not carried out")
     }
 
     func testAClientThatLeavesWhileTheOriginWorksReleasesTheOriginConnection() throws {

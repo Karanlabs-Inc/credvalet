@@ -39,6 +39,14 @@ public final class InterceptingProxy: @unchecked Sendable {
         self.configuration = configuration
     }
 
+    deinit {
+        // A proxy that is dropped while running would leave its threads and
+        // its listener behind.
+        if case .running(let group, _) = self.state {
+            group.shutdownGracefully { _ in }
+        }
+    }
+
     /// Starts listening and returns the port that was bound.
     ///
     /// Throws ``ProxyError/listenAddressNotLoopback(_:)`` if the configured

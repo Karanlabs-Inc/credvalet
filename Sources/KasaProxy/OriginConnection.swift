@@ -187,10 +187,13 @@ final class OriginHandler: ChannelDuplexHandler {
         eventLoop: EventLoop,
         completion: @escaping (Result<OriginHandler, OriginFailure>) -> Void
     ) {
-        let bootstrap = ClientBootstrap(group: eventLoop)
+        var bootstrap = ClientBootstrap(group: eventLoop)
             .channelOption(.socketOption(.so_keepalive), value: 1)
             .channelOption(.tcpOption(.tcp_nodelay), value: 1)
-            .connectTimeout(TimeAmount(seconds: runtime.configuration.connectTimeout))
+        if runtime.configuration.connectTimeout > 0 {
+            bootstrap = bootstrap.connectTimeout(TimeAmount(seconds: runtime.configuration.connectTimeout))
+        }
+        bootstrap = bootstrap
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
@@ -241,7 +244,8 @@ extension TimeAmount {
     /// A time amount from seconds, kept within a range the event loop can
     /// schedule.
     init(seconds: TimeInterval) {
-        let clamped = min(max(seconds, 0.001), 86_400 * 365)
+        let longest: TimeInterval = 86_400 * 365
+        let clamped = seconds.isNaN ? longest : min(max(seconds, 0.001), longest)
         self = .nanoseconds(Int64(clamped * 1_000_000_000))
     }
 }

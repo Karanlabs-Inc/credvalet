@@ -144,6 +144,11 @@ final class InterceptionTests: ProxyTestCase {
         }
         XCTAssertEqual(self.origin.requests.count, 0)
         XCTAssertEqual(self.policy.requests.count, 0, "the policy is not asked about a request that is refused anyway")
+        XCTAssertEqual(self.policy.completions.count, 0, "and what it was not asked about does not complete")
+        XCTAssertEqual(
+            self.events.all.filter { $0 == .rejected(host: "localhost", port: self.origin.port, status: 400) }.count,
+            3
+        )
     }
 
     func testADeniedRequestGetsThePolicysStatusAndReason() throws {
@@ -158,8 +163,11 @@ final class InterceptionTests: ProxyTestCase {
         XCTAssertEqual(result.exitCode, 0, result.errors)
         XCTAssertEqual(result.text, "blocked by a rule\n403 1\nhello from the origin\n200 0\n")
         XCTAssertEqual(self.origin.requests.map(\.uri), ["/hello"])
-        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
-        XCTAssertEqual(self.policy.completions.map(\.head.path), ["/hello"], "completed is for forwarded requests")
+        // Every request the policy was asked about completes, the denied
+        // one without a status: the origin never answered it.
+        XCTAssertTrue(eventually { self.policy.completions.count == 2 })
+        XCTAssertEqual(self.policy.completions.map(\.head.path), ["/upload", "/hello"])
+        XCTAssertEqual(self.policy.completions.map(\.status), [nil, 200])
     }
 
     func testADeniedUploadStillShowsTheDenial() throws {

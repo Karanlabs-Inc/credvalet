@@ -92,10 +92,18 @@ public protocol ProxyPolicy: Sendable {
     /// task is cancelled if the client goes away while the policy is deciding.
     func evaluate(_ head: ProxyRequestHead, connection: ProxyConnection) async -> ProxyRequestVerdict
 
-    /// Called exactly once for every request that `evaluate` answered with
-    /// `.forward`, when the exchange is over. `head` is the head that was
-    /// passed to `evaluate`, not the rewritten one. `status` is the status
-    /// code of the origin's final response, or nil if none was received
-    /// (connection or TLS failure, timeout, client gone).
+    /// Called exactly once for every call of `evaluate`, after `evaluate` has
+    /// returned and the exchange is over, whatever the verdict was.
+    ///
+    /// `head` is the head that was passed to `evaluate`, not the rewritten
+    /// one. `status` is the status code of the origin's final response, or
+    /// nil if none was received: the request was denied, the origin could
+    /// not be reached or its certificate not verified, a timeout ran out, or
+    /// the client went away first.
+    ///
+    /// Requests the proxy refuses before it asks the policy (a malformed
+    /// request, a `Host` header for another host) are not reported here.
+    ///
+    /// Called on an I/O thread: it must return quickly and must not block.
     func completed(_ head: ProxyRequestHead, status: Int?, connection: ProxyConnection)
 }

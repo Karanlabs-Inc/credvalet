@@ -19,18 +19,21 @@ public struct ProxyConfiguration: Sendable {
     /// origin; leave empty otherwise.
     public var additionalTrustRootsPEM: [String] = []
 
-    /// How long connecting to an origin may take, TLS handshake included.
-    /// Running out answers `504`.
+    /// Seconds that connecting to an origin may take, TLS handshake
+    /// included. Running out answers `504`. Zero or less leaves only the
+    /// system's own connect timeout.
     public var connectTimeout: TimeInterval = 15
 
-    /// How long an origin connection may stay silent in both directions while
-    /// a request is in flight. Running out answers `504` if no response has
-    /// started, and cuts the connection otherwise. Generous by default
-    /// because a non-streaming model call can think for minutes.
+    /// Seconds an origin connection may stay silent in both directions.
+    /// Running out answers `504` if no response has started, and cuts the
+    /// connection otherwise. Generous by default because a non-streaming
+    /// model call can think for minutes. Zero or less turns it off.
     public var originIdleTimeout: TimeInterval = 600
 
-    /// How long a client connection may sit between two requests before the
-    /// proxy closes it.
+    /// Seconds a client connection may sit without a request, before the
+    /// first one or between two, before the proxy closes it. Zero or less
+    /// turns it off. There is deliberately no limit on how long the policy
+    /// may take to decide: a decision can wait for a person.
     public var clientIdleTimeout: TimeInterval = 300
 
     /// Receives connection-level events for diagnostics. Never called with
@@ -46,7 +49,9 @@ public struct ProxyConfiguration: Sendable {
 public enum ProxyEvent: Sendable, Equatable {
     /// A `CONNECT` was answered.
     case connect(host: String, port: Int, outcome: ConnectOutcome)
-    /// A forwarded request finished. `status` is nil if the origin sent none.
+    /// A request the policy was asked about is over. `status` is the status
+    /// of the origin's response, nil if there was none (the policy denied
+    /// the request, the origin could not be reached, the client left).
     case request(host: String, port: Int, status: Int?)
     /// The proxy answered a request itself: a policy denial, a malformed
     /// request, or an origin failure.
