@@ -150,7 +150,9 @@ enum SSHTools {
 
 /// Number of file descriptors this process has open.
 func openFileDescriptorCount() -> Int {
-    (0..<getdtablesize()).reduce(0) { $0 + (fcntl($1, F_GETFD) != -1 ? 1 : 0) }
+    // The table can be as large as the limit allows, which may be huge.
+    // Descriptors are handed out lowest first, so the start of it is enough.
+    (0..<min(getdtablesize(), 65_536)).reduce(0) { $0 + (fcntl($1, F_GETFD) != -1 ? 1 : 0) }
 }
 
 extension XCTestCase {
