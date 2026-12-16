@@ -1,0 +1,329 @@
+import XCTest
+@testable import KasaCore
+
+final class RefTests: XCTestCase {
+    func testParsesPlainAndURLForms() throws {
+        XCTAssertEqual(try Ref("layerten/anthropic/prod").path, "layerten/anthropic/prod")
+        XCTAssertEqual(try Ref("kasa://layerten/anthropic").path, "layerten/anthropic")
+        XCTAssertEqual(try Ref("  KASA://LayerTen/Anthropic/ ").path, "layerten/anthropic")
+        XCTAssertEqual(try Ref("a.b_c-d/1").segments, ["a.b_c-d", "1"])
+        XCTAssertEqual(try Ref("shared/openai").url, "kasa://shared/openai")
+        XCTAssertEqual(try Ref("shared/openai").name, "openai")
+    }
+
+    func testRejectsBadRefs() {
+        for bad in ["", "/", "a//b", "a/../b", "a/./b", "has space", "ünïcode", "a/-b", "a/b?c",
+                    String(repeating: "a", count: 201), "a/b/c/d/e/f/g/h/i"] {
+            XCTAssertThrowsError(try Ref(bad), "'\(bad)' should be rejected")
+        }
+    }
+
+    func testSlugFoldsWhatPeopleType() {
+        XCTAssertEqual(Ref.slug("Karya Emlak"), "karya-emlak")
+        XCTAssertEqual(Ref.slug("Fısıltı İşitme"), "fisilti-isitme")
+        XCTAssertEqual(Ref.slug("  --My_App!! "), "my-app")
+        XCTAssertEqual(Ref.slug("çğıöşü"), "cgiosu")
+    }
+
+    func testCodableRoundTrip() throws {
+        let ref = try Ref("a/b")
+        let data = try JSONEncoder().encode([ref])
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "[\"a\\/b\"]")
+        XCTAssertEqual(try JSONDecoder().decode([Ref].self, from: data), [ref])
+        XCTAssertThrowsError(try JSONDecoder().decode([Ref].self, from: Data("[\"a b\"]".utf8)))
+    }
+
+    func testSecretPointer() throws {
+        let pointer = try SecretPointer("kasa://db/main#password")
+        XCTAssertEqual(pointer.ref.path, "db/main")
+        XCTAssertEqual(pointer.field, "password")
+        XCTAssertEqual(pointer.description, "kasa://db/main#password")
+        XCTAssertNil(try SecretPointer("db/main").field)
+        XCTAssertThrowsError(try SecretPointer("db/main#"))
+        XCTAssertTrue(SecretPointer.looksLikeReference("kasa://x"))
+        XCTAssertFalse(SecretPointer.looksLikeReference("https://x"))
+    }
+}
+
+final class HostPatternTests: XCTestCase {
+    func testExactHostMeansHTTPSOnDefaultPort() throws {
+        let pattern = try HostPattern("api.example.com")
+        XCTAssertTrue(pattern.matches(scheme: "https", host: "api.example.com", port: nil))
+        XCTAssertTrue(pattern.matches(scheme: "https", host: "API.Example.com.", port: 443))
+        XCTAssertFalse(pattern.matches(scheme: "http", host: "api.example.com", port: nil))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "api.example.com", port: 8443))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "evil-api.example.com", port: nil))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "api.example.com.evil.com", port: nil))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "example.com", port: nil))
+    }
+
+    func testWildcardMatchesSubdomainsOnly() throws {
+        let pattern = try HostPattern("*.supabase.co")
+        XCTAssertTrue(pattern.matches(scheme: "https", host: "abc.supabase.co", port: nil))
+        XCTAssertTrue(pattern.matches(scheme: "https", host: "a.b.supabase.co", port: nil))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "supabase.co", port: nil))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "notsupabase.co", port: nil))
+        XCTAssertFalse(pattern.matches(scheme: "https", host: "abc.supabase.co.evil.com", port: nil))
+    }
+
+    func testPortsAndSchemes() throws {
+        let custom = try HostPattern("internal.example.com:8443")
+        XCTAssertTrue(custom.matches(scheme: "https", host: "internal.example.com", port: 8443))
+        XCTAssertFalse(custom.matches(scheme: "https", host: "internal.example.com", port: nil))
+        XCTAssertEqual(custom.description, "internal.example.com:8443")
+
+        let local = try HostPattern("http://127.0.0.1:3000")
+        XCTAssertTrue(local.matches(scheme: "http", host: "127.0.0.1", port: 3000))
+        XCTAssertFalse(local.matches(scheme: "https", host: "127.0.0.1", port: 3000))
+        XCTAssertEqual(local.description, "http://127.0.0.1:3000")
+
+        let v6 = try HostPattern("http://[::1]:8080")
+        XCTAssertTrue(v6.matches(scheme: "http", host: "[::1]", port: 8080))
+        XCTAssertEqual(v6.description, "http://[::1]:8080")
+    }
+
+    func testRejectsBroadOrUnsafePatterns() {
+        for bad in ["", "*", "*.com", "a.*.com", "api.*", "http://api.example.com", "http://127.evil.com",
+                    "ftp://example.com", "example.com/path", "user@example.com", "example.com:0",
+                    "example.com:99999", "exa mple.com"] {
+            XCTAssertThrowsError(try HostPattern(bad), "'\(bad)' should be rejected")
+        }
+    }
+
+    func testLoopbackDetectionLooksAtTheWholeAddress() {
+        XCTAssertTrue(HostPattern.isLoopback("localhost"))
+        XCTAssertTrue(HostPattern.isLoopback("127.0.0.1"))
+        XCTAssertTrue(HostPattern.isLoopback("127.1.2.3"))
+        XCTAssertTrue(HostPattern.isLoopback("::1"))
+        XCTAssertFalse(HostPattern.isLoopback("127.0.0.1.evil.com"))
+        XCTAssertFalse(HostPattern.isLoopback("127.evil.com"))
+        XCTAssertFalse(HostPattern.isLoopback("127.0.0.256"))
+        XCTAssertFalse(HostPattern.isLoopback("localhost.evil.com"))
+    }
+}
+
+final class AuthRecipeTests: XCTestCase {
+    func testTemplateRendering() throws {
+        let template = try Template("Bearer {secret}")
+        XCTAssertEqual(template.render { _ in "abc" }, "Bearer abc")
+        let mixed = try Template("{field:user}:{secret}!")
+        XCTAssertEqual(mixed.render { $0 == nil ? "S" : "F(\($0!))" }, "F(user):S!")
+        XCTAssertFalse(try Template("literal").referencesValues)
+        XCTAssertTrue(try Template("{secret}").referencesValues)
+    }
+
+    func testTemplateRejectsUnknownPlaceholders() {
+        XCTAssertThrowsError(try Template("{password}"))
+        XCTAssertThrowsError(try Template("{secret"))
+        XCTAssertThrowsError(try Template("{field:}"))
+    }
+
+    func testRecipeValidation() throws {
+        XCTAssertNoThrow(try AuthRecipe.bearer.validate())
+        XCTAssertNoThrow(try AuthRecipe(pathPrefix: "/bot{secret}").validate())
+        XCTAssertThrowsError(try AuthRecipe(headers: ["Host": "{secret}"]).validate())
+        XCTAssertThrowsError(try AuthRecipe(headers: ["Bad Name": "{secret}"]).validate())
+        XCTAssertThrowsError(try AuthRecipe(pathPrefix: "bot{secret}").validate())
+        XCTAssertThrowsError(try AuthRecipe(headers: ["X": "{nope}"]).validate())
+    }
+
+    func testReservedHeaders() {
+        let recipe = AuthRecipe(headers: ["X-Api-Key": "{secret}"], basic: .init(username: "u", password: "{secret}"))
+        XCTAssertEqual(recipe.reservedHeaderNames, ["x-api-key", "authorization"])
+    }
+
+    func testDecodesWithMissingKeys() throws {
+        let recipe = try JSONDecoder().decode(AuthRecipe.self, from: Data(#"{"query":{"key":"{secret}"}}"#.utf8))
+        XCTAssertEqual(recipe, .query("key"))
+    }
+}
+
+final class AccessRuleTests: XCTestCase {
+    func testPathMatching() {
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/**", path: "/anything/at/all"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/v1/**", path: "/v1/charges/ch_1"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/v1/**", path: "/v1"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/v1/**", path: "/v2/charges"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/v1/*/refunds", path: "/v1/ch_1/refunds"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/v1/*/refunds", path: "/v1/a/b/refunds"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/v1/cust*", path: "/v1/customers"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/v1/cust*", path: "/v1/customers/x"))
+        // Without wildcards a pattern is a prefix on segment boundaries.
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/v1/charges", path: "/v1/charges/ch_1"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/v1/charges", path: "/v1/charges?limit=3"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/v1/charges", path: "/v1/chargesX"))
+    }
+
+    func testPathTricksDoNotSlipPast() {
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/admin/**", path: "//admin//users"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/admin/**", path: "/public/../admin/users"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/admin/**", path: "/%61dmin/users"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/admin/**", path: "/public/%2e%2e/admin"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/admin/**", path: "/./admin/x"))
+    }
+
+    func testParsingShortForm() throws {
+        let deny = try AccessRule(parsing: "deny DELETE /v1/**")
+        XCTAssertEqual(deny.action, .deny)
+        XCTAssertEqual(deny.methods, ["DELETE"])
+        XCTAssertEqual(deny.path, "/v1/**")
+        XCTAssertTrue(deny.matches(method: "delete", path: "/v1/x"))
+        XCTAssertFalse(deny.matches(method: "GET", path: "/v1/x"))
+
+        let ask = try AccessRule(parsing: "ask post,put /v1/charges 30/min")
+        XCTAssertEqual(ask.methods, ["POST", "PUT"])
+        XCTAssertEqual(ask.limitPerMinute, 30)
+        XCTAssertEqual(ask.summary, "ask POST,PUT /v1/charges 30/min")
+
+        let any = try AccessRule(parsing: "allow *")
+        XCTAssertTrue(any.matches(method: "PATCH", path: "/whatever"))
+
+        XCTAssertThrowsError(try AccessRule(parsing: "maybe GET /"))
+        XCTAssertThrowsError(try AccessRule(parsing: "deny GET 0/min"))
+        XCTAssertThrowsError(try AccessRule(parsing: "deny G3T /"))
+    }
+
+    func testGlobalRuleMatchesHost() throws {
+        let rule = GlobalRule(host: "api.stripe.com", rule: AccessRule(methods: ["DELETE"], action: .deny))
+        XCTAssertTrue(rule.matches(scheme: "https", host: "api.stripe.com", port: nil, method: "DELETE", path: "/v1/x"))
+        XCTAssertFalse(rule.matches(scheme: "https", host: "api.openai.com", port: nil, method: "DELETE", path: "/v1/x"))
+        let everywhere = GlobalRule(host: "*", rule: AccessRule(methods: ["DELETE"], action: .deny))
+        XCTAssertTrue(everywhere.matches(scheme: "https", host: "anything.example", port: nil, method: "DELETE", path: "/"))
+        XCTAssertThrowsError(try GlobalRule(host: "*.com", rule: AccessRule(action: .deny)).validate())
+    }
+}
+
+final class RecordTests: XCTestCase {
+    func testPrimarySecretFollowsKind() throws {
+        let sealed = SealedSecret(salt: Data(), box: Data(), updatedAt: Date())
+        var record = Record(ref: try Ref("a/b"), kind: .login, fields: [
+            Field(name: "username", value: .plain("me")),
+            Field(name: "otp", value: .secret(sealed)),
+            Field(name: "password", value: .secret(sealed)),
+        ])
+        XCTAssertEqual(record.primarySecretField?.name, "password")
+        record.removeField("password")
+        XCTAssertEqual(record.primarySecretField?.name, "otp")
+        XCTAssertEqual(try record.resolveField("username").plainValue, "me")
+        XCTAssertThrowsError(try record.resolveField("nope"))
+        record.removeField("otp")
+        XCTAssertThrowsError(try record.resolveField(nil))
+    }
+
+    func testValidation() throws {
+        let ref = try Ref("a/b")
+        XCTAssertNoThrow(try Record(ref: ref, kind: .apiKey).validate())
+        XCTAssertThrowsError(try Record(ref: ref, kind: .apiKey, envName: "1BAD").validate())
+        XCTAssertThrowsError(try Record(ref: ref, kind: .apiKey, envName: "HAS-DASH").validate())
+        XCTAssertThrowsError(try Record(ref: ref, kind: .apiKey, fields: [
+            Field(name: "x", value: .plain("1")), Field(name: "x", value: .plain("2")),
+        ]).validate())
+        XCTAssertThrowsError(try Record(ref: ref, kind: .apiKey, fields: [Field(name: "bad name", value: .plain("1"))]).validate())
+        XCTAssertThrowsError(try Record(ref: ref, kind: .apiKey, auth: AuthRecipe(headers: ["Host": "x"])).validate())
+    }
+
+    func testFieldCodingKeepsPlainAndSealedApart() throws {
+        let sealed = SealedSecret(salt: Data([1]), box: Data([2, 3]), updatedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let fields = [Field(name: "host", value: .plain("example.com")), Field(name: "key", value: .secret(sealed))]
+        let decoded = try KasaJSON.decode([Field].self, from: try KasaJSON.encode(fields))
+        XCTAssertEqual(decoded, fields)
+        XCTAssertTrue(decoded[1].isSecret)
+        XCTAssertNil(decoded[1].plainValue)
+    }
+
+    func testBrokeredHTTPNeedsHostsRecipeAndSecret() throws {
+        let sealed = SealedSecret(salt: Data(), box: Data(), updatedAt: Date())
+        var record = Record(ref: try Ref("a/b"), kind: .apiKey, fields: [Field(name: "key", value: .secret(sealed))])
+        XCTAssertFalse(record.supportsBrokeredHTTP)
+        record.hosts = [try HostPattern("api.example.com")]
+        XCTAssertFalse(record.supportsBrokeredHTTP)
+        record.auth = .bearer
+        XCTAssertTrue(record.supportsBrokeredHTTP)
+        XCTAssertTrue(record.allowsHost(scheme: "https", host: "api.example.com", port: nil))
+        XCTAssertFalse(record.allowsHost(scheme: "https", host: "example.com", port: nil))
+    }
+}
+
+final class RecordSearchTests: XCTestCase {
+    private func make(_ ref: String, service: String? = nil, environment: String? = nil, tags: [String] = [], host: String? = nil) throws -> Record {
+        Record(ref: try Ref(ref), kind: .apiKey, service: service, environment: environment, tags: tags,
+               hosts: try host.map { [try HostPattern($0)] } ?? [])
+    }
+
+    func testEveryWordMustMatch() throws {
+        let records = [
+            try make("layerten/anthropic/prod", service: "anthropic", environment: "prod"),
+            try make("layerten/openai", service: "openai"),
+            try make("shared/anthropic", service: "anthropic"),
+            try make("uavforecast/openweather", service: "openweather", host: "api.openweathermap.org"),
+        ]
+        XCTAssertEqual(RecordSearch.rank(records, query: "layerten anthropic").map(\.ref.path), ["layerten/anthropic/prod"])
+        XCTAssertEqual(Set(RecordSearch.rank(records, query: "anthropic").map(\.ref.path)), ["layerten/anthropic/prod", "shared/anthropic"])
+        XCTAssertEqual(RecordSearch.rank(records, query: "kasa://layerten/openai").map(\.ref.path), ["layerten/openai"])
+        XCTAssertEqual(RecordSearch.rank(records, query: "weathermap").map(\.ref.path), ["uavforecast/openweather"])
+        XCTAssertTrue(RecordSearch.rank(records, query: "layerten stripe").isEmpty)
+        XCTAssertEqual(RecordSearch.rank(records, query: nil).count, 4)
+        XCTAssertEqual(RecordSearch.rank(records, query: "LAYER").count, 2)
+    }
+
+    func testExactSegmentBeatsSubstring() throws {
+        let records = [try make("app/openai-compatible"), try make("app/openai")]
+        XCTAssertEqual(RecordSearch.rank(records, query: "openai").first?.ref.path, "app/openai")
+    }
+
+    func testFuzzyFallback() throws {
+        let records = [try make("layerten/anthropic")]
+        XCTAssertEqual(RecordSearch.rank(records, query: "lyrtn").count, 1)
+        XCTAssertTrue(RecordSearch.isSubsequence("abc", of: "a-b-c"))
+        XCTAssertFalse(RecordSearch.isSubsequence("abc", of: "acb"))
+    }
+}
+
+final class CatalogTests: XCTestCase {
+    func testEveryEntryIsWellFormed() throws {
+        var ids = Set<String>()
+        for definition in ServiceCatalog.all {
+            XCTAssertTrue(ids.insert(definition.id).inserted, "duplicate id \(definition.id)")
+            XCTAssertNoThrow(try Ref(definition.id), "\(definition.id) must be usable in a ref")
+            XCTAssertFalse(definition.hosts.isEmpty, definition.id)
+            for host in definition.hosts {
+                XCTAssertNoThrow(try HostPattern(host), "\(definition.id): \(host)")
+            }
+            XCTAssertNoThrow(try definition.auth.validate(), definition.id)
+            XCTAssertFalse(definition.auth.isEmpty, definition.id)
+            XCTAssertFalse(definition.environmentNames.isEmpty, definition.id)
+            for name in definition.environmentNames {
+                XCTAssertNoThrow(try Record.validateEnvironmentName(name), "\(definition.id): \(name)")
+            }
+            // Every field a recipe refers to must be declared, so the app
+            // and the CLI know to ask for it.
+            for template in definition.auth.templates {
+                for part in try Template(template).parts {
+                    if case .field(let name) = part {
+                        XCTAssertTrue(definition.requiredFields.contains(name), "\(definition.id) uses undeclared field \(name)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testLookups() {
+        XCTAssertEqual(ServiceCatalog.definition(forEnvironmentName: "anthropic_api_key")?.id, "anthropic")
+        XCTAssertEqual(ServiceCatalog.definition(id: "Stripe")?.id, "stripe")
+        XCTAssertEqual(ServiceCatalog.lookup("Hetzner Cloud")?.id, "hetzner")
+        XCTAssertEqual(ServiceCatalog.lookup("OPENAI_API_KEY")?.id, "openai")
+        XCTAssertNil(ServiceCatalog.lookup("no-such-service"))
+        XCTAssertTrue(ServiceCatalog.definitions(forHost: "abc.supabase.co").contains { $0.id == "supabase" })
+        XCTAssertTrue(ServiceCatalog.definitions(forHost: "example.com").isEmpty)
+    }
+
+    func testEnvironmentNamesAreNotShared() {
+        var owners: [String: String] = [:]
+        for definition in ServiceCatalog.all {
+            for name in definition.environmentNames {
+                XCTAssertNil(owners[name], "\(name) is claimed by \(owners[name] ?? "") and \(definition.id)")
+                owners[name] = definition.id
+            }
+        }
+    }
+}
