@@ -1,0 +1,441 @@
+import ArgumentParser
+import Foundation
+import KasaCore
+
+extension RunMode: ExpressibleByArgument {}
+
+struct RunCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "run", abstract: "Run a command with secrets from the vault.",
+        discussion: """
+            The daemon starts the command and gives it the secrets. They do not pass \
+            through this process, and if the command prints one, the output is masked.
+
+              \(Brand.cli) run --with myapp/stripe -- npm run sync
+              \(Brand.cli) run -e DATABASE_URL=kasa://myapp/db -- psql
+              \(Brand.cli) run -- npm start          (uses \(Manifest.fileName), if there is one)
+
+            Variables come from, in order: environment variables whose value is a \
+            kasa:// reference, the nearest \(Manifest.fileName), --with, and --env.
+
+            When a record says which hosts its secret belongs to, the command gets a \
+            placeholder and its requests go through a local proxy that puts the real \
+            value in. The command then never holds the secret.
+            """)
+
+    @Option(name: [.customShort("e"), .customLong("env")], help: "Bind a variable to a record: NAME=kasa://ref or NAME=ref#field. Repeat for several.")
+    var bindings: [String] = []
+
+    @Option(name: .customLong("with"), help: "Bind a record under its usual variable name. Repeat for several.")
+    var with: [Ref] = []
+
+    @Option(help: "Use this manifest instead of looking for \(Manifest.fileName).", completion: .file())
+    var manifest: String?
+
+    @Flag(name: .customLong("no-manifest"), help: "Ignore \(Manifest.fileName).")
+    var noManifest = false
+
+    @Option(help: "auto (proxy when the record supports it), proxy, or environment.")
+    var mode: RunMode = .auto
+
+    @Argument(parsing: .captureForPassthrough, help: "The command and its arguments, after `--`.")
+    var command: [String] = []
+
+    func run() throws {
+        var exitCode: Int32 = 0
+        let rawMode = RawMode()
+        defer { rawMode.restore() }
+
+        try attempt {
+            var command = self.command
+            if command.first == "--" { command.removeFirst() }
+            guard !command.isEmpty else {
+                throw KasaError.invalid("no command given. Usage: \(Brand.cli) run [options] -- <command>")
+            }
+
+            var environment = ProcessInfo.processInfo.environment
+            var bound: [String: SecretPointer] = [:]
+            for (name, value) in environment where SecretPointer.looksLikeReference(value) {
+                if let pointer = try? SecretPointer(value) { bound[name] = pointer }
+            }
+            let directory = FileManager.default.currentDirectoryPath
+            if !noManifest {
+                let location = manifest.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+                    ?? Manifest.locate(from: URL(fileURLWithPath: directory))
+                if let location {
+                    guard let text = try? String(contentsOf: location, encoding: .utf8) else {
+                        throw KasaError.invalid("cannot read \(location.path)")
+                    }
+                    let parsed = try Manifest(parsing: text)
+                    for binding in parsed.bindings { bound[binding.name] = binding.pointer }
+                    for (name, value) in parsed.literals { environment[name] = value }
+                } else if manifest != nil {
+                    throw KasaError.invalid("no manifest at \(manifest ?? "")")
+                }
+            }
+
+            var client: KasaClient?
+            func daemon() throws -> KasaClient {
+                if let client { return client }
+                let connected = try connect()
+                client = connected
+                return connected
+            }
+            for ref in with {
+                let record = try daemon().call(Describe(ref: ref))
+                guard let name = record.envName else {
+                    throw KasaError.invalid("\(ref) has no usual variable name. Use --env NAME=\(ref) instead.")
+                }
+                bound[name] = SecretPointer(ref: ref)
+            }
+            for text in bindings {
+                guard let equals = text.firstIndex(of: "="), equals != text.startIndex else {
+                    throw KasaError.invalid("--env '\(text)' must be written NAME=kasa://ref")
+                }
+                let name = String(text[..<equals])
+                try Record.validateEnvironmentName(name)
+                bound[name] = try SecretPointer(String(text[text.index(after: equals)...]))
+            }
+
+            // Nothing from the vault: this is an ordinary command.
+            if bound.isEmpty {
+                for (name, value) in environment { setenv(name, value, 1) }
+                var argv: [UnsafeMutablePointer<CChar>?] = command.map { strdup($0) }
+                argv.append(nil)
+                execvp(command[0], argv)
+                throw KasaError.failed("cannot run \(command[0]): \(String(cString: strerror(errno)))")
+            }
+
+            let flags = [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO].map(Terminal.isTerminal)
+            let size = flags[0] && flags[1] ? Terminal.size(of: STDOUT_FILENO) : nil
+            let request = Run(
+                arguments: command, directory: directory, environment: environment,
+                bindings: bound.sorted { $0.key < $1.key }.map { EnvBinding(name: $0.key, pointer: $0.value) },
+                terminal: size, mode: mode, terminalDescriptors: flags, fileModeMask: Terminal.fileModeMask())
+
+            let connection = try daemon()
+            let forwarder = SignalForwarder(client: connection)
+            forwarder.start()
+            let reply = try connection.call(
+                request, descriptors: [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO],
+                onStart: { started in
+                    if started.terminal {
+                        rawMode.enable()
+                        forwarder.watchResize()
+                    }
+                })
+            exitCode = reply.exitCode
+        }
+        rawMode.restore()
+        if exitCode != 0 { throw ExitCode(exitCode) }
+    }
+}
+
+/// Puts the terminal in raw mode while a command runs on a pseudo-terminal,
+/// so every keystroke reaches the command and it does the echoing.
+final class RawMode: @unchecked Sendable {
+    private var original: termios?
+    private let lock = NSLock()
+
+    func enable() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard original == nil else { return }
+        var current = termios()
+        guard tcgetattr(STDIN_FILENO, &current) == 0 else { return }
+        original = current
+        var raw = current
+        cfmakeraw(&raw)
+        tcsetattr(STDIN_FILENO, TCSANOW, &raw)
+    }
+
+    func restore() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var saved = original else { return }
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved)
+        original = nil
+    }
+}
+
+/// Passes signals this process receives on to the command the daemon runs.
+final class SignalForwarder: @unchecked Sendable {
+    private let client: KasaClient
+    private var sources: [DispatchSourceSignal] = []
+    private let queue = DispatchQueue(label: "kasa.signals")
+
+    init(client: KasaClient) {
+        self.client = client
+    }
+
+    func start() {
+        for number in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+            // The command decides what a signal means, not this process.
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
+            source.setEventHandler { [client] in client.control(RunControl(signal: number)) }
+            source.resume()
+            sources.append(source)
+        }
+    }
+
+    func watchResize() {
+        let source = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: queue)
+        source.setEventHandler { [client] in
+            if let size = Terminal.size(of: STDOUT_FILENO) { client.control(RunControl(resize: size)) }
+        }
+        source.resume()
+        queue.sync { sources.append(source) }
+    }
+}
+
+struct HTTPCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "http", abstract: "Make an HTTP request with a record's credential.",
+        discussion: """
+            The daemon attaches the credential and sends the request, so the \
+            credential never reaches this process. The request only goes out if the \
+            URL's host is one the record names.
+
+              \(Brand.cli) http GET https://api.anthropic.com/v1/models
+              \(Brand.cli) http myapp/stripe POST https://api.stripe.com/v1/customers -d email=a@example.com
+              \(Brand.cli) http POST https://api.openai.com/v1/responses --json '{"model":"…","input":"hi"}'
+
+            Without a record, the one whose hosts cover the URL is used. Redirects \
+            are returned, not followed.
+            """)
+
+    @Argument(help: "[RECORD] [METHOD] URL")
+    var arguments: [String]
+
+    @Option(name: [.customShort("X"), .customLong("request")], help: "The method. Default: GET, or POST with a body.")
+    var method: String?
+
+    @Option(name: [.customShort("H"), .customLong("header")], help: "A header, as 'Name: value'. Repeat for several.")
+    var headers: [String] = []
+
+    @Option(name: [.customShort("d"), .customLong("data")], help: "The request body. @file reads a file, @- reads standard input.")
+    var data: String?
+
+    @Option(name: .customLong("json"), help: "A JSON request body. Sets Content-Type and Accept.")
+    var json: String?
+
+    @Option(name: [.customShort("o"), .customLong("output")], help: "Write the response body to this file.", completion: .file())
+    var outputFile: String?
+
+    @Flag(name: [.customShort("i"), .customLong("include")], help: "Print the status line and response headers before the body.")
+    var include = false
+
+    @Flag(name: [.customShort("f"), .customLong("fail")], help: "Exit with status 22 if the response status is 400 or above.")
+    var fail = false
+
+    @Option(help: "Give up after this many seconds. Default 60.")
+    var timeout: Double?
+
+    static let methods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+    /// Splits `[RECORD] [METHOD] URL` into its parts.
+    static func interpret(_ arguments: [String]) throws -> (ref: Ref?, method: String?, url: String) {
+        guard let urlIndex = arguments.firstIndex(where: { $0.contains("://") && !$0.lowercased().hasPrefix("kasa://") }),
+              urlIndex == arguments.count - 1 else {
+            throw KasaError.invalid("give the URL last: \(Brand.cli) http [RECORD] [METHOD] URL")
+        }
+        var ref: Ref?
+        var method: String?
+        for word in arguments[..<urlIndex] {
+            if method == nil, methods.contains(word.uppercased()) {
+                method = word.uppercased()
+            } else if ref == nil {
+                ref = try Ref(word)
+            } else {
+                throw KasaError.invalid("unexpected argument '\(word)'")
+            }
+        }
+        return (ref, method, arguments[urlIndex])
+    }
+
+    func run() throws {
+        var status = 0
+        try attempt {
+            let parts = try Self.interpret(arguments)
+            var fields: [HeaderField] = []
+            for header in headers {
+                guard let colon = header.firstIndex(of: ":") else {
+                    throw KasaError.invalid("header '\(header)' must be written 'Name: value'")
+                }
+                fields.append(HeaderField(
+                    name: header[..<colon].trimmingCharacters(in: .whitespaces),
+                    value: header[header.index(after: colon)...].trimmingCharacters(in: .whitespaces)))
+            }
+
+            var body: Data?
+            if let json {
+                guard data == nil else { throw KasaError.invalid("use either --data or --json") }
+                body = try Self.readBody(json)
+                if !fields.contains(where: { $0.name.lowercased() == "content-type" }) {
+                    fields.append(HeaderField(name: "Content-Type", value: "application/json"))
+                }
+                if !fields.contains(where: { $0.name.lowercased() == "accept" }) {
+                    fields.append(HeaderField(name: "Accept", value: "application/json"))
+                }
+            } else if let data {
+                body = try Self.readBody(data)
+                if !fields.contains(where: { $0.name.lowercased() == "content-type" }) {
+                    fields.append(HeaderField(name: "Content-Type", value: "application/x-www-form-urlencoded"))
+                }
+            }
+
+            let reply = try connect().call(HTTPCall(
+                ref: parts.ref, method: method ?? parts.method ?? (body == nil ? "GET" : "POST"),
+                url: parts.url, headers: fields, body: body, timeout: timeout))
+            status = reply.status
+
+            if include {
+                var head = "HTTP \(reply.status)\n"
+                for header in reply.headers { head += "\(header.name): \(header.value)\n" }
+                FileHandle.standardOutput.write(Data((head + "\n").utf8))
+            }
+            if let outputFile {
+                let target = URL(fileURLWithPath: (outputFile as NSString).expandingTildeInPath)
+                do {
+                    try reply.body.write(to: target)
+                } catch {
+                    throw KasaError.failed("cannot write \(outputFile): \(error.localizedDescription)")
+                }
+            } else {
+                FileHandle.standardOutput.write(reply.body)
+                if let last = reply.body.last, last != 0x0a, Terminal.isTerminal(STDOUT_FILENO) { print() }
+            }
+            if reply.truncated { warn("\(Brand.cli): the response was longer than \(reply.body.count) bytes and was cut off") }
+            if reply.status >= 400 { warn("\(Brand.cli): HTTP \(reply.status) (credential: \(reply.ref.path))") }
+        }
+        if fail, status >= 400 { throw ExitCode(22) }
+    }
+
+    static func readBody(_ argument: String) throws -> Data {
+        if argument == "@-" { return Terminal.readStandardInput() }
+        if argument.hasPrefix("@") {
+            let path = (String(argument.dropFirst()) as NSString).expandingTildeInPath
+            guard let contents = FileManager.default.contents(atPath: path) else {
+                throw KasaError.invalid("cannot read \(path)")
+            }
+            return contents
+        }
+        return Data(argument.utf8)
+    }
+}
+
+struct CheckCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "check", abstract: "Ask whether a use would be allowed, without doing it.",
+        discussion: """
+              \(Brand.cli) check DELETE https://api.stripe.com/v1/customers/cus_1
+              \(Brand.cli) check myapp/stripe --run
+
+            Prints allow, ask or deny, and why. Exits with 0 for allow, 3 for ask and \
+            77 for deny.
+            """)
+
+    @Argument(help: "[RECORD] [METHOD] URL, or a record with --run.")
+    var arguments: [String]
+
+    @Flag(name: .customLong("run"), help: "Check use in a program's environment instead of an HTTP request.")
+    var forRun = false
+
+    @OptionGroup var output: OutputOptions
+
+    func run() throws {
+        var decision = "allow"
+        try attempt {
+            let request: Check
+            if forRun {
+                guard arguments.count == 1 else { throw KasaError.invalid("give one record with --run") }
+                request = Check(ref: try Ref(arguments[0]), use: .environment)
+            } else {
+                let parts = try HTTPCommand.interpret(arguments)
+                request = Check(ref: parts.ref, use: .http, method: parts.method ?? "GET", url: parts.url)
+            }
+            let reply = try connect().call(request)
+            decision = reply.decision
+            if output.json { return try Output.json(reply) }
+            var line = reply.decision
+            if let ref = reply.ref { line += "  \(ref.path)" }
+            if let reason = reply.reason { line += "  (\(reason))" }
+            print(line)
+        }
+        switch decision {
+        case "ask": throw ExitCode(3)
+        case "deny": throw ExitCode(77)
+        default: break
+        }
+    }
+}
+
+struct SSHCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "ssh", abstract: "Open an SSH connection to a server record.",
+        discussion: """
+            Runs the system `ssh` with the host, user and port from the record. The \
+            private key stays in the vault: \(Brand.displayName)'s agent signs the login.
+
+              \(Brand.cli) ssh hetzner/web1
+              \(Brand.cli) ssh hetzner/web1 -- uptime
+              \(Brand.cli) ssh hetzner/web1 --print      (show the ssh command instead of running it)
+            """)
+
+    @Argument(help: "The server record.")
+    var ref: Ref
+
+    @Flag(name: .customLong("print"), help: "Print the ssh command instead of running it.")
+    var printOnly = false
+
+    @Argument(parsing: .captureForPassthrough, help: "Arguments for ssh, or a remote command after `--`.")
+    var rest: [String] = []
+
+    func run() throws {
+        try attempt {
+            let info = try connect().call(SSHInfo(ref: ref))
+            var arguments = ["ssh", "-o", "IdentityAgent=\(info.agentSocket)"]
+            if let publicKey = info.publicKey {
+                // Offer exactly this key. Without it ssh would try every
+                // key the agent has, and servers cut that off after a few.
+                let file = try Self.writePublicKey(publicKey)
+                arguments += ["-o", "IdentitiesOnly=yes", "-i", file]
+            }
+            if let port = info.port { arguments += ["-p", String(port)] }
+            var extra = rest
+            var remote: [String] = []
+            if let separator = extra.firstIndex(of: "--") {
+                remote = Array(extra[extra.index(after: separator)...])
+                extra = Array(extra[..<separator])
+            }
+            arguments += extra
+            arguments.append(info.user.map { "\($0)@\(info.host)" } ?? info.host)
+            arguments += remote
+
+            if printOnly {
+                print(arguments.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
+                return
+            }
+            var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
+            argv.append(nil)
+            execv("/usr/bin/ssh", argv)
+            throw KasaError.failed("cannot run ssh: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// ssh wants the key to offer as a file. Public keys are not secret.
+    static func writePublicKey(_ key: String) throws -> String {
+        let directory = KasaPaths.resolve().home.appendingPathComponent("public-keys")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let name = Data(key.utf8).base64URLString.suffix(24)
+        let file = directory.appendingPathComponent("\(name).pub")
+        do {
+            try (key + "\n").write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {
+            throw KasaError.storage("cannot write \(file.path): \(error.localizedDescription)")
+        }
+        return file.path
+    }
+}
