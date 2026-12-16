@@ -118,6 +118,21 @@ public struct RequestShape: Sendable, Equatable {
         if let port, port != HostPattern.defaultPort(for: scheme) { text += ":\(port)" }
         return text + RequestPath.display(path)
     }
+
+    /// `https://host`, with the port when it is not the default one.
+    public var origin: String {
+        var text = "\(scheme)://\(host)"
+        if let port, port != HostPattern.defaultPort(for: scheme) { text += ":\(port)" }
+        return text
+    }
+
+    /// Set when the path is written in a way servers may read differently
+    /// from how it looks. Shown to the person who approves the request.
+    public var pathNote: String? {
+        RequestPath.isUnusual(path)
+            ? "The path has encoded separators or unusual characters. A server may read it differently from how it looks."
+            : nil
+    }
 }
 
 /// What policy says about one use of one record.
@@ -152,6 +167,23 @@ public enum Policy {
         globalRules: [GlobalRule] = [],
         overLimit: (_ key: String, _ limitPerMinute: Int) -> Bool = { _, _ in false }
     ) -> AccessDecision {
+        let decision = evaluate(
+            record: record, use: use, request: request, hasGrant: hasGrant,
+            globalRules: globalRules, overLimit: overLimit)
+        // A person can only approve what they can read in full.
+        if case .ask = decision, let request, !RequestPath.isShownInFull(request.path) {
+            return .deny(reason:
+                "this request needs approval, and its path is too long to show in full "
+                + "(the limit is \(RequestPath.displayLimit) bytes)")
+        }
+        return decision
+    }
+
+    private static func evaluate(
+        record: Record, use: SecretUse, request: RequestShape?, hasGrant: Bool,
+        globalRules: [GlobalRule],
+        overLimit: (_ key: String, _ limitPerMinute: Int) -> Bool
+    ) -> AccessDecision {
         if record.level == .offLimits {
             return .deny(reason: "\(record.ref) is off limits to agents")
         }
@@ -165,7 +197,12 @@ public enum Policy {
         if let request {
             guard record.allowsHost(scheme: request.scheme, host: request.host, port: request.port) else {
                 let hosts = record.hosts.map(\.description).joined(separator: ", ")
-                return .deny(reason: "\(record.ref) may only be sent to \(hosts.isEmpty ? "(no hosts set)" : hosts), not to \(request.host)")
+                return .deny(reason: "\(record.ref) may only be sent to \(hosts.isEmpty ? "(no hosts set)" : hosts), not to \(request.origin)")
+            }
+            guard !RequestPath.hasDotSegment(request.path) else {
+                return .deny(reason:
+                    "the path has a '.' or '..' part, or one a server could read as such. "
+                    + "Write the path out in full.")
             }
             // Every matching global rule applies, and the strictest
             // outcome wins: deny, then a used-up limit, then ask. Stopping

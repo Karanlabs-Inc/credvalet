@@ -371,7 +371,56 @@ final class AccessRuleTests: XCTestCase {
         let long = RequestShape(
             scheme: "https", host: "h.example", port: nil, method: "GET",
             path: "/" + String(repeating: "a", count: 1000))
-        XCTAssertTrue(long.summary.hasSuffix("… (701 more bytes)"), long.summary)
+        XCTAssertTrue(long.summary.hasSuffix("… (489 more bytes)"), long.summary)
+    }
+
+    func testDotSegmentsAreFoundInEveryReading() {
+        for path in [
+            "/v1/public/../admin",
+            "/v1/./admin",
+            "/v1/%2e%2e/admin",               // encoded
+            "/v1/%252e%252e/admin",           // double-encoded
+            "/v1/a%2F..%2Fadmin",             // behind encoded slashes
+            "/v1/a\\..\\admin",               // behind backslashes
+            "/v1/..;x=1/admin",               // with path parameters
+            "/v1/..%20/admin",                // a trailing space, which Windows drops
+            "/v1/.../admin",
+            "/v1/%20/admin",                  // a part some servers drop
+            "/v1/..%09/admin",
+            "/v1/\u{FF0E}\u{FF0E}/admin",     // fullwidth dots
+            "/v1/\u{2025}/admin",             // two dot leader
+            "/v1/..%3Fx/admin",               // a decoded "?" may end the path
+            "/v1/.%E2%80%8B./admin",          // dots around a zero-width space
+            "/v1/..%FF/../admin",
+            "/v1/x/..",
+        ] {
+            XCTAssertTrue(RequestPath.hasDotSegment(path), path)
+        }
+        for path in [
+            "/", "", "/v1/models", "/.well-known/openid-configuration", "/v1/file.tar.gz",
+            "/v1/..foo/bar", "/v1/a.b./c", "/v1/a%20b/c", "/v1/items;v=1.0/x", "/v1/x?next=../y",
+            "/v1/caf%E9/x", "/api/v4/projects/group%2Fproject",
+        ] {
+            XCTAssertFalse(RequestPath.hasDotSegment(path), path)
+        }
+        // Too long or too deeply nested to search: the worst is assumed.
+        XCTAssertTrue(RequestPath.hasDotSegment("/" + String(repeating: "a/", count: 9000)))
+        XCTAssertTrue(RequestPath.hasDotSegment("/a%" + String(repeating: "25", count: 12) + "2Fb"))
+    }
+
+    func testUnusualPathsAreFlagged() {
+        func shape(_ path: String) -> RequestShape {
+            RequestShape(scheme: "https", host: "api.example.com", port: nil, method: "GET", path: path)
+        }
+        XCTAssertNil(shape("/v1/models?limit=3").pathNote)
+        XCTAssertNil(shape("/v1/caf%C3%A9").pathNote)
+        XCTAssertNotNil(shape("/api/v4/projects/group%2Fproject").pathNote)
+        XCTAssertNotNil(shape("/v1/admin;x=1").pathNote)
+        XCTAssertNotNil(shape("/v1/adm%E2%80%8Bin").pathNote)
+        XCTAssertEqual(shape("/x").origin, "https://api.example.com")
+        XCTAssertEqual(
+            RequestShape(scheme: "http", host: "127.0.0.1", port: 3000, method: "GET", path: "/").origin,
+            "http://127.0.0.1:3000")
     }
 
     func testOnlyPlainHostNamesMatchAPattern() throws {

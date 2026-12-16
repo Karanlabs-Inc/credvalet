@@ -36,6 +36,42 @@ final class PolicyTests: XCTestCase {
         XCTAssertTrue(reason.contains("evil.example.net"))
     }
 
+    func testDotSegmentsAreRefusedWhateverTheLevel() throws {
+        for path in ["/v1/public/../admin", "/v1/%2e%2e/admin", "/v1/..%20/admin", "/v1/a%2F..%2Fb"] {
+            for level in [SecurityLevel.open, .standard, .strict] {
+                let rules = [AccessRule(path: "/**", action: .allow)]
+                guard case .deny(let reason) = Policy.decide(
+                    record: try record(level, rules: rules), use: .http, request: request("GET", path), hasGrant: true)
+                else { return XCTFail("\(path) was not refused at level \(level)") }
+                XCTAssertTrue(reason.contains("'..'"), reason)
+            }
+        }
+        XCTAssertEqual(
+            Policy.decide(record: try record(.open), use: .http, request: request("GET", "/.well-known/x.json"), hasGrant: false),
+            .allow)
+    }
+
+    /// A prompt shows the path. If it cannot show all of it, the part that
+    /// matters may be the part that was cut, so nobody is asked.
+    func testNobodyIsAskedAboutAPathTooLongToShow() throws {
+        let long = "/v1/" + String(repeating: "a", count: 600) + "/delete-everything"
+        guard case .deny(let reason) = Policy.decide(
+            record: try record(.standard), use: .http, request: request("POST", long), hasGrant: false)
+        else { return XCTFail("a prompt was offered for a path that cannot be shown") }
+        XCTAssertTrue(reason.contains("too long"), reason)
+        guard case .deny = Policy.decide(
+            record: try record(.open, rules: [AccessRule(path: "/v1/**", action: .ask)]),
+            use: .http, request: request("POST", long), hasGrant: true)
+        else { return XCTFail("an ask rule offered a prompt for a path that cannot be shown") }
+        // Where no person is asked, there is nothing to misread.
+        XCTAssertEqual(Policy.decide(record: try record(.open), use: .http, request: request("POST", long), hasGrant: false), .allow)
+        XCTAssertEqual(Policy.decide(record: try record(.standard), use: .http, request: request("POST", long), hasGrant: true), .allow)
+        // The query string is not part of what is shown.
+        let query = "/v1/things?" + String(repeating: "a=1&", count: 400)
+        guard case .ask = Policy.decide(record: try record(.standard), use: .http, request: request("GET", query), hasGrant: false)
+        else { return XCTFail("a long query string should not matter") }
+    }
+
     func testEnvironmentUseCanBeBarred() throws {
         guard case .deny = Policy.decide(record: try record(.open, allowEnvironment: false), use: .environment, hasGrant: true) else {
             return XCTFail("environment use should be denied")

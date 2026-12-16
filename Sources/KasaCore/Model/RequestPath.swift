@@ -86,6 +86,61 @@ enum RequestPath {
         return resolveDotSegments(segments)
     }
 
+    /// Whether some reading of the path has a part that is `.` or `..`, or
+    /// that software which trims names would turn into one or drop: a part
+    /// made only of dots, spaces and invisible characters, such as `.. `
+    /// or `...`.
+    ///
+    /// Servers resolve such parts differently, and a person asked to
+    /// approve `/public/../admin` may not see where it leads. No client
+    /// needs them, so requests that have them are refused instead of
+    /// interpreted.
+    static func hasDotSegment(_ path: String) -> Bool {
+        let raw = split(withoutQuery(path))
+        if raw.contains(where: isDotLike) || raw.map(percentDecodeOnce).contains(where: isDotLike) { return true }
+        // The deepest reading, without the checks that make `lenient` give
+        // up: a path that cannot be read with confidence can still be
+        // searched for dots.
+        var bytes = Array(withoutQuery(path))
+        guard bytes.count <= maximumLength else { return true }
+        for _ in 0..<8 {
+            var next = percentDecodeOnce(bytes)
+            if let text = String(bytes: next, encoding: .utf8) {
+                next = Array(text.precomposedStringWithCompatibilityMapping.utf8)
+            }
+            for index in next.indices where next[index] == backslash { next[index] = slash }
+            if next == bytes {
+                // After decoding, a "?" or "#" may end the path for the
+                // server, so what stands before one counts as a part too.
+                return split(bytes[...]).contains { segment in
+                    isDotLike(Array(segment.prefix(while: { $0 != semicolon && $0 != question && $0 != hash })))
+                }
+            }
+            bytes = next
+        }
+        return true
+    }
+
+    private static func isDotLike(_ segment: Segment) -> Bool {
+        guard !segment.isEmpty else { return false }
+        return String(decoding: segment, as: UTF8.self).unicodeScalars.allSatisfy { scalar in
+            if scalar == "." || scalar.properties.isWhitespace { return true }
+            switch scalar.properties.generalCategory {
+            case .control, .format: return true
+            default: return false
+            }
+        }
+    }
+
+    /// Whether the two readings of the path differ, or it cannot be read
+    /// with confidence: it has encoded separators, `;` parameters,
+    /// look-alike or invisible characters. Worth telling the person who is
+    /// asked to approve it.
+    static func isUnusual(_ path: String) -> Bool {
+        guard let lenient = lenient(path) else { return true }
+        return lenient != literal(path)
+    }
+
     /// Whether the text holds only characters that every server keeps and
     /// reads in place.
     ///
@@ -262,11 +317,21 @@ enum RequestPath {
 
     // MARK: Display
 
+    /// The longest path that is shown in full.
+    static let displayLimit = 512
+
+    /// Whether `display` shows the whole path. A request that needs a
+    /// person's approval is refused when it does not: the part that
+    /// matters could be the part that was cut.
+    static func isShownInFull(_ path: String) -> Bool {
+        withoutQuery(path).count <= displayLimit
+    }
+
     /// The path as it is shown to a person: without the query string,
     /// which may carry data that does not belong in a prompt or a log, and
     /// with everything but printable ASCII percent-encoded, so no invisible
     /// or direction-changing character can make it read as another path.
-    static func display(_ path: String, limit: Int = 300) -> String {
+    static func display(_ path: String, limit: Int = displayLimit) -> String {
         let bytes = withoutQuery(path)
         if bytes.isEmpty { return "/" }
         var text = ""
