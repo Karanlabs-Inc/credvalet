@@ -70,7 +70,7 @@ enum OriginFailure: Error, Equatable {
 ///
 /// It lives on the same event loop as the client connection it serves and
 /// talks to that connection's ``ExchangeHandler`` by direct calls.
-final class OriginHandler: ChannelDuplexHandler {
+final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundIn = HTTPClientRequestPart
     typealias OutboundOut = HTTPClientRequestPart
@@ -91,6 +91,7 @@ final class OriginHandler: ChannelDuplexHandler {
 
     var isActive: Bool { self.context?.channel.isActive ?? false }
     var isWritable: Bool { self.context?.channel.isWritable ?? false }
+    var channel: Channel? { self.context?.channel }
 
     // MARK: Used by the exchange handler
 
@@ -123,6 +124,34 @@ final class OriginHandler: ChannelDuplexHandler {
     func fail(_ failure: OriginFailure) {
         if self.failure == nil { self.failure = failure }
         self.context?.close(promise: nil)
+    }
+
+    /// Turns the connection into one end of a blind relay, after the origin
+    /// has agreed to switch protocols, and returns that end.
+    ///
+    /// The HTTP handlers leave. The response parser leaves a moment later
+    /// (it must not be removed while it is working) and hands whatever the
+    /// origin sent behind its answer to the relay.
+    func becomeRelay() throws -> TunnelHandler {
+        guard let context = self.context else { throw ChannelError.ioOnClosedChannel }
+        self.owner = nil
+        let channelPipeline = context.pipeline
+        let pipeline = channelPipeline.syncOperations
+        let decoder = try pipeline.handler(type: ByteToMessageHandler<HTTPResponseDecoder>.self)
+        let encoder = try pipeline.handler(type: OriginRequestEncoder.self)
+        let relay = TunnelHandler()
+        try pipeline.addHandler(relay, position: .after(decoder))
+        pipeline.removeHandler(encoder, promise: nil)
+        // An upgraded connection may be silent for as long as it likes.
+        if let idle = try? pipeline.handler(type: IdleStateHandler.self) {
+            pipeline.removeHandler(idle, promise: nil)
+        }
+        pipeline.removeHandler(decoder).assumeIsolated().whenComplete { _ in
+            relay.flushPartner()
+            channelPipeline.read()
+        }
+        pipeline.removeHandler(self, promise: nil)
+        return relay
     }
 
     // MARK: Channel events
@@ -214,8 +243,10 @@ final class OriginHandler: ChannelDuplexHandler {
                     try pipeline.addHandler(OriginRequestEncoder())
                     try pipeline.addHandler(
                         ByteToMessageHandler(
+                            // Bytes behind a `101` belong to the new
+                            // protocol and are handed on, not dropped.
                             HTTPResponseDecoder(
-                                leftOverBytesStrategy: .dropBytes,
+                                leftOverBytesStrategy: .forwardBytes,
                                 informationalResponseStrategy: .forward
                             )
                         )

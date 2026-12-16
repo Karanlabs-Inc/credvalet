@@ -64,6 +64,8 @@ pointed at `certificatePEM` accepts the proxy's certificates.
    7. If the verdict carries byte strings to redact, they are removed from
       the response head, body and trailers (`StreamRedactor`).
    8. `completed` is called with the origin's status, or nil.
+4. **After a WebSocket upgrade** the connection is no longer HTTP. See
+   below.
 
 ## Rules that hold whatever the policy returns
 
@@ -119,10 +121,38 @@ When a verdict lists byte strings in `redact`:
 - A response that arrives compressed all the same is not passed on: the
   client gets `502`.
 
+A WebSocket upgrade is not offered to the origin while values have to be
+redacted (see below).
+
 The proxy removes exactly the byte strings it is given. Other encodings of
 a secret (URL-encoded, base64) are found only if the policy lists them. An
 origin that wants to hand a secret back in a form nobody listed can do so;
 redaction is protection against echoes, not against a hostile origin.
+
+## WebSocket upgrades
+
+A request that asks for an upgrade (`Upgrade: websocket` with `Connection:
+upgrade`) is shown to the policy like any other. If the verdict is `.forward`
+and the origin agrees with `101`, that answer goes to the client, `completed`
+is called with status 101, and the HTTP handlers of both connections are
+replaced by the same blind relay a tunnel uses. From then on the proxy passes
+bytes between this client and this origin and looks at none of them: nothing
+is evaluated, nothing is redacted, and no timeout applies.
+
+So that this never happens behind the policy's back, the upgrade headers are
+passed on only if all of these hold. Otherwise they are removed, the origin
+answers over HTTP, and the client connection is closed after that answer.
+
+- The verdict's `redact` is empty. Behind an upgrade the proxy could not
+  redact, and it does not quietly give that up.
+- The head the policy returned still has `Upgrade` and `Connection: upgrade`.
+  A policy that does not want the upgrade removes either one, or denies.
+- The protocol is `websocket` and nothing else. An upgrade to another HTTP
+  version (`h2c`) would let a client send requests the policy never sees.
+- The request has no body.
+
+A `101` that was not asked for, or that does not name WebSocket, is answered
+with `502`.
 
 ## What the proxy answers on its own
 
@@ -149,10 +179,8 @@ running `evaluate` or `decideConnect` is cancelled.
 ## Limits
 
 - HTTP/1.1 and 1.0 only, on both sides. HTTP/2 is never negotiated.
-- Protocol upgrades (`101`, WebSocket) are not relayed inside an intercepted
-  connection or for plain requests: the `Upgrade` header is removed, so the
-  origin answers over HTTP, and the client connection is closed after that
-  response. A host that needs WebSockets can be tunnelled.
+- WebSocket is the only protocol upgrade that is relayed, and only without
+  redaction. A host that needs another one can be tunnelled.
 - Requests on one connection are answered in order. A second request sent
   before the first response has ended waits for it.
 - Trailers of a request are dropped, because the policy never sees them.

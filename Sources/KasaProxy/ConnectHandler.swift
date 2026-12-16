@@ -104,7 +104,12 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
 
     private func becomePlain(context: ChannelHandlerContext, first: NIOAny) {
         do {
-            let exchange = ExchangeHandler(mode: .plain, runtime: self.runtime)
+            let exchange = ExchangeHandler(
+                mode: .plain,
+                runtime: self.runtime,
+                decoder: self.decoder,
+                encoder: self.encoder
+            )
             try context.pipeline.syncOperations.addHandler(exchange, position: .after(self))
         } catch {
             return context.close(promise: nil)
@@ -223,12 +228,14 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
             let server = NIOSSLServerHandler(context: tls)
             let encoder = ClientResponseEncoder()
             let decoder = ByteToMessageHandler(
-                HTTPRequestDecoder(leftOverBytesStrategy: .dropBytes),
+                HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes),
                 maximumBufferSize: InterceptingProxy.maximumRequestBufferSize
             )
             let exchange = ExchangeHandler(
                 mode: .intercepted(target: target, connection: connection),
-                runtime: self.runtime
+                runtime: self.runtime,
+                decoder: decoder,
+                encoder: encoder
             )
             try pipeline.addHandler(server, position: .after(self.decoder))
             try pipeline.addHandler(encoder, position: .after(server))

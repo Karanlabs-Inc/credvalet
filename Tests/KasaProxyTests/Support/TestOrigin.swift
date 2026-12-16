@@ -42,8 +42,9 @@ final class TestOrigin: @unchecked Sendable {
                     if let tls {
                         try pipeline.addHandler(NIOSSLServerHandler(context: tls))
                     }
-                    try pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()))
-                    try pipeline.addHandler(OriginHandler(origin: box))
+                    let decoder = ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes))
+                    try pipeline.addHandler(decoder)
+                    try pipeline.addHandler(OriginHandler(origin: box, decoder: decoder))
                 }
             }
             .bind(host: "127.0.0.1", port: 0)
@@ -93,18 +94,20 @@ final class TestOrigin: @unchecked Sendable {
         weak var origin: TestOrigin?
     }
 
-    private final class OriginHandler: ChannelInboundHandler {
+    private final class OriginHandler: ChannelInboundHandler, RemovableChannelHandler {
         typealias InboundIn = HTTPServerRequestPart
         typealias OutboundOut = ByteBuffer
 
         private let box: Box
+        private let decoder: ByteToMessageHandler<HTTPRequestDecoder>
         private var connection = 0
         private var head: HTTPRequestHead?
         private var hasher = SHA256()
         private var bodyLength = 0
 
-        init(origin: Box) {
+        init(origin: Box, decoder: ByteToMessageHandler<HTTPRequestDecoder>) {
             self.box = origin
+            self.decoder = decoder
         }
 
         func channelActive(context: ChannelHandlerContext) {
@@ -273,6 +276,30 @@ final class TestOrigin: @unchecked Sendable {
                     context: context
                 )
 
+            case "/ws":
+                guard !request.values(of: "upgrade").isEmpty else {
+                    self.write("HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n", context: context)
+                    return
+                }
+                // Agrees and, in the same flush, already speaks the new
+                // protocol. From here on the connection echoes raw bytes.
+                self.write(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        + "X-Seen: \(authorization)\r\n\r\nwelcome\n",
+                    context: context
+                )
+                let pipeline = context.pipeline.syncOperations
+                try? pipeline.addHandler(RawEcho(), position: .after(self.decoder))
+                pipeline.removeHandler(self.decoder, promise: nil)
+                pipeline.removeHandler(self, promise: nil)
+
+            case "/unsolicited-101":
+                // Switches protocols although nobody asked.
+                self.write(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nsurprise",
+                    context: context
+                )
+
             case "/stall":
                 // Takes the request and never answers.
                 break
@@ -300,6 +327,24 @@ final class TestOrigin: @unchecked Sendable {
             default:
                 self.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", context: context)
             }
+        }
+    }
+}
+
+/// What a test origin turns into after a protocol upgrade: it sends back
+/// what it receives, and hangs up after a piece that says "bye".
+private final class RawEcho: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var input = self.unwrapInboundIn(data)
+        let text = input.readString(length: input.readableBytes) ?? ""
+        var reply = context.channel.allocator.buffer(capacity: text.utf8.count + 8)
+        reply.writeString("echo: " + text)
+        let written = context.writeAndFlush(self.wrapOutboundOut(reply))
+        if text.contains("bye") {
+            written.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
         }
     }
 }

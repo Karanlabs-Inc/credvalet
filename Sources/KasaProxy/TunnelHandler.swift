@@ -46,6 +46,13 @@ final class TunnelHandler: ChannelDuplexHandler {
         self.partner?.context?.flush()
     }
 
+    /// Sends on what this end has passed to its partner so far. For bytes
+    /// that arrived outside a normal read, such as those a departing parser
+    /// was still holding: no read-complete follows them on its own.
+    func flushPartner() {
+        self.partner?.context?.flush()
+    }
+
     func channelWritabilityChanged(context: ChannelHandlerContext) {
         if context.channel.isWritable { self.partner?.resumeReading() }
     }

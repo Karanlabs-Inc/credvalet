@@ -74,6 +74,14 @@ public enum ProxyRequestVerdict: Sendable {
     /// The proxy takes `method`, `path` and `headers` from the returned head.
     /// It keeps the destination, the `Host` header and the body framing
     /// (`Content-Length`, `Transfer-Encoding`) of the request it received.
+    ///
+    /// A WebSocket upgrade request (`Upgrade: websocket` with `Connection:
+    /// upgrade`) is offered to the origin only if `redact` is empty and the
+    /// returned head still carries both headers. If the origin agrees,
+    /// ``ProxyPolicy/completed(_:status:connection:)`` is called with status
+    /// 101 and the connection becomes a blind relay to that origin: nothing
+    /// sent over it afterwards is evaluated or redacted. To refuse an
+    /// upgrade, deny the request or remove the `Upgrade` header.
     case forward(ProxyRequestHead, redact: [Data])
     /// Refuse. `reason` is sent to the client as a plain-text body, so it must
     /// not contain anything secret.

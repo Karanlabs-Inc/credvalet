@@ -72,8 +72,8 @@ enum Subprocess {
 
     /// Runs `/usr/bin/openssl`, an implementation independent of the one
     /// that produced the certificates under test.
-    static func openssl(_ arguments: [String], input: Data? = nil) throws -> ProcessResult {
-        try self.run("/usr/bin/openssl", arguments, input: input)
+    static func openssl(_ arguments: [String], input: Data? = nil, timeout: TimeInterval = 60) throws -> ProcessResult {
+        try self.run("/usr/bin/openssl", arguments, input: input, timeout: timeout)
     }
 }
 

@@ -9,7 +9,7 @@ import NIOHTTP1
 /// head the policy sees, waits for the verdict, opens (or reuses) the origin
 /// connection that belongs to this client connection, and then relays both
 /// bodies as they arrive.
-final class ExchangeHandler: ChannelDuplexHandler {
+final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundIn = ClientResponsePart
     typealias OutboundOut = ClientResponsePart
@@ -78,6 +78,14 @@ final class ExchangeHandler: ChannelDuplexHandler {
         var closeAfterResponse = false
         /// The origin sends a body the client does not expect.
         var discardsResponseBody = false
+        /// The request asks for a protocol upgrade in the form that makes
+        /// the request parser stop after it.
+        let asksForUpgrade: Bool
+        /// The upgrade was passed on to the origin.
+        var upgradeOffered = false
+        /// The origin agreed to switch protocols: the head of its answer,
+        /// kept until the end of that message has been read.
+        var switching: HTTPResponseHead?
 
         init(id: UInt64, head: HTTPRequestHead) {
             self.id = id
@@ -85,6 +93,9 @@ final class ExchangeHandler: ChannelDuplexHandler {
             self.clientMethod = head.method
             self.keepAlive = head.isKeepAlive
             self.mustClose = head.method == .CONNECT || head.headers.contains(name: "upgrade")
+            self.asksForUpgrade =
+                head.version == .http1_1 && head.method != .CONNECT && head.headers.contains(name: "upgrade")
+                && HTTPSyntax.listContains(head.headers, name: "connection", token: "upgrade")
         }
     }
 
@@ -98,6 +109,10 @@ final class ExchangeHandler: ChannelDuplexHandler {
 
     private let mode: Mode
     private let runtime: ProxyRuntime
+    /// The HTTP handlers of the client connection, which leave when the
+    /// connection stops being HTTP after a protocol upgrade.
+    private let decoder: ByteToMessageHandler<HTTPRequestDecoder>
+    private let encoder: ClientResponseEncoder
 
     private var state: State = .idle
     private var exchange: Exchange?
@@ -119,9 +134,16 @@ final class ExchangeHandler: ChannelDuplexHandler {
     private var idleTimer: Scheduled<Void>?
     private var drainTimer: Scheduled<Void>?
 
-    init(mode: Mode, runtime: ProxyRuntime) {
+    init(
+        mode: Mode,
+        runtime: ProxyRuntime,
+        decoder: ByteToMessageHandler<HTTPRequestDecoder>,
+        encoder: ClientResponseEncoder
+    ) {
         self.mode = mode
         self.runtime = runtime
+        self.decoder = decoder
+        self.encoder = encoder
     }
 
     // MARK: Channel events
@@ -455,6 +477,32 @@ final class ExchangeHandler: ChannelDuplexHandler {
         else { return nil }
 
         let redactor = StreamRedactor(needles: redact)
+
+        // An upgrade is passed on only if the connection can become a blind
+        // relay afterwards: the client asked for it in the form its parser
+        // acted on, the policy left both halves of the request for it in
+        // place, there is no body, and nothing has to be redacted. After an
+        // upgrade the proxy no longer knows where a message begins or ends,
+        // so it could not redact; it leaves the upgrade out instead, and the
+        // origin answers over HTTP.
+        //
+        // WebSocket is the only protocol offered. An upgrade to another HTTP
+        // version (`h2c`) would let a client send requests the policy never
+        // sees over a connection the policy believes it is watching.
+        var offersUpgrade = false
+        if exchange.asksForUpgrade, redactor == nil, case .none = exchange.framing {
+            let protocols = rewritten.headers.filter { $0.name.lowercased() == "upgrade" }.map(\.value)
+            offersUpgrade =
+                Self.isWebSocket(protocols)
+                && rewritten.headers.contains { field in
+                    field.name.lowercased() == "connection"
+                        && field.value.split(separator: ",").contains {
+                            $0.trimmingCharacters(in: .whitespaces).lowercased() == "upgrade"
+                        }
+                }
+        }
+        exchange.upgradeOffered = offersUpgrade
+
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: exchange.hostHeader)
         for (name, value) in rewritten.headers {
@@ -463,13 +511,17 @@ final class ExchangeHandler: ChannelDuplexHandler {
             case "host", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection":
                 continue
             case "upgrade":
-                // Protocol upgrades are not relayed. Without this header the
-                // origin answers over HTTP.
-                continue
+                if offersUpgrade { headers.add(name: name, value: value) }
             case "connection":
                 let kept = value.split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { $0.lowercased() != "upgrade" && !(redactor != nil && $0.lowercased() == "te") }
+                    .filter { token in
+                        switch token.lowercased() {
+                        case "upgrade": return offersUpgrade
+                        case "te": return redactor == nil
+                        default: return true
+                        }
+                    }
                 if !kept.isEmpty { headers.add(name: name, value: kept.joined(separator: ", ")) }
             case "accept-encoding", "te", "range", "if-range":
                 // A compressed body cannot be searched, and a value can be
@@ -642,6 +694,9 @@ final class ExchangeHandler: ChannelDuplexHandler {
             }
 
         case .end(let trailers):
+            if let head = exchange.switching {
+                return self.switchProtocols(head, for: exchange, context: context)
+            }
             guard exchange.responseStarted else { return }
             self.endResponse(trailers: trailers, for: exchange, context: context)
         }
@@ -658,18 +713,32 @@ final class ExchangeHandler: ChannelDuplexHandler {
         let code = Int(origin.status.code)
         let clientIsHTTP11 = exchange.clientVersion != .http1_0
 
+        if code == 101 {
+            // Only an upgrade that was offered, and agreed to in the form
+            // that makes the response parser stop, can be carried out. That
+            // happens when the end of this message arrives.
+            guard exchange.upgradeOffered, exchange.requestEnded, Self.isWebSocket(origin.headers["upgrade"]),
+                HTTPSyntax.listContains(origin.headers, name: "connection", token: "upgrade")
+            else {
+                return self.originFailed(.malformedResponse)
+            }
+            exchange.status = code
+            exchange.switching = origin
+            return
+        }
+
         // The same rule the response parser applied when it decided whether
         // body bytes follow, and the rule the client will apply. They differ
         // only if the policy changed a HEAD into another method or the other
         // way round.
-        let bodiless = code == 204 || code == 304 || code == 101
+        let bodiless = code == 204 || code == 304
         let hasBody = !(bodiless || exchange.originMethod == .HEAD)
         let clientExpectsBody = !(bodiless || exchange.clientMethod == .HEAD)
         let codings = HTTPSyntax.transferCodings(origin.headers)
 
         // The connection survives this response only if the client, the
         // origin and the request itself all allow it.
-        var close = !exchange.keepAlive || !origin.isKeepAlive || exchange.mustClose || code == 101
+        var close = !exchange.keepAlive || !origin.isKeepAlive || exchange.mustClose
         // An origin that answers before the request is over leaves the
         // request side in an unknown state.
         if !exchange.requestEnded { close = true }
@@ -770,6 +839,68 @@ final class ExchangeHandler: ChannelDuplexHandler {
             self.state = .idle
             self.armIdleTimer()
             self.workOnBacklog()
+        }
+    }
+
+    // MARK: Protocol upgrades
+
+    /// Whether the values of the `Upgrade` header name WebSocket and nothing
+    /// else.
+    private static func isWebSocket(_ values: [String]) -> Bool {
+        values.count == 1 && values[0].trimmingCharacters(in: .whitespaces).lowercased() == "websocket"
+    }
+
+    /// Carries out an upgrade the origin has agreed to. Its answer goes to
+    /// the client, the exchange is complete, and both connections stop being
+    /// HTTP: their handlers leave and two linked relays take their place.
+    /// From here on the proxy passes bytes between this client and this
+    /// origin and looks at none of them.
+    private func switchProtocols(_ origin: HTTPResponseHead, for exchange: Exchange, context: ChannelHandlerContext) {
+        guard let originHandler = self.origin else { return self.abort() }
+
+        var head = origin
+        head.version = .http1_1
+        context.write(self.wrapOutboundOut(.head(head, framing: .none)), promise: nil)
+        context.write(self.wrapOutboundOut(.end(nil)), promise: nil)
+        context.flush()
+
+        exchange.responseStarted = true
+        self.reportCompletion(of: exchange)
+        self.exchange = nil
+        self.cancelTimers()
+        self.backlog.removeAll()
+        self.backlogBytes = 0
+        self.state = .closed
+        // The origin connection now belongs to the relay.
+        self.origin = nil
+        self.originBusy = false
+
+        let originChannel = originHandler.channel
+        let clientPipeline = context.pipeline
+        do {
+            // The origin side goes first. Both parsers leave a moment later,
+            // in this order, and each hands on the bytes it was holding: by
+            // the time the client's reach the origin connection, the
+            // response parser, which accepts only requests, is gone.
+            let far = try originHandler.becomeRelay()
+            let near = TunnelHandler()
+            let pipeline = clientPipeline.syncOperations
+            try pipeline.addHandler(near, position: .after(self.decoder))
+            pipeline.removeHandler(self.encoder, promise: nil)
+            if let connect = try? pipeline.handler(type: ConnectHandler.self) {
+                pipeline.removeHandler(connect, promise: nil)
+            }
+            TunnelHandler.link(near, far)
+            pipeline.removeHandler(self.decoder).assumeIsolated().whenComplete { _ in
+                // A read-complete fired into the pipeline would not get past
+                // a TLS handler that has nothing new to deliver.
+                near.flushPartner()
+                clientPipeline.read()
+            }
+            pipeline.removeHandler(self, promise: nil)
+        } catch {
+            originChannel?.close(promise: nil)
+            context.close(promise: nil)
         }
     }
 
