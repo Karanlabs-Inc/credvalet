@@ -105,7 +105,8 @@ public struct AuthRecipe: Codable, Sendable, Equatable {
         "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive",
     ]
 
-    static func isToken(_ text: String) -> Bool {
+    /// True if `text` is a valid HTTP header name.
+    public static func isToken(_ text: String) -> Bool {
         !text.isEmpty && text.unicodeScalars.allSatisfy { scalar in
             scalar.isASCII && scalar.value > 32 && scalar.value < 127
                 && !"()<>@,;:\\\"/[]?={}".unicodeScalars.contains(scalar)

@@ -191,6 +191,12 @@ public final class Vault {
         try change(&contents.settings)
     }
 
+    /// Puts back an earlier snapshot of the contents, to undo changes that
+    /// could not be saved.
+    public func restore(_ snapshot: VaultContents) {
+        contents = snapshot
+    }
+
     // MARK: Secrets
 
     /// The most a single secret may hold. Large enough for a certificate

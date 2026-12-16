@@ -40,7 +40,7 @@ public final class KasaClient: @unchecked Sendable {
     ///   - descriptors: file descriptors to hand to the daemon with the
     ///     request (`run` sends the terminal this way).
     ///   - onStart: called if the daemon reports that a command has started.
-    public func call<Op: Operation>(
+    public func call<Op: Request>(
         _ operation: Op, descriptors: [Int32] = [], onStart: ((RunStarted) -> Void)? = nil
     ) throws -> Op.Reply {
         let request = try KasaJSON.encode(RequestEnvelope(operation))

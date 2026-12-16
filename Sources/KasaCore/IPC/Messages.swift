@@ -14,7 +14,7 @@ import Foundation
 // If you add an operation, add it here, and keep that property.
 
 /// A request with a typed reply.
-public protocol Operation: Codable, Sendable {
+public protocol Request: Codable, Sendable {
     associatedtype Reply: Codable & Sendable
     /// The operation's name on the wire.
     static var name: String { get }
@@ -109,7 +109,7 @@ public struct RecordInfo: Codable, Sendable, Equatable, Identifiable {
 // MARK: - Read metadata
 
 /// Is the daemon there, and who does it think I am?
-public struct Status: Operation {
+public struct Status: Request {
     public static let name = "status"
     public init() {}
 
@@ -145,7 +145,7 @@ public struct Status: Operation {
 }
 
 /// Search records by what is known about them.
-public struct Find: Operation {
+public struct Find: Request {
     public static let name = "find"
     /// Free text: words from the ref, service, tags, title, hosts.
     public var query: String?
@@ -174,7 +174,7 @@ public struct Find: Operation {
 }
 
 /// Everything known about one record, except its secret values.
-public struct Describe: Operation {
+public struct Describe: Request {
     public static let name = "describe"
     public typealias Reply = RecordInfo
     public var ref: Ref
@@ -182,7 +182,7 @@ public struct Describe: Operation {
 }
 
 /// Current approvals.
-public struct ListGrants: Operation {
+public struct ListGrants: Request {
     public static let name = "grants"
     public init() {}
 
@@ -193,7 +193,7 @@ public struct ListGrants: Operation {
 }
 
 /// Recent audit log entries.
-public struct ReadAudit: Operation {
+public struct ReadAudit: Request {
     public static let name = "audit"
     public var limit: Int?
     public var ref: Ref?
@@ -210,14 +210,14 @@ public struct ReadAudit: Operation {
 }
 
 /// Check the audit log's chain.
-public struct VerifyAudit: Operation {
+public struct VerifyAudit: Request {
     public static let name = "auditVerify"
     public typealias Reply = AuditVerification
     public init() {}
 }
 
 /// Rules that apply to every record.
-public struct ListRules: Operation {
+public struct ListRules: Request {
     public static let name = "rules"
     public init() {}
 
@@ -269,7 +269,7 @@ public enum RunMode: String, Codable, Sendable {
 /// with this message. The daemon starts the command itself, so the values go
 /// from the vault into the child without crossing the socket, and the
 /// child's output passes through a redactor on its way back.
-public struct Run: Operation {
+public struct Run: Request {
     public static let name = "run"
     /// The command and its arguments.
     public var arguments: [String]
@@ -349,7 +349,7 @@ public struct HeaderField: Codable, Sendable, Equatable {
 /// the record's recipe says and sends it, provided the URL's host is one of
 /// the record's hosts. The reply is the response, with any echo of the
 /// secret removed.
-public struct HTTPCall: Operation {
+public struct HTTPCall: Request {
     public static let name = "http"
     /// The record to use. If nil, the daemon picks the one record whose
     /// hosts cover the URL.
@@ -393,7 +393,7 @@ public struct HTTPCall: Operation {
 }
 
 /// Ask what would happen, without doing it.
-public struct Check: Operation {
+public struct Check: Request {
     public static let name = "check"
     public var ref: Ref?
     public var use: SecretUse
@@ -423,7 +423,7 @@ public struct Check: Operation {
 }
 
 /// What is needed to open an SSH connection with a server record.
-public struct SSHInfo: Operation {
+public struct SSHInfo: Request {
     public static let name = "sshInfo"
     public var ref: Ref
     public init(ref: Ref) { self.ref = ref }
@@ -535,7 +535,7 @@ public struct RecordDraft: Codable, Sendable {
 }
 
 /// Create a record.
-public struct Add: Operation {
+public struct Add: Request {
     public static let name = "add"
     public typealias Reply = RecordInfo
     public var record: RecordDraft
@@ -548,7 +548,7 @@ public struct Add: Operation {
 }
 
 /// Set or replace one secret field of an existing record.
-public struct SetSecret: Operation {
+public struct SetSecret: Request {
     public static let name = "setSecret"
     public typealias Reply = RecordInfo
     public var ref: Ref
@@ -561,7 +561,7 @@ public struct SetSecret: Operation {
 }
 
 /// Create many records at once, as when importing an environment file.
-public struct ImportRecords: Operation {
+public struct ImportRecords: Request {
     public static let name = "import"
     public var items: [Add]
     /// Replace the secret of records that already exist. Needs approval.
@@ -641,7 +641,7 @@ public struct RecordChanges: Codable, Sendable {
 }
 
 /// Change a record's metadata. Needs a person's approval.
-public struct Edit: Operation {
+public struct Edit: Request {
     public static let name = "edit"
     public typealias Reply = RecordInfo
     public var ref: Ref
@@ -654,7 +654,7 @@ public struct Edit: Operation {
 }
 
 /// Delete a record. Needs a person's approval.
-public struct Remove: Operation {
+public struct Remove: Request {
     public static let name = "remove"
     public typealias Reply = Empty
     public var ref: Ref
@@ -662,7 +662,7 @@ public struct Remove: Operation {
 }
 
 /// End approvals early. Never needs approval: it only takes access away.
-public struct RevokeGrants: Operation {
+public struct RevokeGrants: Request {
     public static let name = "revokeGrants"
     /// A grant id or a session id. Nil revokes every grant.
     public var id: String?
@@ -677,7 +677,7 @@ public struct RevokeGrants: Operation {
 
 /// Ask for a time-limited approval for a set of records in one prompt, so a
 /// long task is not interrupted later. Needs a person's approval.
-public struct StartSession: Operation {
+public struct StartSession: Request {
     public static let name = "startSession"
     public typealias Reply = ListGrants.Reply
     public var refs: [Ref]
@@ -695,7 +695,7 @@ public struct StartSession: Operation {
 
 /// Add a rule for all records. Rules can only block, ask or limit, so adding
 /// one never widens access.
-public struct AddRule: Operation {
+public struct AddRule: Request {
     public static let name = "addRule"
     public typealias Reply = ListRules.Reply
     public var host: String
@@ -708,7 +708,7 @@ public struct AddRule: Operation {
 }
 
 /// Remove a rule. Needs a person's approval.
-public struct RemoveRule: Operation {
+public struct RemoveRule: Request {
     public static let name = "removeRule"
     public typealias Reply = ListRules.Reply
     public var id: String
@@ -718,7 +718,7 @@ public struct RemoveRule: Operation {
 // MARK: - Envelopes
 
 /// A request on the wire: `{"op": "...", "args": {...}}`.
-public struct RequestEnvelope<Op: Operation>: Codable {
+public struct RequestEnvelope<Op: Request>: Codable {
     public var op: String
     public var args: Op
 
