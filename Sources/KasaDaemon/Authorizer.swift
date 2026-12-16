@@ -1,0 +1,135 @@
+import Foundation
+import KasaCore
+
+/// One intended use of one record's secret.
+struct IntendedUse {
+    var record: Record
+    var use: SecretUse
+    var request: RequestShape?
+}
+
+extension Daemon {
+    /// Decides whether the uses may go ahead, asking a person if policy
+    /// says so, and writes the outcome to the audit log.
+    ///
+    /// All uses belong to one action (one command, one request), so they
+    /// are approved or refused together and a person sees one prompt.
+    ///
+    /// - Returns: `.allowed` or `.approved`, for the caller's own logging.
+    /// - Throws: `KasaError.denied` if policy or the person refuses.
+    @discardableResult
+    func authorize(
+        _ uses: [IntendedUse], requester: Requester, operation: String,
+        action: String, details: [String] = [], target: String?
+    ) throws -> AuditEntry.Outcome {
+        let settings = state.read { $0.contents.settings }
+        let refs = uses.map(\.record.ref.path)
+        var limitKeys: [String] = []
+        var toAsk: [(use: IntendedUse, rememberable: Bool)] = []
+
+        for use in uses {
+            let decision = Policy.decide(
+                record: use.record, use: use.use, request: use.request,
+                hasGrant: state.hasGrant(recordID: use.record.id, scope: requester.scope),
+                globalRules: settings.rules,
+                overLimit: { key, limit in
+                    limitKeys.append(key)
+                    return self.state.isOverLimit(key, limit: limit)
+                })
+            switch decision {
+            case .allow:
+                continue
+            case .ask(let rememberable, _):
+                toAsk.append((use, rememberable))
+            case .deny(let reason):
+                state.record(AuditEntry(
+                    requester: requester.summary, processID: requester.processID, operation: operation,
+                    records: refs, target: target, outcome: .denied, detail: reason))
+                throw KasaError.denied(reason)
+            }
+        }
+
+        var outcome = AuditEntry.Outcome.allowed
+        if !toAsk.isEmpty {
+            // "Allow for a while" is offered only if it would mean something
+            // for every record in the prompt.
+            let rememberable = toAsk.allSatisfy(\.rememberable)
+            var details = details
+            if let note = toAsk.compactMap({ $0.use.request?.pathNote }).first { details.append(note) }
+            let decision = ask(ApprovalRequest(
+                kind: .use, requester: requester, action: action, details: details,
+                records: toAsk.map(\.use.record.ref), rememberable: rememberable,
+                duration: settings.grantDuration))
+            switch decision {
+            case .approved(let remember):
+                outcome = .approved
+                if remember, rememberable {
+                    for item in toAsk {
+                        state.addGrant(record: item.use.record, requester: requester, duration: settings.grantDuration)
+                    }
+                }
+            case .denied(let reason):
+                state.record(AuditEntry(
+                    requester: requester.summary, processID: requester.processID, operation: operation,
+                    records: refs, target: target, outcome: .denied, detail: reason))
+                throw KasaError.denied("not approved: \(reason)")
+            }
+        }
+
+        for key in Set(limitKeys) { state.noteRateEvent(key) }
+        for use in uses { state.noteUse(recordID: use.record.id, scope: requester.scope) }
+        state.record(AuditEntry(
+            requester: requester.summary, processID: requester.processID, operation: operation,
+            records: refs, target: target, outcome: outcome))
+        return outcome
+    }
+
+    /// Asks a person to approve a change to the vault. Changes are never
+    /// remembered: each one is its own decision.
+    func approveChange(
+        requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref]
+    ) throws {
+        let decision = ask(ApprovalRequest(
+            kind: .change, requester: requester, action: action, details: details,
+            records: records, rememberable: false, duration: 0))
+        if case .denied(let reason) = decision {
+            state.record(AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: operation,
+                records: records.map(\.path), target: action, outcome: .denied, detail: reason))
+            throw KasaError.denied("not approved: \(reason)")
+        }
+    }
+
+    /// Notes a change that was made.
+    func recordChange(requester: Requester, operation: String, records: [Ref], detail: String? = nil) {
+        state.record(AuditEntry(
+            requester: requester.summary, processID: requester.processID, operation: operation,
+            records: records.map(\.path), outcome: .changed, detail: detail))
+    }
+
+    /// The record as it is now, for use after a person was asked.
+    ///
+    /// A person may take a while to answer. A record that was deleted or
+    /// closed to agents in the meantime is not handed out on the strength
+    /// of an old copy, and an approval given for one set of hosts and rules
+    /// does not carry over to another.
+    func current(_ record: Record) throws -> Record {
+        guard let now = state.read({ $0.record(id: record.id) }), now.level != .offLimits else {
+            throw KasaError.notFound("no record named \(record.ref)")
+        }
+        guard now.hosts == record.hosts, now.auth == record.auth, now.level == record.level,
+              now.rules == record.rules, now.allowEnvironment == record.allowEnvironment else {
+            throw KasaError.failed("\(record.ref) was changed while this request was waiting. Try again.")
+        }
+        return now
+    }
+
+    /// A record a client may know about. Off-limits records are reported as
+    /// missing, so their existence is not revealed either.
+    func visibleRecord(_ ref: Ref) throws -> Record {
+        guard let record = state.read({ $0.record(ref) }), record.level != .offLimits else {
+            throw KasaError.notFound("no record named \(ref)")
+        }
+        return record
+    }
+}

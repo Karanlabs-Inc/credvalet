@@ -1,0 +1,563 @@
+import Foundation
+import KasaCore
+
+// The operations that read and change the vault. `run` and `http`, which
+// use secrets, live in RunBroker.swift and HTTPBroker.swift.
+
+extension Daemon {
+    // MARK: Read metadata
+
+    func status(for requester: Requester) -> Status.Reply {
+        Status.Reply(
+            version: Brand.version, processID: getpid(), home: paths.home.path,
+            records: state.read { $0.records.filter { $0.level != .offLimits }.count },
+            requester: requester, approver: configuration.approver.name,
+            keyProvider: configuration.keyProvider.name,
+            sshAgentSocket: sshAgent?.socketPath, proxyPort: proxy?.port)
+    }
+
+    func find(_ request: Find) throws -> Find.Reply {
+        var records = state.read { $0.records }.filter { $0.level != .offLimits }
+        if let service = request.service?.lowercased() {
+            records = records.filter { $0.service?.lowercased() == service }
+        }
+        if let environment = request.environment?.lowercased() {
+            records = records.filter { $0.environment?.lowercased() == environment }
+        }
+        if let kind = request.kind {
+            records = records.filter { $0.kind == kind }
+        }
+        if let tag = request.tag?.lowercased() {
+            records = records.filter { $0.tags.contains { $0.lowercased() == tag } }
+        }
+        let ranked = RecordSearch.rank(records, query: request.query)
+        let limit = min(max(request.limit ?? 200, 1), 1000)
+        return Find.Reply(records: ranked.prefix(limit).map(RecordInfo.init))
+    }
+
+    // MARK: Send in
+
+    // Nothing enters or changes in the vault without a person saying yes.
+    // A record an agent could add on its own would be a way to put its own
+    // key under a name a person trusts, and have their requests go to
+    // someone else's account.
+    //
+    // There is one prompt per change. When the person types the value
+    // themselves, that prompt is the consent and carries the same details.
+
+    func add(_ request: Add, requester: Requester) throws -> RecordInfo {
+        var planned = try plan(request)
+        guard state.read({ $0.record(planned.record.ref) }) == nil else {
+            throw KasaError.exists("a record named \(planned.record.ref) already exists")
+        }
+        // Values that already exist (clipboard, sent along, generated) are
+        // taken before asking, so they are the ones the request was made
+        // with. Values a person types come after.
+        var cleanups = try fill(&planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester)
+        let typed = request.secrets.filter(\.isTyped)
+        if typed.isEmpty || typed.count < request.secrets.count {
+            try approveChange(
+                requester: requester, operation: "add", action: "add the record \(planned.record.ref)",
+                details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref])
+        }
+        cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester)
+        try planned.record.validate()
+
+        let record = planned.record
+        let info = try state.write { vault -> RecordInfo in
+            try vault.insert(record)
+            return RecordInfo(record)
+        }
+        cleanups.forEach { $0() }
+        recordChange(requester: requester, operation: "add", records: [info.ref])
+        return info
+    }
+
+    /// A record built from a draft, before its secrets are in.
+    struct PlannedRecord {
+        var record: Record
+        /// What a person is told before this is stored.
+        var details: [String]
+    }
+
+    /// Builds a record from a draft, filling in from the service catalog.
+    func plan(_ request: Add) throws -> PlannedRecord {
+        let draft = request.record
+        var details: [String] = []
+
+        var definition = draft.service.flatMap { ServiceCatalog.lookup($0) }
+        if definition == nil, draft.service == nil, draft.hosts == nil, draft.auth == nil {
+            // `kasa add myapp/anthropic` should just work.
+            definition = draft.ref.segments.reversed().lazy.compactMap { ServiceCatalog.definition(id: $0) }.first
+        }
+
+        var hosts = try (draft.hosts ?? []).map { try HostPattern($0) }
+        var auth = draft.auth
+        if let definition {
+            if draft.hosts == nil { hosts = definition.hostPatterns }
+            if draft.auth == nil { auth = definition.auth }
+        }
+        try auth?.validate()
+
+        let kind = draft.kind ?? definition?.kind ?? .apiKey
+        let service = definition?.id ?? Self.nonEmpty(draft.service)
+        details.append("kind: \(kind.rawValue)" + (service.map { ", service: \($0)" } ?? ""))
+        if hosts.isEmpty {
+            details.append("no hosts: its secret can be handed to programs, not sent in requests")
+        } else {
+            let chosen = hosts != (definition?.hostPatterns ?? [])
+            details.append(
+                "its secret may be sent to: \(hosts.map(\.description).joined(separator: ", "))"
+                + (chosen ? " (chosen by the requester, not from the catalog)" : ""))
+        }
+        if let auth, auth != definition?.auth {
+            details.append("it is attached as: \(auth.summary) (chosen by the requester)")
+        }
+        let level = draft.level ?? .standard
+        switch level {
+        case .open: details.append("level: open (agents may use it without asking)")
+        case .strict: details.append("level: strict (ask every time)")
+        case .offLimits: details.append("level: off limits to agents")
+        case .standard: break
+        }
+
+        var record = Record(
+            ref: draft.ref, kind: kind, title: Self.nonEmpty(draft.title), service: service,
+            environment: Self.nonEmpty(draft.environment), tags: draft.tags ?? [],
+            hosts: hosts, auth: auth, envName: Self.nonEmpty(draft.envName) ?? definition?.environmentNames.first,
+            level: level, rules: draft.rules ?? [], writeOnce: draft.writeOnce ?? false,
+            allowEnvironment: draft.allowEnvironment ?? true, notes: Self.nonEmpty(draft.notes))
+        if !record.rules.isEmpty {
+            details.append("access rules: \(record.rules.map(\.summary).joined(separator: "; "))")
+        }
+        for (name, value) in (draft.fields ?? [:]).sorted(by: { $0.key < $1.key }) {
+            try Field.validateName(name)
+            record.setField(Field(name: name, value: .plain(value)))
+            details.append("field \(name): \(value)")
+        }
+        return PlannedRecord(record: record, details: details)
+    }
+
+    /// Says where the values come from, for the prompt.
+    static func sourceDetails(_ secrets: [SecretInput]) -> [String] {
+        secrets.compactMap { input in
+            let name = input.field.map { "'\($0)'" } ?? "the secret"
+            if input.value != nil { return "\(name): a value sent by the requester" }
+            switch input.source {
+            case .clipboard: return "\(name): what is on the clipboard now (the clipboard is cleared afterwards)"
+            case .generateSSHKey: return "\(name): a new SSH key, generated here"
+            case .prompt, .none: return nil
+            }
+        }
+    }
+
+    /// Obtains the values of the given inputs, seals them into the record
+    /// and returns what to run once the record is stored.
+    private func fill(
+        _ record: inout Record, from inputs: [SecretInput], details: [String], requester: Requester
+    ) throws -> [() -> Void] {
+        var cleanups: [() -> Void] = []
+        for input in inputs {
+            let name = input.field ?? record.kind.primarySecretName
+            try Field.validateName(name)
+            let resolved = try resolve(input, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+            let sealed = try state.read { try $0.seal(resolved.value, recordID: record.id, field: name) }
+            record.setField(Field(name: name, value: .secret(sealed)))
+            if let cleanup = resolved.cleanup { cleanups.append(cleanup) }
+        }
+        return cleanups
+    }
+
+    /// Obtains the value for a secret input from wherever it is to come.
+    private func resolve(
+        _ input: SecretInput, ref: Ref, field: String, details: [String], requester: Requester,
+        into record: inout Record
+    ) throws -> (value: Data, cleanup: (() -> Void)?) {
+        if let value = input.value {
+            return (value, nil)
+        }
+        switch input.source {
+        case .clipboard:
+            guard let text = Clipboard.readString(), !text.isEmpty else {
+                throw KasaError.failed("the clipboard is empty or does not hold text")
+            }
+            // The value is about to live in the vault. Leaving a copy on
+            // the clipboard would keep it readable by any program.
+            return (Data(text.trimmingCharacters(in: .newlines).utf8), { Clipboard.clear(ifStillContains: text) })
+        case .prompt:
+            guard let value = promptForSecret(SecretPrompt(requester: requester, ref: ref, field: field, details: details)) else {
+                throw KasaError.denied("nobody entered a value")
+            }
+            return (value, nil)
+        case .generateSSHKey:
+            let generated = try SSHKeys.generate(comment: "\(Brand.name):\(ref.path)")
+            record.kind = .sshKey
+            record.setField(Field(name: "publicKey", value: .plain(generated.authorizedKey)))
+            record.setField(Field(name: "fingerprint", value: .plain(generated.fingerprint)))
+            return (Data(generated.privateKey.utf8), nil)
+        case .none:
+            throw KasaError.invalid("a secret needs a value or a source")
+        }
+    }
+
+    func setSecret(_ request: SetSecret, requester: Requester) throws -> RecordInfo {
+        var record = try visibleRecord(request.ref)
+        let name = request.secret.field ?? record.kind.primarySecretName
+        try Field.validateName(name)
+
+        // Replacing a value changes what later requests are signed with: a
+        // swapped key sends a person's data to someone else's account. A
+        // new field can do the same, if the record's recipe refers to it.
+        var details = [record.field(name) == nil ? "adds the field '\(name)'" : "replaces the current value of '\(name)'"]
+        if !record.hosts.isEmpty {
+            details.append("its secret may be sent to: \(record.hosts.map(\.description).joined(separator: ", "))")
+        }
+        if !request.secret.isTyped {
+            // Taken before asking, so it is the value the request was made with.
+            let early = try resolve(request.secret, ref: record.ref, field: name, details: [], requester: requester, into: &record)
+            try approveChange(
+                requester: requester, operation: "setSecret", action: "set '\(name)' of \(record.ref)",
+                details: details + Self.sourceDetails([request.secret]), records: [record.ref])
+            return try store(early.value, cleanup: early.cleanup, field: name, in: record, requester: requester)
+        }
+        let typed = try resolve(request.secret, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+        return try store(typed.value, cleanup: nil, field: name, in: record, requester: requester)
+    }
+
+    private func store(
+        _ value: Data, cleanup: (() -> Void)?, field name: String, in record: Record, requester: Requester
+    ) throws -> RecordInfo {
+        let info = try state.write { vault -> RecordInfo in
+            guard var current = vault.record(id: record.id) else {
+                throw KasaError.notFound("record \(record.ref) no longer exists")
+            }
+            // Fields set while resolving (a generated key's public half).
+            for field in record.fields where current.field(field.name) != field && !field.isSecret {
+                current.setField(field)
+            }
+            current.kind = record.kind
+            let sealed = try vault.seal(value, recordID: current.id, field: name)
+            current.setField(Field(name: name, value: .secret(sealed)))
+            current.updatedAt = Date()
+            try vault.update(current)
+            return RecordInfo(current)
+        }
+        cleanup?()
+        recordChange(requester: requester, operation: "setSecret", records: [info.ref], detail: "field \(name)")
+        return info
+    }
+
+    func importRecords(_ request: ImportRecords, requester: Requester) throws -> ImportRecords.Reply {
+        guard request.items.count <= 2000 else { throw KasaError.invalid("too many records in one import") }
+        var planned: [PlannedRecord] = []
+        var replacements: [(record: Record, input: SecretInput)] = []
+        var skipped: [ImportRecords.Reply.Skipped] = []
+        var seen = Set<Ref>()
+
+        for item in request.items {
+            let ref = item.record.ref
+            guard seen.insert(ref).inserted else {
+                skipped.append(.init(ref: ref, reason: "listed twice"))
+                continue
+            }
+            // An import carries its values. It cannot ask for each one.
+            guard item.secrets.allSatisfy({ $0.value != nil }) else {
+                skipped.append(.init(ref: ref, reason: "an imported record must carry its values"))
+                continue
+            }
+            if let existing = state.read({ $0.record(ref) }) {
+                if existing.level != .offLimits, request.overwrite, let input = item.secrets.first {
+                    replacements.append((existing, input))
+                } else {
+                    skipped.append(.init(ref: ref, reason: "exists"))
+                }
+                continue
+            }
+            do {
+                var record = try plan(item)
+                _ = try fill(&record.record, from: item.secrets, details: [], requester: requester)
+                try record.record.validate()
+                planned.append(record)
+            } catch let error as KasaError {
+                skipped.append(.init(ref: ref, reason: error.message))
+            }
+        }
+        guard !planned.isEmpty || !replacements.isEmpty else {
+            return ImportRecords.Reply(added: [], replaced: [], skipped: skipped)
+        }
+
+        // One prompt for the whole batch.
+        var details = planned.map { "\($0.record.ref): \($0.details.joined(separator: "; "))" }
+        details += replacements.map { "\($0.record.ref): replaces the current value" }
+        let count = planned.count + replacements.count
+        try approveChange(
+            requester: requester, operation: "import",
+            action: "import \(count) record\(count == 1 ? "" : "s") with values it sent",
+            details: details, records: planned.map(\.record.ref) + replacements.map(\.record.ref))
+
+        var replaced: [Ref] = []
+        let added = try state.write { vault -> [Ref] in
+            for item in planned { try vault.insert(item.record) }
+            for (record, input) in replacements {
+                guard let value = input.value, var current = vault.record(id: record.id) else { continue }
+                let name = input.field ?? current.kind.primarySecretName
+                try Field.validateName(name)
+                let sealed = try vault.seal(value, recordID: current.id, field: name)
+                current.setField(Field(name: name, value: .secret(sealed)))
+                current.updatedAt = Date()
+                try vault.update(current)
+                replaced.append(current.ref)
+            }
+            return planned.map(\.record.ref)
+        }
+        recordChange(
+            requester: requester, operation: "import", records: added + replaced,
+            detail: "\(added.count) added, \(replaced.count) replaced")
+        return ImportRecords.Reply(added: added, replaced: replaced, skipped: skipped)
+    }
+
+    // MARK: Manage
+
+    func edit(_ request: Edit, requester: Requester) throws -> RecordInfo {
+        let record = try visibleRecord(request.ref)
+        let changes = request.changes
+        guard !changes.isEmpty else { return RecordInfo(record) }
+        let (updated, summary) = try Self.apply(changes, to: record)
+        try updated.validate()
+        guard !summary.isEmpty else { return RecordInfo(record) }
+
+        try approveChange(
+            requester: requester, operation: "edit", action: "change the record \(record.ref)",
+            details: summary, records: [record.ref])
+
+        let info = try state.write { vault -> RecordInfo in
+            guard let current = vault.record(id: record.id) else {
+                throw KasaError.notFound("record \(record.ref) no longer exists")
+            }
+            // Apply to the record as it is now, in case it changed while
+            // the person was deciding.
+            var (latest, _) = try Self.apply(changes, to: current)
+            try latest.validate()
+            latest.updatedAt = Date()
+            try vault.update(latest)
+            return RecordInfo(latest)
+        }
+        if info.ref != record.ref { state.renameGrants(recordID: record.id, to: info.ref) }
+        if changes.touchesPolicy {
+            // An approval was given for the record as it was.
+            state.revokeGrants(recordID: record.id)
+        }
+        recordChange(requester: requester, operation: "edit", records: [info.ref], detail: summary.joined(separator: "; "))
+        return info
+    }
+
+    /// Applies changes and describes each one for the approval prompt.
+    static func apply(_ changes: RecordChanges, to original: Record) throws -> (Record, [String]) {
+        var record = original
+        var summary: [String] = []
+
+        func describe(_ value: String?) -> String { value ?? "(none)" }
+
+        if let ref = changes.ref, ref != record.ref {
+            summary.append("rename to \(ref)")
+            record.ref = ref
+        }
+        if let kind = changes.kind, kind != record.kind {
+            summary.append("kind: \(record.kind.rawValue) → \(kind.rawValue)")
+            record.kind = kind
+        }
+        func text(_ name: String, _ new: String?, _ path: WritableKeyPath<Record, String?>) {
+            guard let new else { return }
+            let value = nonEmpty(new)
+            guard value != record[keyPath: path] else { return }
+            summary.append("\(name): \(describe(record[keyPath: path])) → \(describe(value))")
+            record[keyPath: path] = value
+        }
+        text("title", changes.title, \.title)
+        text("service", changes.service, \.service)
+        text("environment", changes.environment, \.environment)
+        text("env name", changes.envName, \.envName)
+        text("notes", changes.notes, \.notes)
+        if let tags = changes.tags, tags != record.tags {
+            summary.append("tags: \(tags.joined(separator: ", "))")
+            record.tags = tags
+        }
+        for (name, value) in (changes.setFields ?? [:]).sorted(by: { $0.key < $1.key }) {
+            try Field.validateName(name)
+            let field = Field(name: name, value: .plain(value))
+            guard record.field(name) != field else { continue }
+            if record.field(name)?.isSecret == true {
+                summary.append("field \(name): secret replaced by a plain value")
+            } else {
+                summary.append("field \(name): \(describe(record.field(name)?.plainValue)) → \(value)")
+            }
+            record.setField(field)
+        }
+        for name in changes.removeFields ?? [] where record.field(name) != nil {
+            summary.append("remove field \(name)")
+            record.removeField(name)
+        }
+        if let hosts = changes.hosts {
+            let patterns = try hosts.map { try HostPattern($0) }
+            if patterns != record.hosts {
+                let before = record.hosts.map(\.description).joined(separator: ", ")
+                let after = patterns.map(\.description).joined(separator: ", ")
+                summary.append("hosts: \(before.isEmpty ? "(none)" : before) → \(after.isEmpty ? "(none)" : after)")
+                record.hosts = patterns
+            }
+        }
+        if changes.clearAuth == true, record.auth != nil {
+            summary.append("remove the auth recipe")
+            record.auth = nil
+        }
+        if let auth = changes.auth, auth != record.auth {
+            summary.append("auth recipe changed")
+            record.auth = auth
+        }
+        if let level = changes.level, level != record.level {
+            summary.append("level: \(record.level.rawValue) → \(level.rawValue)")
+            record.level = level
+        }
+        if let rules = changes.rules, rules != record.rules {
+            summary.append("rules: \(rules.isEmpty ? "(none)" : rules.map(\.summary).joined(separator: "; "))")
+            record.rules = rules
+        }
+        if let writeOnce = changes.writeOnce, writeOnce != record.writeOnce {
+            summary.append("write once: \(writeOnce)")
+            record.writeOnce = writeOnce
+        }
+        if let allow = changes.allowEnvironment, allow != record.allowEnvironment {
+            summary.append("may be handed to programs: \(allow)")
+            record.allowEnvironment = allow
+        }
+        return (record, summary)
+    }
+
+    func remove(_ request: Remove, requester: Requester) throws -> Empty {
+        let record = try visibleRecord(request.ref)
+        try approveChange(
+            requester: requester, operation: "remove", action: "delete the record \(record.ref)",
+            records: [record.ref])
+        _ = try state.write { try $0.remove(record.ref) }
+        state.revokeGrants(recordID: record.id)
+        recordChange(requester: requester, operation: "remove", records: [record.ref])
+        return Empty()
+    }
+
+    func startSession(_ request: StartSession, requester: Requester) throws -> ListGrants.Reply {
+        guard !request.refs.isEmpty else { throw KasaError.invalid("name at least one record") }
+        guard request.duration >= 60, request.duration <= 24 * 60 * 60 else {
+            throw KasaError.invalid("a session lasts between one minute and 24 hours")
+        }
+        let records = try request.refs.map { try visibleRecord($0) }
+        if let strict = records.first(where: { $0.level == .strict }) {
+            throw KasaError.invalid("\(strict.ref) is set to ask every time, so a session cannot cover it")
+        }
+        let session = request.session ?? Grant.makeID()
+        let decision = ask(ApprovalRequest(
+            kind: .session, requester: requester,
+            action: "use \(records.count) record\(records.count == 1 ? "" : "s") for \(TerminalApprover.describe(request.duration)) without asking again",
+            records: records.map(\.ref), rememberable: false, duration: request.duration))
+        if case .denied(let reason) = decision {
+            state.record(AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: "startSession",
+                records: records.map(\.ref.path), outcome: .denied, detail: reason))
+            throw KasaError.denied("not approved: \(reason)")
+        }
+        let grants = records.map {
+            state.addGrant(record: $0, requester: requester, duration: request.duration, session: session)
+        }
+        state.record(AuditEntry(
+            requester: requester.summary, processID: requester.processID, operation: "startSession",
+            records: records.map(\.ref.path), outcome: .approved,
+            detail: "session \(session), \(Int(request.duration)) s"))
+        return ListGrants.Reply(grants: grants)
+    }
+
+    func addRule(_ request: AddRule, requester: Requester) throws -> ListRules.Reply {
+        let rule = GlobalRule(host: request.host, rule: request.rule)
+        try rule.validate()
+        // A rule can only take access away, but it still changes how the
+        // vault behaves for everyone, and "deny everything" is a way to
+        // get in a person's way.
+        try approveChange(
+            requester: requester, operation: "addRule", action: "add the rule '\(rule.summary)' for all records", records: [])
+        let rules = try state.write { vault -> [GlobalRule] in
+            guard vault.contents.settings.rules.count < 200 else {
+                throw KasaError.invalid("too many rules")
+            }
+            vault.updateSettings { $0.rules.append(rule) }
+            return vault.contents.settings.rules
+        }
+        recordChange(requester: requester, operation: "addRule", records: [], detail: rule.summary)
+        return ListRules.Reply(rules: rules)
+    }
+
+    func removeRule(_ request: RemoveRule, requester: Requester) throws -> ListRules.Reply {
+        guard let rule = state.read({ $0.contents.settings.rules.first { $0.id == request.id } }) else {
+            throw KasaError.notFound("no rule with id \(request.id)")
+        }
+        // Removing a rule gives access back.
+        try approveChange(
+            requester: requester, operation: "removeRule", action: "remove the rule '\(rule.summary)'", records: [])
+        let rules = try state.write { vault -> [GlobalRule] in
+            vault.updateSettings { $0.rules.removeAll { $0.id == request.id } }
+            return vault.contents.settings.rules
+        }
+        recordChange(requester: requester, operation: "removeRule", records: [], detail: rule.summary)
+        return ListRules.Reply(rules: rules)
+    }
+
+    // MARK: Use (without using)
+
+    func check(_ request: Check, requester: Requester) throws -> Check.Reply {
+        var shape: RequestShape?
+        if let url = request.url {
+            shape = try HTTPBroker.parse(url: url, method: request.method ?? "GET").shape
+        }
+        let record: Record
+        if let ref = request.ref {
+            record = try visibleRecord(ref)
+        } else if let shape {
+            record = try HTTPBroker(daemon: self).recordCovering(shape)
+        } else {
+            throw KasaError.invalid("name a record or a URL to check")
+        }
+        let decision = Policy.decide(
+            record: record, use: request.use, request: shape,
+            hasGrant: state.hasGrant(recordID: record.id, scope: requester.scope),
+            globalRules: state.read { $0.contents.settings.rules },
+            overLimit: { self.state.isOverLimit($0, limit: $1) })
+        switch decision {
+        case .allow: return Check.Reply(decision: "allow", reason: nil, ref: record.ref)
+        case .ask(_, let reason): return Check.Reply(decision: "ask", reason: reason, ref: record.ref)
+        case .deny(let reason): return Check.Reply(decision: "deny", reason: reason, ref: record.ref)
+        }
+    }
+
+    func sshInfo(_ request: SSHInfo) throws -> SSHInfo.Reply {
+        let record = try visibleRecord(request.ref)
+        guard let agent = sshAgent else {
+            throw KasaError.unavailable("the ssh agent is not running")
+        }
+        // A server record points at its key with a `key` field holding a
+        // ref. A key record can also be used directly, if it names a host.
+        var keyRecord: Record? = record.kind == .sshKey ? record : nil
+        if let pointer = record.field("key")?.plainValue, let ref = try? SecretPointer(pointer).ref {
+            keyRecord = try visibleRecord(ref)
+        }
+        guard let host = record.field("host")?.plainValue, !host.isEmpty else {
+            throw KasaError.invalid("record \(record.ref) has no 'host' field")
+        }
+        return SSHInfo.Reply(
+            host: host, port: record.field("port")?.plainValue.flatMap { Int($0) },
+            user: record.field("user")?.plainValue, agentSocket: agent.socketPath,
+            publicKey: keyRecord?.field("publicKey")?.plainValue, keyRef: keyRecord?.ref)
+    }
+
+    static func nonEmpty(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
