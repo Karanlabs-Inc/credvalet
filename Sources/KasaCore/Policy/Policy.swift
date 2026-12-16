@@ -1,0 +1,250 @@
+import Foundation
+
+/// Who is asking.
+///
+/// The daemon derives this from the process that connected, by walking up
+/// its ancestors until it finds a program it recognizes as an agent. It is
+/// used to label prompts and log entries and to scope approvals. It is not
+/// a security boundary: a process can arrange to look like something else,
+/// which is why no operation is offered to a "person" that is withheld from
+/// an agent.
+public struct Requester: Codable, Sendable, Hashable {
+    /// `claude-code`, `codex`, `terminal`, `unknown`, ...
+    public var label: String
+    public var isAgent: Bool
+    /// The process that connected to the socket.
+    public var processID: Int32
+    /// The agent process found among its ancestors, or the topmost ancestor
+    /// below launchd.
+    public var rootProcessID: Int32
+    /// When the root process started, to tell it from a later process that
+    /// reuses its id.
+    public var rootStartTime: Double?
+    /// Path of the connecting program.
+    public var executable: String?
+
+    public init(
+        label: String, isAgent: Bool, processID: Int32, rootProcessID: Int32,
+        rootStartTime: Double? = nil, executable: String? = nil
+    ) {
+        self.label = label
+        self.isAgent = isAgent
+        self.processID = processID
+        self.rootProcessID = rootProcessID
+        self.rootStartTime = rootStartTime
+        self.executable = executable
+    }
+
+    /// Approvals are scoped to this: one running agent session.
+    public var scope: String {
+        "\(label):\(rootProcessID):\(Int(rootStartTime ?? 0))"
+    }
+
+    /// Short text for prompts and logs: `claude-code (pid 4242)`.
+    public var summary: String { "\(label) (pid \(rootProcessID))" }
+}
+
+/// An approval a person gave: this requester may use this record until it
+/// expires.
+public struct Grant: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var recordID: UUID
+    public var ref: Ref
+    public var requesterScope: String
+    public var requesterLabel: String
+    public var createdAt: Date
+    public var expiresAt: Date
+    /// Grants made together by `kasa session start` share this.
+    public var session: String?
+    public var uses: Int
+
+    public init(
+        id: String = Grant.makeID(), recordID: UUID, ref: Ref, requesterScope: String,
+        requesterLabel: String, createdAt: Date = Date(), expiresAt: Date,
+        session: String? = nil, uses: Int = 0
+    ) {
+        self.id = id
+        self.recordID = recordID
+        self.ref = ref
+        self.requesterScope = requesterScope
+        self.requesterLabel = requesterLabel
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.session = session
+        self.uses = uses
+    }
+
+    public static func makeID() -> String {
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()
+    }
+
+    public func isActive(at date: Date = Date()) -> Bool { expiresAt > date }
+}
+
+/// The way a secret is about to be used.
+public enum SecretUse: String, Codable, Sendable {
+    /// The daemon sends an HTTP request with it.
+    case http
+    /// The proxy inserts it into a request a child process made.
+    case proxy
+    /// It is placed in a child process's environment.
+    case environment
+    /// It signs an SSH authentication challenge or a git commit.
+    case ssh
+}
+
+/// The shape of an HTTP request, as far as policy cares.
+public struct RequestShape: Sendable, Equatable {
+    public var scheme: String
+    public var host: String
+    public var port: Int?
+    public var method: String
+    public var path: String
+
+    public init(scheme: String, host: String, port: Int?, method: String, path: String) {
+        self.scheme = scheme
+        self.host = host
+        self.port = port
+        self.method = method.uppercased()
+        self.path = path
+    }
+
+    /// `POST https://api.example.com/v1/things`, without the query string,
+    /// which may carry data that does not belong in a prompt or a log.
+    public var summary: String {
+        var text = "\(method) \(scheme)://\(host)"
+        if let port, port != HostPattern.defaultPort(for: scheme) { text += ":\(port)" }
+        var pathOnly = path
+        if let question = pathOnly.firstIndex(of: "?") { pathOnly = String(pathOnly[..<question]) }
+        return text + (pathOnly.isEmpty ? "/" : pathOnly)
+    }
+}
+
+/// What policy says about one use of one record.
+public enum AccessDecision: Sendable, Equatable {
+    /// Go ahead.
+    case allow
+    /// A person has to approve. If `rememberable`, the approval may become
+    /// a grant that covers later uses.
+    case ask(rememberable: Bool, reason: String)
+    /// Refused.
+    case deny(reason: String)
+
+    public var isAllowed: Bool { self == .allow }
+}
+
+/// The rules that turn a record's settings into a decision.
+///
+/// This is pure: no clock, no storage, no prompts. The daemon supplies what
+/// it knows (is there a grant, has a rate limit been hit) and acts on the
+/// answer.
+public enum Policy {
+    /// Decides whether `record` may be used in the given way.
+    ///
+    /// - Parameters:
+    ///   - request: the HTTP request, for uses that have one.
+    ///   - hasGrant: whether an unexpired approval covers this requester.
+    ///   - globalRules: rules that apply to all records.
+    ///   - overLimit: asked with a rule's stable key when the rule has a rate
+    ///     limit; returns true if the limit is already used up.
+    public static func decide(
+        record: Record, use: SecretUse, request: RequestShape? = nil, hasGrant: Bool,
+        globalRules: [GlobalRule] = [],
+        overLimit: (_ key: String, _ limitPerMinute: Int) -> Bool = { _, _ in false }
+    ) -> AccessDecision {
+        if record.level == .offLimits {
+            return .deny(reason: "\(record.ref) is off limits to agents")
+        }
+        if use == .environment, !record.allowEnvironment {
+            return .deny(reason: "\(record.ref) may not be handed to a program; use it through `\(Brand.cli) http` or the proxy")
+        }
+
+        var ruleAction: RuleAction?
+        var ruleText: String?
+
+        if let request {
+            guard record.allowsHost(scheme: request.scheme, host: request.host, port: request.port) else {
+                let hosts = record.hosts.map(\.description).joined(separator: ", ")
+                return .deny(reason: "\(record.ref) may only be sent to \(hosts.isEmpty ? "(no hosts set)" : hosts), not to \(request.host)")
+            }
+            for global in globalRules where global.matches(
+                scheme: request.scheme, host: request.host, port: request.port,
+                method: request.method, path: request.path)
+            {
+                if let limit = global.rule.limitPerMinute, overLimit("global:\(global.id)", limit) {
+                    return .deny(reason: "rate limit reached: \(global.summary)")
+                }
+                switch global.rule.action {
+                case .deny: return .deny(reason: "blocked by rule: \(global.summary)")
+                case .ask:
+                    ruleAction = .ask
+                    ruleText = global.summary
+                case .allow: break
+                }
+                // The first matching global rule is the one that counts.
+                break
+            }
+            if let (index, rule) = Array(record.rules.enumerated()).first(where: {
+                $0.element.matches(method: request.method, path: request.path)
+            }) {
+                if let limit = rule.limitPerMinute, overLimit("record:\(record.id.uuidString):\(index)", limit) {
+                    return .deny(reason: "rate limit reached: \(rule.summary)")
+                }
+                switch rule.action {
+                case .deny: return .deny(reason: "blocked by rule: \(rule.summary)")
+                case .ask:
+                    ruleAction = .ask
+                    ruleText = rule.summary
+                case .allow:
+                    // A global "ask" is not overridden by a record's "allow".
+                    if ruleAction == nil { ruleAction = .allow }
+                }
+            }
+        }
+
+        switch ruleAction {
+        case .ask:
+            return .ask(rememberable: false, reason: "rule: \(ruleText ?? "ask")")
+        case .allow:
+            return .allow
+        case .deny, .none:
+            break
+        }
+
+        switch record.level {
+        case .open:
+            return .allow
+        case .standard:
+            return hasGrant ? .allow : .ask(rememberable: true, reason: "\(record.ref) needs approval")
+        case .strict:
+            return .ask(rememberable: false, reason: "\(record.ref) needs approval every time")
+        case .offLimits:
+            return .deny(reason: "\(record.ref) is off limits to agents")
+        }
+    }
+}
+
+/// Counts events per key over the last minute.
+public struct RateWindow: Sendable {
+    private var events: [String: [Date]] = [:]
+
+    public init() {}
+
+    /// Number of events recorded for `key` in the minute before `now`.
+    public mutating func count(_ key: String, now: Date = Date()) -> Int {
+        prune(key, now: now)
+        return events[key]?.count ?? 0
+    }
+
+    public mutating func record(_ key: String, now: Date = Date()) {
+        prune(key, now: now)
+        events[key, default: []].append(now)
+    }
+
+    private mutating func prune(_ key: String, now: Date) {
+        guard let list = events[key] else { return }
+        let cutoff = now.addingTimeInterval(-60)
+        let kept = list.filter { $0 > cutoff }
+        events[key] = kept.isEmpty ? nil : kept
+    }
+}

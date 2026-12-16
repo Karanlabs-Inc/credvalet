@@ -1,0 +1,254 @@
+import XCTest
+@testable import KasaCore
+
+final class PolicyTests: XCTestCase {
+    private func record(_ level: SecurityLevel, rules: [AccessRule] = [], allowEnvironment: Bool = true) throws -> Record {
+        Record(ref: try Ref("app/api"), kind: .apiKey, hosts: [try HostPattern("api.example.com")],
+               auth: .bearer, level: level, rules: rules, allowEnvironment: allowEnvironment)
+    }
+
+    private func request(_ method: String = "GET", _ path: String = "/v1/things", host: String = "api.example.com") -> RequestShape {
+        RequestShape(scheme: "https", host: host, port: nil, method: method, path: path)
+    }
+
+    func testLevels() throws {
+        XCTAssertEqual(Policy.decide(record: try record(.open), use: .http, request: request(), hasGrant: false), .allow)
+        XCTAssertEqual(Policy.decide(record: try record(.standard), use: .http, request: request(), hasGrant: true), .allow)
+        guard case .ask(let rememberable, _) = Policy.decide(record: try record(.standard), use: .http, request: request(), hasGrant: false) else {
+            return XCTFail("standard without a grant should ask")
+        }
+        XCTAssertTrue(rememberable)
+        // Strict asks even when a grant exists, and the answer is not kept.
+        guard case .ask(let strictRememberable, _) = Policy.decide(record: try record(.strict), use: .http, request: request(), hasGrant: true) else {
+            return XCTFail("strict should ask")
+        }
+        XCTAssertFalse(strictRememberable)
+        guard case .deny = Policy.decide(record: try record(.offLimits), use: .http, request: request(), hasGrant: true) else {
+            return XCTFail("off limits should deny")
+        }
+    }
+
+    func testHostsAreEnforcedBeforeAnythingElse() throws {
+        guard case .deny(let reason) = Policy.decide(
+            record: try record(.open, rules: [AccessRule(action: .allow)]), use: .http,
+            request: request(host: "evil.example.net"), hasGrant: true)
+        else { return XCTFail("a foreign host must be denied") }
+        XCTAssertTrue(reason.contains("evil.example.net"))
+    }
+
+    func testEnvironmentUseCanBeBarred() throws {
+        guard case .deny = Policy.decide(record: try record(.open, allowEnvironment: false), use: .environment, hasGrant: true) else {
+            return XCTFail("environment use should be denied")
+        }
+        XCTAssertEqual(Policy.decide(record: try record(.open, allowEnvironment: false), use: .http, request: request(), hasGrant: false), .allow)
+    }
+
+    func testRecordRulesOverrideTheLevel() throws {
+        let rules = [
+            AccessRule(methods: ["DELETE"], action: .deny),
+            AccessRule(methods: ["GET"], path: "/v1/**", action: .allow),
+            AccessRule(methods: ["POST"], path: "/v1/charges", action: .ask),
+        ]
+        let strict = try record(.strict, rules: rules)
+        XCTAssertEqual(Policy.decide(record: strict, use: .http, request: request("GET"), hasGrant: false), .allow)
+        guard case .deny = Policy.decide(record: strict, use: .http, request: request("DELETE"), hasGrant: true) else {
+            return XCTFail("DELETE should be denied")
+        }
+        let open = try record(.open, rules: rules)
+        guard case .ask(let rememberable, _) = Policy.decide(record: open, use: .http, request: request("POST", "/v1/charges"), hasGrant: true) else {
+            return XCTFail("POST /v1/charges should ask even on an open record")
+        }
+        XCTAssertFalse(rememberable)
+        // No rule matches: back to the level.
+        XCTAssertEqual(Policy.decide(record: open, use: .http, request: request("PUT", "/v2/x"), hasGrant: false), .allow)
+    }
+
+    func testOffLimitsBeatsAllowRules() throws {
+        let record = try record(.offLimits, rules: [AccessRule(action: .allow)])
+        guard case .deny = Policy.decide(record: record, use: .http, request: request(), hasGrant: true) else {
+            return XCTFail("off limits must win")
+        }
+    }
+
+    func testGlobalRules() throws {
+        let block = GlobalRule(host: "*", rule: AccessRule(methods: ["DELETE"], action: .deny))
+        let askStripe = GlobalRule(host: "api.example.com", rule: AccessRule(methods: ["POST"], action: .ask))
+        let open = try record(.open, rules: [AccessRule(action: .allow)])
+
+        guard case .deny = Policy.decide(record: open, use: .http, request: request("DELETE"), hasGrant: true, globalRules: [block, askStripe]) else {
+            return XCTFail("global deny should win over a record's allow")
+        }
+        guard case .ask = Policy.decide(record: open, use: .http, request: request("POST"), hasGrant: true, globalRules: [block, askStripe]) else {
+            return XCTFail("global ask should win over a record's allow")
+        }
+        XCTAssertEqual(Policy.decide(record: open, use: .http, request: request("GET"), hasGrant: true, globalRules: [block, askStripe]), .allow)
+    }
+
+    func testRateLimits() throws {
+        let limited = try record(.open, rules: [AccessRule(methods: ["POST"], action: .allow, limitPerMinute: 2)])
+        var asked: [String] = []
+        let under = Policy.decide(record: limited, use: .http, request: request("POST"), hasGrant: false) { key, limit in
+            asked.append("\(key)=\(limit)")
+            return false
+        }
+        XCTAssertEqual(under, .allow)
+        XCTAssertEqual(asked.count, 1)
+        guard case .deny(let reason) = Policy.decide(record: limited, use: .http, request: request("POST"), hasGrant: false, overLimit: { _, _ in true }) else {
+            return XCTFail("over the limit should deny")
+        }
+        XCTAssertTrue(reason.contains("rate limit"))
+    }
+
+    func testRateWindowForgetsAfterAMinute() {
+        var window = RateWindow()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        window.record("k", now: start)
+        window.record("k", now: start.addingTimeInterval(30))
+        XCTAssertEqual(window.count("k", now: start.addingTimeInterval(31)), 2)
+        XCTAssertEqual(window.count("k", now: start.addingTimeInterval(61)), 1)
+        XCTAssertEqual(window.count("k", now: start.addingTimeInterval(120)), 0)
+        XCTAssertEqual(window.count("other", now: start), 0)
+    }
+
+    func testRequestSummaryDropsTheQuery() {
+        XCTAssertEqual(request("post", "/v1/x?token=abc").summary, "POST https://api.example.com/v1/x")
+        XCTAssertEqual(RequestShape(scheme: "http", host: "localhost", port: 3000, method: "GET", path: "").summary, "GET http://localhost:3000/")
+    }
+}
+
+final class WireTests: XCTestCase {
+    private func makePair() throws -> (Int32, Int32) {
+        var pair: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        addTeardownBlock {
+            close(pair[0])
+            close(pair[1])
+        }
+        return (pair[0], pair[1])
+    }
+
+    func testFrameRoundTrip() throws {
+        let (left, right) = try makePair()
+        try Wire.send(Data("hello".utf8), on: left)
+        try Wire.send(Data(), on: left)
+        let first = try XCTUnwrap(try Wire.receive(on: right))
+        XCTAssertEqual(first.payload, Data("hello".utf8))
+        XCTAssertTrue(first.descriptors.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(try Wire.receive(on: right)).payload, Data())
+    }
+
+    func testLargeFrame() throws {
+        let (left, right) = try makePair()
+        let payload = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0) })
+        let sender = Thread { try? Wire.send(payload, on: left) }
+        sender.start()
+        XCTAssertEqual(try XCTUnwrap(try Wire.receive(on: right)).payload, payload)
+    }
+
+    func testDescriptorsTravelWithTheFrame() throws {
+        let (left, right) = try makePair()
+        var pipeEnds: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&pipeEnds), 0)
+        defer {
+            close(pipeEnds[0])
+            close(pipeEnds[1])
+        }
+        try Wire.send(Data("with fd".utf8), on: left, descriptors: [pipeEnds[1]])
+        let frame = try XCTUnwrap(try Wire.receive(on: right))
+        XCTAssertEqual(frame.payload, Data("with fd".utf8))
+        XCTAssertEqual(frame.descriptors.count, 1)
+        let received = try XCTUnwrap(frame.descriptors.first)
+        defer { close(received) }
+        XCTAssertNotEqual(received, pipeEnds[1])
+
+        // Writing to the received descriptor reaches the original pipe.
+        try Wire.writeAll(Data("ping".utf8), to: received)
+        var buffer = [UInt8](repeating: 0, count: 4)
+        XCTAssertEqual(read(pipeEnds[0], &buffer, 4), 4)
+        XCTAssertEqual(buffer, Array("ping".utf8))
+    }
+
+    func testEndOfStream() throws {
+        let (left, right) = try makePair()
+        shutdown(left, SHUT_WR)
+        XCTAssertNil(try Wire.receive(on: right))
+    }
+
+    func testTruncatedAndOversizedFramesAreErrors() throws {
+        let (left, right) = try makePair()
+        // Claims 100 bytes, sends 3, then closes.
+        try Wire.writeAll(Data([0, 0, 0, 100, 1, 2, 3]), to: left)
+        shutdown(left, SHUT_WR)
+        XCTAssertThrowsError(try Wire.receive(on: right))
+
+        let (left2, right2) = try makePair()
+        try Wire.writeAll(Data([0xff, 0xff, 0xff, 0xff]), to: left2)
+        XCTAssertThrowsError(try Wire.receive(on: right2))
+    }
+}
+
+final class MessagesTests: XCTestCase {
+    /// The rule the whole project rests on, checked at the type that
+    /// carries records to clients.
+    func testRecordInfoNeverCarriesASecretValue() throws {
+        let directory = makeScratchDirectory(self)
+        let vault = try Vault(file: directory.appendingPathComponent("v"), masterKey: .generate())
+        let secret = "sk-test-MADEUP-0123456789abcdef"
+        var record = Record(ref: try Ref("app/api"), kind: .login, service: "example",
+                            hosts: [try HostPattern("api.example.com")], auth: .bearer, notes: "a note")
+        record.setField(Field(name: "username", value: .plain("someone")))
+        let sealed = try vault.seal(Data(secret.utf8), recordID: record.id, field: "password")
+        record.setField(Field(name: "password", value: .secret(sealed)))
+
+        let info = RecordInfo(record)
+        XCTAssertEqual(info.fields.map(\.name), ["username", "password"])
+        XCTAssertEqual(info.fields[0].value, "someone")
+        XCTAssertTrue(info.fields[1].secret)
+        XCTAssertNil(info.fields[1].value)
+
+        let wire = try KasaJSON.encode(ReplyEnvelope(result: Find.Reply(records: [info])))
+        let text = String(decoding: wire, as: UTF8.self)
+        XCTAssertFalse(text.contains(secret))
+        // Not the ciphertext or its salt either: a client has no use for them.
+        XCTAssertFalse(text.contains(sealed.box.base64EncodedString()))
+        XCTAssertFalse(text.contains(sealed.salt.base64EncodedString()))
+    }
+
+    func testEnvelopesRoundTrip() throws {
+        let request = RequestEnvelope(Find(query: "anthropic", limit: 5))
+        let data = try KasaJSON.encode(request)
+        XCTAssertEqual(try KasaJSON.decode(RequestHeader.self, from: data).op, "find")
+        XCTAssertEqual(try KasaJSON.decode(RequestEnvelope<Find>.self, from: data).args.query, "anthropic")
+
+        let failure = try KasaJSON.encode(ReplyEnvelope<Empty>(error: .denied("no")))
+        let decoded = try KasaJSON.decode(ReplyEnvelope<Empty>.self, from: failure)
+        XCTAssertEqual(decoded.error, KasaError(.denied, "no"))
+        XCTAssertNil(decoded.result)
+    }
+
+    func testOperationNamesAreUnique() {
+        let names = [
+            Status.name, Find.name, Describe.name, ListGrants.name, ReadAudit.name, VerifyAudit.name,
+            ListRules.name, Run.name, HTTPCall.name, Check.name, SSHInfo.name, Add.name, SetSecret.name,
+            ImportRecords.name, Edit.name, Remove.name, RevokeGrants.name, StartSession.name,
+            AddRule.name, RemoveRule.name,
+        ]
+        XCTAssertEqual(Set(names).count, names.count)
+    }
+
+    func testTimestampsRoundTrip() throws {
+        let date = Date(timeIntervalSince1970: 1_781_234_567.891)
+        let decoded = try KasaJSON.decode([Date].self, from: try KasaJSON.encode([date]))
+        XCTAssertEqual(decoded[0].timeIntervalSince1970, date.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertNotNil(Timestamp.date(from: "2026-12-17T01:02:03Z"))
+    }
+
+    func testHexAndBase64URL() {
+        XCTAssertEqual(Data([0x00, 0xff, 0x1a]).hexString, "00ff1a")
+        XCTAssertEqual(Data(hexString: "00FF1a"), Data([0x00, 0xff, 0x1a]))
+        XCTAssertNil(Data(hexString: "abc"))
+        XCTAssertNil(Data(hexString: "zz"))
+        XCTAssertEqual(Data([0xfb, 0xff]).base64URLString, "-_8")
+        XCTAssertEqual(Data.random(count: 16).count, 16)
+    }
+}
