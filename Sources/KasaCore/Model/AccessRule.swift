@@ -90,9 +90,26 @@ public struct AccessRule: Codable, Sendable, Equatable {
     }
 
     /// Whether this rule applies to the given request.
+    ///
+    /// Servers disagree about what a path means: whether `%2F` is a slash,
+    /// whether `;x=1` belongs to a segment, whether case matters. A rule
+    /// must not depend on guessing right, so the path is read both ways,
+    /// literally and as the most lenient server would, and the rule errs on
+    /// the side of less access. A rule that restricts (`deny`, `ask`)
+    /// applies if either reading matches. A rule that permits (`allow`)
+    /// applies only if both do.
     public func matches(method: String, path requestPath: String) -> Bool {
         if !methods.isEmpty, !methods.contains(method.uppercased()) { return false }
-        return Self.pathMatches(pattern: path, path: requestPath)
+        let literal = Self.segments(of: requestPath)
+        let lenient = Self.lenientSegments(of: requestPath)
+        switch action {
+        case .allow:
+            return Self.pathMatches(pattern: path, segments: literal, ignoringCase: false)
+                && Self.pathMatches(pattern: path, segments: lenient, ignoringCase: false)
+        case .ask, .deny:
+            return Self.pathMatches(pattern: path, segments: literal, ignoringCase: true)
+                || Self.pathMatches(pattern: path, segments: lenient, ignoringCase: true)
+        }
     }
 
     /// The short form, as accepted by `init(parsing:)`.
@@ -104,26 +121,59 @@ public struct AccessRule: Codable, Sendable, Equatable {
         return text
     }
 
-    /// Matches a request path against a pattern.
-    ///
-    /// The query string is ignored. Matching is done on decoded segments, so
-    /// `%2e%2e` and doubled slashes cannot be used to slip past a rule.
+    /// Matches a request path against a pattern, reading the path
+    /// literally. `matches(method:path:)` is what policy uses; this is the
+    /// building block.
     public static func pathMatches(pattern: String, path: String) -> Bool {
-        let patternSegments = segments(of: pattern)
-        let pathSegments = segments(of: path)
-        let hasWildcard = pattern.contains("*")
-        return match(patternSegments[...], pathSegments[...], prefix: !hasWildcard)
+        pathMatches(pattern: pattern, segments: segments(of: path), ignoringCase: false)
     }
 
-    /// Splits a path into normalized segments: no query, percent-decoded,
-    /// with empty and `.` segments dropped and `..` resolved.
+    static func pathMatches(pattern: String, segments pathSegments: [String], ignoringCase: Bool) -> Bool {
+        var patternSegments = pattern.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var pathSegments = pathSegments
+        if ignoringCase {
+            patternSegments = patternSegments.map { $0.lowercased() }
+            pathSegments = pathSegments.map { $0.lowercased() }
+        }
+        return match(patternSegments[...], pathSegments[...], prefix: !pattern.contains("*"))
+    }
+
+    /// The literal reading: split on `/`, then percent-decode each segment
+    /// once. An encoded slash stays inside its segment.
     public static func segments(of path: String) -> [String] {
+        resolveDotSegments(stripQuery(path).split(separator: "/", omittingEmptySubsequences: true).map {
+            $0.removingPercentEncoding ?? String($0)
+        })
+    }
+
+    /// The lenient reading, as a server that normalizes aggressively would
+    /// see the path: percent-decoding applied until nothing changes (so
+    /// `%252F` is a slash too), backslashes treated as slashes, and `;`
+    /// parameters dropped from each segment, all before splitting.
+    public static func lenientSegments(of path: String) -> [String] {
+        var text = stripQuery(path)
+        for _ in 0..<4 {
+            guard let decoded = text.removingPercentEncoding, decoded != text else { break }
+            text = decoded
+        }
+        text = text.replacingOccurrences(of: "\\", with: "/")
+        let segments = text.split(separator: "/", omittingEmptySubsequences: true).map { segment -> String in
+            if let semicolon = segment.firstIndex(of: ";") { return String(segment[..<semicolon]) }
+            return String(segment)
+        }
+        return resolveDotSegments(segments.filter { !$0.isEmpty })
+    }
+
+    private static func stripQuery(_ path: String) -> String {
         var text = path
         if let question = text.firstIndex(of: "?") { text = String(text[..<question]) }
         if let hash = text.firstIndex(of: "#") { text = String(text[..<hash]) }
+        return text
+    }
+
+    private static func resolveDotSegments(_ segments: [String]) -> [String] {
         var result: [String] = []
-        for raw in text.split(separator: "/", omittingEmptySubsequences: true) {
-            let segment = raw.removingPercentEncoding ?? String(raw)
+        for segment in segments {
             if segment == "." { continue }
             if segment == ".." {
                 if !result.isEmpty { result.removeLast() }
@@ -173,8 +223,12 @@ public struct AccessRule: Codable, Sendable, Equatable {
     }
 }
 
-/// A rule that applies to every record: block or rate-limit a host, a method
-/// or a path for all agents at once.
+/// A rule that applies to every record: block, require approval for, or
+/// rate-limit a host, a method or a path for all agents at once.
+///
+/// Global rules only ever restrict. Every matching rule is applied and the
+/// strictest outcome wins, so the order they were added in does not matter
+/// and no rule can shadow another.
 public struct GlobalRule: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     /// Host pattern text as accepted by `HostPattern`, or `*` for any host.
@@ -194,6 +248,11 @@ public struct GlobalRule: Codable, Sendable, Equatable, Identifiable {
     public func validate() throws {
         if host != "*" { _ = try HostPattern(host) }
         try rule.validate()
+        // A global rule can be added without a person's approval because it
+        // can only take access away. An "allow" would break that promise.
+        guard rule.action != .allow else {
+            throw KasaError.invalid("a rule for all records can only deny, ask or limit; put allow rules on a record")
+        }
     }
 
     public func matches(scheme: String, host requestHost: String, port: Int?, method: String, path: String) -> Bool {

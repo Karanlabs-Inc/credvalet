@@ -167,22 +167,31 @@ public enum Policy {
                 let hosts = record.hosts.map(\.description).joined(separator: ", ")
                 return .deny(reason: "\(record.ref) may only be sent to \(hosts.isEmpty ? "(no hosts set)" : hosts), not to \(request.host)")
             }
+            // Every matching global rule applies, and the strictest
+            // outcome wins: deny, then a used-up limit, then ask. Stopping
+            // at the first match would let a later-added rule be shadowed.
+            var globalAsk: String?
+            var globalLimitReached: String?
             for global in globalRules where global.matches(
                 scheme: request.scheme, host: request.host, port: request.port,
                 method: request.method, path: request.path)
             {
+                if global.rule.action == .deny {
+                    return .deny(reason: "blocked by rule: \(global.summary)")
+                }
                 if let limit = global.rule.limitPerMinute, overLimit("global:\(global.id)", limit) {
-                    return .deny(reason: "rate limit reached: \(global.summary)")
+                    globalLimitReached = globalLimitReached ?? global.summary
                 }
-                switch global.rule.action {
-                case .deny: return .deny(reason: "blocked by rule: \(global.summary)")
-                case .ask:
-                    ruleAction = .ask
-                    ruleText = global.summary
-                case .allow: break
+                if global.rule.action == .ask {
+                    globalAsk = globalAsk ?? global.summary
                 }
-                // The first matching global rule is the one that counts.
-                break
+            }
+            if let globalLimitReached {
+                return .deny(reason: "rate limit reached: \(globalLimitReached)")
+            }
+            if let globalAsk {
+                ruleAction = .ask
+                ruleText = globalAsk
             }
             if let (index, rule) = Array(record.rules.enumerated()).first(where: {
                 $0.element.matches(method: request.method, path: request.path)

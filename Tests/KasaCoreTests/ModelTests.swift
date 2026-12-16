@@ -162,6 +162,45 @@ final class AccessRuleTests: XCTestCase {
         XCTAssertTrue(AccessRule.pathMatches(pattern: "/admin/**", path: "/./admin/x"))
     }
 
+    /// Servers disagree on what a path means. A restricting rule must
+    /// match under any reading, a permitting rule only under all of them.
+    func testRestrictingRulesMatchEveryReadingOfAPath() {
+        let deny = AccessRule(path: "/admin/**", action: .deny)
+        for path in [
+            "/admin/users",
+            "/public%2F..%2Fadmin/users",        // encoded slashes around a dot segment
+            "/public%252F..%252Fadmin/users",    // the same, double-encoded
+            "/public\\..\\admin/users",          // backslashes as separators
+            "/admin;jsessionid=1/users",         // path parameters
+            "/ADMIN/users",                      // a case-insensitive server
+            "/%41dmin/users",
+            "/x/..;/admin/users",
+        ] {
+            XCTAssertTrue(deny.matches(method: "GET", path: path), "deny should match \(path)")
+        }
+        XCTAssertFalse(deny.matches(method: "GET", path: "/public/admin-guide"))
+        XCTAssertTrue(AccessRule(path: "/admin/**", action: .ask).matches(method: "GET", path: "/a%2F..%2Fadmin"))
+    }
+
+    func testPermittingRulesNeedEveryReadingToAgree() {
+        let allow = AccessRule(methods: ["GET"], path: "/v1/models/**", action: .allow)
+        XCTAssertTrue(allow.matches(method: "GET", path: "/v1/models/claude"))
+        XCTAssertTrue(allow.matches(method: "GET", path: "/v1/models/a%20b"))
+        // Read literally this stays under /v1/models. A server that decodes
+        // first would be sent to /admin, so the rule must not apply.
+        XCTAssertFalse(allow.matches(method: "GET", path: "/v1/models/%2e%2e%2F%2e%2e%2Fadmin"))
+        XCTAssertFalse(allow.matches(method: "GET", path: "/v1/models/x%2F..%2F..%2F..%2Fadmin"))
+        XCTAssertFalse(allow.matches(method: "GET", path: "/v1/models\\..\\..\\admin"))
+        XCTAssertFalse(allow.matches(method: "GET", path: "/V1/Models/claude"))
+        XCTAssertFalse(allow.matches(method: "GET", path: "/v1/models;x/../../admin"))
+    }
+
+    func testLenientSegments() {
+        XCTAssertEqual(AccessRule.lenientSegments(of: "/a%2Fb/c;p=1/%2e%2e/d?q=%2F"), ["a", "b", "d"])
+        XCTAssertEqual(AccessRule.segments(of: "/a%2Fb/c;p=1/%2e%2e/d?q=%2F"), ["a/b", "d"])
+        XCTAssertEqual(AccessRule.lenientSegments(of: "/%25252e%25252e/x"), ["x"])
+    }
+
     func testParsingShortForm() throws {
         let deny = try AccessRule(parsing: "deny DELETE /v1/**")
         XCTAssertEqual(deny.action, .deny)
@@ -190,6 +229,10 @@ final class AccessRuleTests: XCTestCase {
         let everywhere = GlobalRule(host: "*", rule: AccessRule(methods: ["DELETE"], action: .deny))
         XCTAssertTrue(everywhere.matches(scheme: "https", host: "anything.example", port: nil, method: "DELETE", path: "/"))
         XCTAssertThrowsError(try GlobalRule(host: "*.com", rule: AccessRule(action: .deny)).validate())
+        // Global rules may be added without approval, so they must never
+        // widen access.
+        XCTAssertThrowsError(try GlobalRule(host: "*", rule: AccessRule(action: .allow)).validate())
+        XCTAssertNoThrow(try GlobalRule(host: "*", rule: AccessRule(action: .ask)).validate())
     }
 }
 

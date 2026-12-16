@@ -84,6 +84,37 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(Policy.decide(record: open, use: .http, request: request("GET"), hasGrant: true, globalRules: [block, askStripe]), .allow)
     }
 
+    /// A rule added later must not be able to hide an earlier one, in
+    /// either order: global rules can be added without approval.
+    func testGlobalRulesCannotShadowEachOther() throws {
+        let deny = GlobalRule(host: "*", rule: AccessRule(methods: ["DELETE"], action: .deny))
+        let ask = GlobalRule(host: "*", rule: AccessRule(action: .ask))
+        // An "allow" cannot be created through validation, but a decoded
+        // vault could hold one. It must have no effect.
+        let allow = GlobalRule(host: "*", rule: AccessRule(action: .allow))
+        let open = try record(.open)
+
+        for rules in [[allow, deny], [deny, allow], [ask, deny], [deny, ask], [allow, ask, deny]] {
+            guard case .deny = Policy.decide(record: open, use: .http, request: request("DELETE"), hasGrant: true, globalRules: rules) else {
+                return XCTFail("deny must win in \(rules.map(\.rule.action))")
+            }
+        }
+        for rules in [[allow, ask], [ask, allow]] {
+            guard case .ask = Policy.decide(record: open, use: .http, request: request("GET"), hasGrant: true, globalRules: rules) else {
+                return XCTFail("ask must win in \(rules.map(\.rule.action))")
+            }
+        }
+        XCTAssertEqual(Policy.decide(record: open, use: .http, request: request("GET"), hasGrant: true, globalRules: [allow]), .allow)
+
+        // A used-up limit on any matching rule denies, wherever it sits.
+        let limited = GlobalRule(id: "limited", host: "*", rule: AccessRule(action: .ask, limitPerMinute: 1))
+        for rules in [[ask, limited], [limited, ask]] {
+            guard case .deny = Policy.decide(record: open, use: .http, request: request("GET"), hasGrant: true, globalRules: rules, overLimit: { key, _ in key == "global:limited" }) else {
+                return XCTFail("a reached limit must deny")
+            }
+        }
+    }
+
     func testRateLimits() throws {
         let limited = try record(.open, rules: [AccessRule(methods: ["POST"], action: .allow, limitPerMinute: 2)])
         var asked: [String] = []
