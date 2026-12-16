@@ -199,6 +199,41 @@ final class AccessRuleTests: XCTestCase {
         XCTAssertEqual(AccessRule.lenientSegments(of: "/a%2Fb/c;p=1/%2e%2e/d?q=%2F"), ["a", "b", "d"])
         XCTAssertEqual(AccessRule.segments(of: "/a%2Fb/c;p=1/%2e%2e/d?q=%2F"), ["a/b", "d"])
         XCTAssertEqual(AccessRule.lenientSegments(of: "/%25252e%25252e/x"), ["x"])
+        // A malformed escape is left alone and does not stop the rest from
+        // being decoded.
+        XCTAssertEqual(AccessRule.lenientSegments(of: "/a%zz/b%2Fc/%4"), ["a%zz", "b", "c", "%4"])
+        XCTAssertEqual(AccessRule.segments(of: "/a%zz/%61"), ["a%zz", "a"])
+        // Fullwidth slash and dots.
+        XCTAssertEqual(AccessRule.lenientSegments(of: "/x\u{FF0F}\u{FF0E}\u{FF0E}\u{FF0F}admin"), ["admin"])
+    }
+
+    /// One bad escape used to make the whole lenient reading fall back to
+    /// the undecoded path, which let a deny rule be skipped.
+    func testMalformedEscapesDoNotDisableDecoding() {
+        let deny = AccessRule(path: "/admin/**", action: .deny)
+        let allow = AccessRule(path: "/v1/models/**", action: .allow)
+        for path in [
+            "/public%2F..%2Fadmin/users%zz",
+            "/public%2F..%2Fadmin/users%",
+            "/public%2F..%2Fadmin/%ff",
+            "/%zz/..%2Fadmin/users",
+        ] {
+            XCTAssertTrue(deny.matches(method: "GET", path: path), "deny should match \(path)")
+        }
+        XCTAssertFalse(allow.matches(method: "GET", path: "/v1/models/x%zz%2F..%2F..%2F..%2Fadmin"))
+    }
+
+    /// Paths that cannot be read with confidence count against the caller.
+    func testUnreadablePathsFailClosed() {
+        let deny = AccessRule(path: "/admin/**", action: .deny)
+        let allow = AccessRule(path: "/**", action: .allow)
+        // "%2F" percent-encoded twelve times over: "%25252525…2F".
+        let nested = "/a%" + String(repeating: "25", count: 12) + "2Fb"
+        for path in [nested, "/files/a%00.png", "/files/%c0%af..%c0%afadmin", "/a%0d%0ab"] {
+            XCTAssertNil(AccessRule.lenientSegments(of: path), path)
+            XCTAssertTrue(deny.matches(method: "GET", path: path), "deny should match \(path)")
+            XCTAssertFalse(allow.matches(method: "GET", path: path), "allow should not match \(path)")
+        }
     }
 
     func testParsingShortForm() throws {

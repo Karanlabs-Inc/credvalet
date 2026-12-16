@@ -101,12 +101,17 @@ public struct AccessRule: Codable, Sendable, Equatable {
     public func matches(method: String, path requestPath: String) -> Bool {
         if !methods.isEmpty, !methods.contains(method.uppercased()) { return false }
         let literal = Self.segments(of: requestPath)
+        // Nil means the path cannot be read with confidence. That counts
+        // as a match for a restricting rule and as no match for a
+        // permitting one.
         let lenient = Self.lenientSegments(of: requestPath)
         switch action {
         case .allow:
+            guard let lenient else { return false }
             return Self.pathMatches(pattern: path, segments: literal, ignoringCase: false)
                 && Self.pathMatches(pattern: path, segments: lenient, ignoringCase: false)
         case .ask, .deny:
+            guard let lenient else { return true }
             return Self.pathMatches(pattern: path, segments: literal, ignoringCase: true)
                 || Self.pathMatches(pattern: path, segments: lenient, ignoringCase: true)
         }
@@ -142,26 +147,73 @@ public struct AccessRule: Codable, Sendable, Equatable {
     /// once. An encoded slash stays inside its segment.
     public static func segments(of path: String) -> [String] {
         resolveDotSegments(stripQuery(path).split(separator: "/", omittingEmptySubsequences: true).map {
-            $0.removingPercentEncoding ?? String($0)
+            String(decoding: percentDecodeOnce(Array($0.utf8)), as: UTF8.self)
         })
     }
 
     /// The lenient reading, as a server that normalizes aggressively would
     /// see the path: percent-decoding applied until nothing changes (so
-    /// `%252F` is a slash too), backslashes treated as slashes, and `;`
-    /// parameters dropped from each segment, all before splitting.
-    public static func lenientSegments(of path: String) -> [String] {
-        var text = stripQuery(path)
-        for _ in 0..<4 {
-            guard let decoded = text.removingPercentEncoding, decoded != text else { break }
-            text = decoded
+    /// `%252F` is a slash too), backslashes treated as slashes, `;`
+    /// parameters dropped from each segment, and look-alike characters
+    /// folded to ASCII, all before splitting.
+    ///
+    /// Returns nil if the path cannot be read with confidence: escapes
+    /// nested too deeply to unwind, bytes that are not UTF-8, or control
+    /// characters. Callers must treat nil as the worst case.
+    public static func lenientSegments(of path: String) -> [String]? {
+        var bytes = Array(stripQuery(path).utf8)
+        var settled = false
+        for _ in 0..<8 {
+            let decoded = percentDecodeOnce(bytes)
+            if decoded == bytes {
+                settled = true
+                break
+            }
+            bytes = decoded
         }
+        guard settled else { return nil }
+        // A server may cut the path at a NUL or mangle other control
+        // characters, and invalid UTF-8 is decoded differently everywhere.
+        guard !bytes.contains(where: { $0 < 0x20 || $0 == 0x7f }),
+              var text = String(bytes: bytes, encoding: .utf8) else { return nil }
+        // Compatibility normalization turns a fullwidth "／" or "．" into
+        // the ASCII character some servers will treat it as.
+        text = text.precomposedStringWithCompatibilityMapping
         text = text.replacingOccurrences(of: "\\", with: "/")
         let segments = text.split(separator: "/", omittingEmptySubsequences: true).map { segment -> String in
             if let semicolon = segment.firstIndex(of: ";") { return String(segment[..<semicolon]) }
             return String(segment)
         }
         return resolveDotSegments(segments.filter { !$0.isEmpty })
+    }
+
+    /// Decodes each well-formed `%XX` once and leaves everything else as it
+    /// is. Unlike `removingPercentEncoding`, one malformed escape does not
+    /// stop the rest of the path from being decoded.
+    static func percentDecodeOnce(_ bytes: [UInt8]) -> [UInt8] {
+        var result = [UInt8]()
+        result.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == 0x25, index + 2 < bytes.count,
+               let high = hexValue(bytes[index + 1]), let low = hexValue(bytes[index + 2]) {
+                result.append(high << 4 | low)
+                index += 3
+            } else {
+                result.append(bytes[index])
+                index += 1
+            }
+        }
+        return result
+    }
+
+    private static func hexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 0x30...0x39: return byte - 0x30
+        case 0x41...0x46: return byte - 0x37
+        case 0x61...0x66: return byte - 0x57
+        default: return nil
+        }
     }
 
     private static func stripQuery(_ path: String) -> String {
