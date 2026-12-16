@@ -223,6 +223,35 @@ final class AccessRuleTests: XCTestCase {
         XCTAssertFalse(allow.matches(method: "GET", path: "/v1/models/x%zz%2F..%2F..%2F..%2Fadmin"))
     }
 
+    /// Folding look-alike characters can create new escapes and new
+    /// separators, so it has to run in the same loop as decoding.
+    func testFoldingAndDecodingFeedEachOther() {
+        let deny = AccessRule(path: "/admin/**", action: .deny)
+        let allow = AccessRule(path: "/v1/models/**", action: .allow)
+        for path in [
+            "/x\u{FF05}2F..\u{FF05}2Fadmin/users",        // fullwidth percent starts an escape
+            "/x%EF%BC%852F..%EF%BC%852Fadmin/users",      // the same, itself percent-encoded
+            "/x%5C..%5Cadmin/users",                      // an encoded backslash
+            "/x\u{FF3C}..\u{FF3C}admin/users",            // a fullwidth backslash
+            "/x%EF%BC%8F%EF%BC%8E%EF%BC%8E%EF%BC%8Fadmin", // encoded fullwidth "/../"
+        ] {
+            XCTAssertTrue(deny.matches(method: "GET", path: path), "deny should match \(path)")
+        }
+        // The same tricks used to climb out of an allowed prefix.
+        for separator in ["\u{FF05}2F", "%EF%BC%852F", "%5C", "\u{FF3C}", "%EF%BC%8F"] {
+            let path = "/v1/models/x" + String(repeating: separator + "..", count: 3) + separator + "admin"
+            XCTAssertFalse(allow.matches(method: "GET", path: path), "allow should not match \(path)")
+            XCTAssertTrue(deny.matches(method: "GET", path: path), "deny should match \(path)")
+        }
+        // An encoded or look-alike "?" could end the path early on some
+        // servers, so such a path is treated as unreadable.
+        XCTAssertNil(AccessRule.lenientSegments(of: "/admin%3F/x"))
+        XCTAssertNil(AccessRule.lenientSegments(of: "/admin\u{FF1F}x"))
+        XCTAssertNil(AccessRule.lenientSegments(of: "/admin%23x"))
+        // A real query string is not part of the path and is fine.
+        XCTAssertEqual(AccessRule.lenientSegments(of: "/v1/models?limit=3#top"), ["v1", "models"])
+    }
+
     /// Paths that cannot be read with confidence count against the caller.
     func testUnreadablePathsFailClosed() {
         let deny = AccessRule(path: "/admin/**", action: .deny)

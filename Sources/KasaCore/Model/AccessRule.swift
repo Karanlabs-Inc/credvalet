@@ -152,34 +152,38 @@ public struct AccessRule: Codable, Sendable, Equatable {
     }
 
     /// The lenient reading, as a server that normalizes aggressively would
-    /// see the path: percent-decoding applied until nothing changes (so
-    /// `%252F` is a slash too), backslashes treated as slashes, `;`
-    /// parameters dropped from each segment, and look-alike characters
-    /// folded to ASCII, all before splitting.
+    /// see the path: percent-decoding, folding of look-alike characters to
+    /// ASCII and backslash-to-slash conversion, applied together until
+    /// nothing changes, then `;` parameters dropped from each segment.
     ///
-    /// Returns nil if the path cannot be read with confidence: escapes
-    /// nested too deeply to unwind, bytes that are not UTF-8, or control
-    /// characters. Callers must treat nil as the worst case.
+    /// The steps feed each other (a fullwidth "％" folds to "%" and starts
+    /// a new escape; `%5C` decodes to a backslash), so they run as one loop
+    /// to a fixed point instead of one after the other.
+    ///
+    /// Returns nil if the path cannot be read with confidence: it does not
+    /// settle within eight rounds, it holds bytes that are not UTF-8 or
+    /// control characters, or normalizing it produces a `?` or `#`, which
+    /// some servers would take as the end of the path. Callers must treat
+    /// nil as the worst case.
     public static func lenientSegments(of path: String) -> [String]? {
-        var bytes = Array(stripQuery(path).utf8)
+        var text = stripQuery(path)
         var settled = false
         for _ in 0..<8 {
-            let decoded = percentDecodeOnce(bytes)
-            if decoded == bytes {
+            let decoded = percentDecodeOnce(Array(text.utf8))
+            // A server may cut the path at a NUL or mangle other control
+            // characters, and invalid UTF-8 is decoded differently
+            // everywhere.
+            guard !decoded.contains(where: { $0 < 0x20 || $0 == 0x7f }),
+                  let string = String(bytes: decoded, encoding: .utf8) else { return nil }
+            let folded = string.precomposedStringWithCompatibilityMapping
+                .replacingOccurrences(of: "\\", with: "/")
+            if folded == text {
                 settled = true
                 break
             }
-            bytes = decoded
+            text = folded
         }
-        guard settled else { return nil }
-        // A server may cut the path at a NUL or mangle other control
-        // characters, and invalid UTF-8 is decoded differently everywhere.
-        guard !bytes.contains(where: { $0 < 0x20 || $0 == 0x7f }),
-              var text = String(bytes: bytes, encoding: .utf8) else { return nil }
-        // Compatibility normalization turns a fullwidth "／" or "．" into
-        // the ASCII character some servers will treat it as.
-        text = text.precomposedStringWithCompatibilityMapping
-        text = text.replacingOccurrences(of: "\\", with: "/")
+        guard settled, !text.contains("?"), !text.contains("#") else { return nil }
         let segments = text.split(separator: "/", omittingEmptySubsequences: true).map { segment -> String in
             if let semicolon = segment.firstIndex(of: ";") { return String(segment[..<semicolon]) }
             return String(segment)
