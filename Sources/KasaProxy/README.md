@@ -1,0 +1,188 @@
+# KasaProxy
+
+A forward proxy for the commands started by `kasa run`. A command gets a
+placeholder instead of a secret, and environment variables that route its
+traffic through this proxy. For the hosts a record is bound to, the proxy
+opens the TLS connection, shows each request to a policy, and forwards it
+with whatever the policy put in place of the placeholder. Everything else is
+tunnelled without being opened.
+
+The module is mechanism only. It knows nothing about records, rules or
+approvals: the daemon supplies a `ProxyPolicy`. It does not import
+`KasaCore`.
+
+## Using it
+
+```swift
+let authority = try CertificateAuthority(store: store)   // creates the CA on first use
+let proxy = InterceptingProxy(authority: authority, policy: policy)
+let port = try await proxy.start()                       // 127.0.0.1, port chosen by the system
+// child environment: HTTPS_PROXY=http://kasa:<session token>@127.0.0.1:<port>
+//                    a CA bundle file containing authority.certificatePEM
+try await proxy.stop()
+```
+
+The session token travels as the password of `Proxy-Authorization: Basic`.
+The user name is ignored. The proxy does not judge the token; it hands it to
+the policy, which may answer a `CONNECT` without one with status 407.
+
+The authority is never added to a trust store. Only a program that was
+pointed at `certificatePEM` accepts the proxy's certificates.
+
+## The path of a request
+
+1. **Listener** (`InterceptingProxy`). Binds a loopback address and refuses
+   any other. Each connection starts with an HTTP/1.1 parser and a
+   `ConnectHandler`.
+2. **First request** (`ConnectHandler`). It decides what the connection
+   becomes.
+   - `CONNECT host:port`: the target is validated (`ProxyHost`,
+     `ProxyTarget`), the token is read, and `decideConnect` is asked.
+     - `.deny`: the status and reason are sent, and the connection is closed.
+     - `.tunnel`: the target is dialled, `200` is sent, and two linked
+       `TunnelHandler`s relay bytes. Nothing is parsed from here on.
+     - `.intercept`: `200` is sent, the HTTP handlers are replaced by a TLS
+       server handler with a leaf certificate for the host (ALPN `http/1.1`
+       only), a new HTTP/1.1 parser and an `ExchangeHandler`.
+   - Anything else is a plain `http://` request in absolute form. An
+     `ExchangeHandler` in plain mode takes it and all that follow.
+3. **Each request** (`ExchangeHandler`), one at a time per connection:
+   1. The destination is fixed: for an intercepted connection it is the
+      `CONNECT` target, for a plain request the authority of its URL. A
+      `Host` header that names another host or port is answered with `400`.
+   2. The body framing is checked: no body, one `Content-Length`, or exactly
+      `Transfer-Encoding: chunked`. Anything else is answered with `400`.
+   3. `evaluate` is called with a `ProxyRequestHead`. `Proxy-Authorization`
+      and `Proxy-Connection` are not in it.
+   4. `.deny`: the status and reason are sent. `.forward`: the head that goes
+      to the origin is built from the returned head (see below).
+   5. The origin connection of this client connection is opened, or reused
+      if it is still there (`OriginConnection`). For `https` it carries SNI
+      and the certificate is verified before a byte of the request leaves.
+   6. Request and response bodies are relayed as they arrive. Each side is
+      read only while the other can take more.
+   7. If the verdict carries byte strings to redact, they are removed from
+      the response head, body and trailers (`StreamRedactor`).
+   8. `completed` is called with the origin's status, or nil.
+
+## Rules that hold whatever the policy returns
+
+- **Loopback only.** `start()` throws for an address that is not a literal
+  in `127.0.0.0/8` or `::1`. Names, `localhost` included, are refused,
+  because a name can resolve to anything.
+- **A request goes where its connection goes.** `scheme`, `host` and `port`
+  of the head a policy returns are ignored, and so is its `Host` header. The
+  proxy uses its own record of the `CONNECT` target.
+- **The origin's certificate is verified** against the system trust store
+  with the host name (or the IP address for an IP target). There is no
+  setting that turns this off. `ProxyConfiguration.additionalTrustRootsPEM`
+  adds roots, for tests that run their own origin. A failed verification
+  answers `502` and the request is not sent.
+- **One well-formed request, or none.** From the returned head the proxy
+  takes the method, the path and the header fields. It keeps the client's
+  body framing: `Content-Length` and `Transfer-Encoding` of the returned
+  head are ignored. A returned head with a line break or another control
+  character in a value, a name that is not a token, a `CONNECT` method or a
+  path that is not origin-form is not sent; the client gets `502`. What the
+  origin receives is always serialised by the proxy from parsed parts, never
+  copied from the client's bytes.
+- **Nothing is buffered or logged.** Bodies are relayed chunk by chunk with
+  back-pressure. There is no log statement in the module. The optional
+  `ProxyConfiguration.eventHandler` receives a host, a port and an outcome
+  or status code, and nothing else.
+- **Answers of the proxy say nothing about the request.** A `400`, `502` or
+  `504` carries one of a few fixed sentences. Messages of underlying errors
+  are never passed on.
+- **One origin connection per client connection.** It is opened with the
+  first forwarded request and kept while both sides allow it. Connections
+  to origins are never shared between clients, so a response can never be
+  delivered to a connection other than the one that sent the request.
+- **`completed` follows every `evaluate`,** exactly once and after
+  `evaluate` has returned, whatever the verdict. The status is the origin's,
+  or nil if the origin never answered (denied, unreachable, certificate not
+  verified, timed out, client gone).
+
+## Redaction
+
+When a verdict lists byte strings in `redact`:
+
+- The request is sent with `Accept-Encoding: identity` and without `TE`,
+  `Range` and `If-Range`, so that the response arrives uncompressed and
+  whole.
+- Every occurrence in the response's header values, body and trailers is
+  replaced by `[REDACTED]`. A header whose *name* contains a value is
+  dropped. The body is searched as a stream: a value cut in two by a chunk
+  or a read boundary is found, and only a tail that could be the beginning
+  of a value is held back, so server-sent events are not delayed.
+- The response is framed anew for the client (`Transfer-Encoding: chunked`),
+  because its length changes.
+- A response that arrives compressed all the same is not passed on: the
+  client gets `502`.
+
+The proxy removes exactly the byte strings it is given. Other encodings of
+a secret (URL-encoded, base64) are found only if the policy lists them. An
+origin that wants to hand a secret back in a form nobody listed can do so;
+redaction is protection against echoes, not against a hostile origin.
+
+## What the proxy answers on its own
+
+| Status | When |
+| --- | --- |
+| the policy's | `.deny`, for a `CONNECT` or a request. Outside 400…599 it becomes 403. With 407 a `Proxy-Authenticate: Basic realm="kasa"` header is added. |
+| 400 | Malformed `CONNECT` target, request target or framing, a second `Host` header, a `Host` header for another destination. The policy is not asked. |
+| 502 | The origin cannot be reached, its certificate is not verified, the TLS handshake fails, it closes without answering, it sends something that is not HTTP, a response cannot be redacted, or the policy returned a head that cannot be sent. |
+| 504 | Connecting (TLS handshake included) or waiting for the origin took longer than the configured timeouts. |
+| 505 | An HTTP version other than 1.0 or 1.1. |
+
+Once a response has started to reach the client and the origin fails, the
+client connection is cut: that is the only way left to say that the response
+is incomplete.
+
+## Timeouts
+
+`ProxyConfiguration` has three, in seconds, and zero turns each one off:
+`connectTimeout` (15), `originIdleTimeout` (600) and `clientIdleTimeout`
+(300). There is deliberately no limit on how long the policy may take: a
+decision can wait for a person. If the client goes away meanwhile, the task
+running `evaluate` or `decideConnect` is cancelled.
+
+## Limits
+
+- HTTP/1.1 and 1.0 only, on both sides. HTTP/2 is never negotiated.
+- Protocol upgrades (`101`, WebSocket) are not relayed inside an intercepted
+  connection or for plain requests: the `Upgrade` header is removed, so the
+  origin answers over HTTP, and the client connection is closed after that
+  response. A host that needs WebSockets can be tunnelled.
+- Requests on one connection are answered in order. A second request sent
+  before the first response has ended waits for it.
+- Trailers of a request are dropped, because the policy never sees them.
+  Trailers of a response are passed on.
+- A client must keep its sending direction open until its response has
+  arrived. Inside a tunnel either direction may end first, once the proxy
+  has answered the `CONNECT`.
+- Header values are handled as UTF-8 text. A value in another encoding is
+  forwarded with its invalid bytes replaced.
+
+## Files
+
+| File | Holds |
+| --- | --- |
+| `ProxyPolicy.swift` | The contract with the daemon. |
+| `ProxyConfiguration.swift` | Settings, diagnostic events, errors. |
+| `InterceptingProxy.swift` | Listener, loopback check, TLS settings for origins. |
+| `ConnectHandler.swift` | The first request of a connection: tunnel, intercept, deny or plain. |
+| `ExchangeHandler.swift` | One request at a time: validation, verdict, relaying, failures. |
+| `OriginConnection.swift` | The connection to an origin and the classification of its failures. |
+| `TunnelHandler.swift` | The blind relay. |
+| `StreamRedactor.swift` | Replacing byte strings in a stream. |
+| `HTTPWire.swift` | Serialising requests and responses with explicit framing. |
+| `ProxyHost.swift` | Validation of host names, addresses and `host:port`. |
+| `CertificateAuthority.swift`, `CertificateAuthorityStore.swift` | The root, the leaves and where the root is kept. |
+
+## Tests
+
+`swift test --filter KasaProxyTests`. They start origins on `127.0.0.1` with
+certificates from a throwaway authority, drive the proxy with `/usr/bin/curl`
+as a subprocess, and check certificates with `/usr/bin/openssl`. They use
+made-up secrets and touch nothing outside the loopback interface and a
+temporary directory.
