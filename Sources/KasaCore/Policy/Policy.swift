@@ -111,12 +111,12 @@ public struct RequestShape: Sendable, Equatable {
 
     /// `POST https://api.example.com/v1/things`, without the query string,
     /// which may carry data that does not belong in a prompt or a log.
+    /// This is what a person approves, so the path is shown in a form that
+    /// cannot be made to read as another path.
     public var summary: String {
         var text = "\(method) \(scheme)://\(host)"
         if let port, port != HostPattern.defaultPort(for: scheme) { text += ":\(port)" }
-        var pathOnly = path
-        if let question = pathOnly.firstIndex(of: "?") { pathOnly = String(pathOnly[..<question]) }
-        return text + (pathOnly.isEmpty ? "/" : pathOnly)
+        return text + RequestPath.display(path)
     }
 }
 

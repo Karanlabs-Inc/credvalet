@@ -109,11 +109,16 @@ public struct HostPattern: Hashable, Sendable, CustomStringConvertible {
             candidate = String(candidate.dropFirst().dropLast())
         }
         while candidate.hasSuffix(".") { candidate.removeLast() }
+        // A pattern holds plain ASCII only. Refusing anything else here
+        // means no look-alike or combining character can make another name
+        // compare equal to it.
+        guard candidate.unicodeScalars.allSatisfy({ Self.isHostCharacter($0) && $0 != "*" }) else { return false }
+        let name = Array(candidate.utf8)
         if host.hasPrefix("*.") {
-            let suffix = String(host.dropFirst(1))  // ".example.com"
-            return candidate.hasSuffix(suffix) && candidate.count > suffix.count
+            let suffix = Array(host.utf8.dropFirst(1))  // ".example.com"
+            return name.count > suffix.count && name.suffix(suffix.count).elementsEqual(suffix)
         }
-        return candidate == host
+        return name == Array(host.utf8)
     }
 
     public var description: String {

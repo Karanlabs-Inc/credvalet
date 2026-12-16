@@ -99,10 +99,16 @@ public struct AuthRecipe: Codable, Sendable, Equatable {
         }
     }
 
-    /// Headers that decide where a request goes or how it is framed.
-    static let forbiddenHeaders: Set<String> = [
-        "host", "content-length", "transfer-encoding", "connection", "upgrade",
-        "proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive",
+    /// Headers neither a recipe nor a client may set. They decide where a
+    /// request goes or how it is framed, or they tell some servers to treat
+    /// the request as another method or path than the one the rules were
+    /// checked against.
+    public static let forbiddenHeaders: Set<String> = [
+        "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer",
+        "keep-alive", "proxy-authorization", "proxy-connection", "expect",
+        "x-http-method-override", "x-http-method", "x-method-override",
+        "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-forwarded-prefix",
+        "x-forwarded-host", "x-forwarded-server", "x-host", "forwarded",
     ]
 
     /// True if `text` is a valid HTTP header name.

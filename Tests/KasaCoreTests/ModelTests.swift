@@ -265,6 +265,130 @@ final class AccessRuleTests: XCTestCase {
         }
     }
 
+    /// A combining mark after a separator makes one Swift `Character` out
+    /// of the two, so code that splits or searches by character does not
+    /// see the separator. Every server does.
+    func testCombiningMarksDoNotHideSeparators() {
+        let deny = AccessRule(path: "/v1/admin/**", action: .deny)
+        // A lenient server decodes the slashes, drops the odd segment with
+        // ".." and arrives at /v1/admin/users.
+        XCTAssertTrue(deny.matches(method: "GET", path: "/v1/public%2F..%2Fadmin%2F%CC%81%2F..%2Fusers"))
+        XCTAssertTrue(deny.matches(method: "GET", path: "/v1/admin/\u{0301}/../users"))
+        XCTAssertTrue(deny.matches(method: "GET", path: "/v1/admin\u{0338}/../admin/users"))
+
+        let allow = AccessRule(path: "/v1/public/**", action: .allow)
+        // Split by character this reads as /v1/public/y. It is sent to
+        // /admin/v1/public/y.
+        XCTAssertFalse(allow.matches(method: "GET", path: "/admin/\u{0301}x/../v1/public/y"))
+        XCTAssertFalse(allow.matches(method: "GET", path: "/admin%2F%CC%81x/../v1/public/y"))
+        XCTAssertTrue(allow.matches(method: "GET", path: "/v1/public/y"))
+
+        XCTAssertEqual(AccessRule.segments(of: "/a/\u{0301}b/c"), ["a", "\u{0301}b", "c"])
+        XCTAssertEqual(AccessRule.segments(of: "/v1/charges?\u{0301}x=1"), ["v1", "charges"])
+        XCTAssertEqual(AccessRule.segments(of: "/v1/charges#\u{20DD}x"), ["v1", "charges"])
+        // A mark on a separator is not something to guess about.
+        XCTAssertNil(AccessRule.lenientSegments(of: "/a/%CC%81b"))
+        XCTAssertNil(AccessRule.lenientSegments(of: "/a%3F%CC%81b"))
+        XCTAssertNil(AccessRule.lenientSegments(of: "/a;%CC%81b/c"))
+        XCTAssertNil(AccessRule.lenientSegments(of: "/a/..%CC%81/c"))
+        XCTAssertNil(AccessRule.lenientSegments(of: "/a\\\u{0301}b"))
+        // A mark on a letter is ordinary text.
+        XCTAssertEqual(AccessRule.lenientSegments(of: "/caf%65%CC%81/x"), ["caf\u{00E9}", "x"])
+    }
+
+    func testCharactersServersMayDropMakeAPathUnreadable() {
+        for path in [
+            "/adm%E2%80%8Bin",        // zero-width space
+            "/adm%C2%ADin",           // soft hyphen
+            "/a%E2%80%AEnimda",       // right-to-left override
+            "/a%EF%BB%BFb",           // byte order mark
+            "/a%E2%80%A8b",           // line separator
+            "/a%C0%AFb",              // overlong encoding of "/"
+            "/a%ED%A0%80b",           // a surrogate
+            "/a%EE%80%80b",           // private use
+        ] {
+            XCTAssertNil(AccessRule.lenientSegments(of: path), path)
+            XCTAssertTrue(AccessRule(path: "/admin", action: .deny).matches(method: "GET", path: path), path)
+            XCTAssertFalse(AccessRule(path: "/**", action: .allow).matches(method: "GET", path: path), path)
+        }
+        let long = "/" + String(repeating: "a/", count: 9000)
+        XCTAssertNil(AccessRule.lenientSegments(of: long))
+    }
+
+    func testRestrictingRulesCompareLoosely() {
+        let deny = AccessRule(path: "/v1/admin", action: .deny)
+        for path in ["/v1/ADMIN", "/v1/admi%C5%84", "/v1/admin.", "/v1/admin%20", "/v1/\u{FF41}dmin", "/v1/admin/x"] {
+            XCTAssertTrue(deny.matches(method: "GET", path: path), path)
+        }
+        XCTAssertFalse(deny.matches(method: "GET", path: "/v1/administrators"))
+
+        let allow = AccessRule(path: "/v1/admin", action: .allow)
+        XCTAssertTrue(allow.matches(method: "GET", path: "/v1/admin"))
+        for path in ["/v1/ADMIN", "/v1/admi%C5%84", "/v1/admin.", "/v1/admin%20", "/v1/\u{FF41}dmin"] {
+            XCTAssertFalse(allow.matches(method: "GET", path: path), path)
+        }
+        // A pattern with letters outside ASCII still works both ways.
+        XCTAssertTrue(AccessRule(path: "/caf\u{00E9}/**", action: .allow).matches(method: "GET", path: "/caf%C3%A9/menu"))
+        XCTAssertTrue(AccessRule(path: "/caf\u{00E9}/**", action: .deny).matches(method: "GET", path: "/cafe/menu"))
+    }
+
+    func testManyWildcardsStayFast() {
+        let pattern = "/" + Array(repeating: "**/a", count: 12).joined(separator: "/") + "/**/b"
+        let path = "/" + Array(repeating: "a", count: 400).joined(separator: "/")
+        let started = Date()
+        XCTAssertFalse(AccessRule.pathMatches(pattern: pattern, path: path))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: pattern, path: path + "/b"))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/a/**/z", path: "/a/z"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/a/**/z", path: "/a/b/c/z"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/a/**/z", path: "/a/b/c"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/a/*b*c", path: "/a/xxbyyc"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/a/*b*c", path: "/a/xxbyy"))
+        XCTAssertTrue(AccessRule.pathMatches(pattern: "/a/*", path: "/a/anything"))
+        XCTAssertFalse(AccessRule.pathMatches(pattern: "/a/*", path: "/a"))
+    }
+
+    func testRulePatternsAreValidated() {
+        XCTAssertThrowsError(try AccessRule(path: "v1/x", action: .deny).validate())
+        XCTAssertThrowsError(try AccessRule(path: "/v1/x?y=1", action: .deny).validate())
+        XCTAssertThrowsError(try AccessRule(path: "/v1/x#y", action: .deny).validate())
+        XCTAssertThrowsError(try AccessRule(path: "/v1/x\ny", action: .deny).validate())
+        XCTAssertThrowsError(try AccessRule(path: "/" + String(repeating: "a", count: 600), action: .deny).validate())
+        XCTAssertThrowsError(try AccessRule(methods: ["GE T"], path: "/v1", action: .deny).validate())
+        XCTAssertThrowsError(try AccessRule(methods: [""], path: "/v1", action: .deny).validate())
+        XCTAssertNoThrow(try AccessRule(methods: ["get"], path: "/v1/**", action: .deny).validate())
+    }
+
+    func testRequestSummaryCannotBeDisguised() {
+        let shape = RequestShape(
+            scheme: "https", host: "api.example.com", port: nil, method: "delete",
+            path: "/v1/\u{202E}segrahc/\u{200B}x y?token=abc")
+        XCTAssertEqual(shape.summary, "DELETE https://api.example.com/v1/%E2%80%AEsegrahc/%E2%80%8Bx%20y")
+        XCTAssertEqual(
+            RequestShape(scheme: "https", host: "h.example", port: 8443, method: "GET", path: "").summary,
+            "GET https://h.example:8443/")
+        let long = RequestShape(
+            scheme: "https", host: "h.example", port: nil, method: "GET",
+            path: "/" + String(repeating: "a", count: 1000))
+        XCTAssertTrue(long.summary.hasSuffix("… (701 more bytes)"), long.summary)
+    }
+
+    func testOnlyPlainHostNamesMatchAPattern() throws {
+        let exact = try HostPattern("api.example.com")
+        XCTAssertTrue(exact.matches(host: "API.example.com."))
+        XCTAssertFalse(exact.matches(host: "api.example.com\u{0301}"))
+        XCTAssertFalse(exact.matches(host: "api.example.com/\u{0301}evil.test"))
+        XCTAssertFalse(exact.matches(host: "api.example\u{FF0E}com"))
+        XCTAssertFalse(exact.matches(host: "api.example.com%2eevil.test"))
+        let wildcard = try HostPattern("*.example.com")
+        XCTAssertTrue(wildcard.matches(host: "a.b.example.com"))
+        XCTAssertFalse(wildcard.matches(host: "example.com"))
+        XCTAssertFalse(wildcard.matches(host: ".example.com\u{0301}"))
+        XCTAssertFalse(wildcard.matches(host: "evil.test/.example.com"))
+        XCTAssertFalse(wildcard.matches(host: "*.example.com"))
+    }
+
     func testParsingShortForm() throws {
         let deny = try AccessRule(parsing: "deny DELETE /v1/**")
         XCTAssertEqual(deny.action, .deny)
