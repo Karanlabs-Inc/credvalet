@@ -92,6 +92,7 @@ public struct SSHPublicKey: Sendable {
 }
 
 extension SSHPublicKey: CustomStringConvertible {
+    /// The key type and the fingerprint.
     public var description: String { "SSHPublicKey(\(algorithm) \(fingerprint))" }
 }
 

@@ -40,8 +40,11 @@ public enum SSHKeyError: Error, Equatable, Sendable {
 }
 
 extension SSHKeyError: LocalizedError, CustomStringConvertible {
+    /// The same text as `description`.
     public var errorDescription: String? { description }
 
+    /// One sentence saying what is wrong with the key, safe to log and to
+    /// show: it is fixed text, plus at most the name of a key type or format.
     public var description: String {
         switch self {
         case .notOpenSSHPrivateKey(let detected):

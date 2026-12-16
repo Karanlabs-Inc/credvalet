@@ -317,10 +317,14 @@ extension SSHECDSACurve {
 // Keep the secret out of logs: `print`, string interpolation, `dump` and
 // the debugger's summary all go through these.
 extension SSHPrivateKey: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// The key type and the fingerprint. Never the secret.
     public var description: String { "SSHPrivateKey(\(algorithm) \(fingerprint))" }
 
+    /// The same text as `description`.
     public var debugDescription: String { description }
 
+    /// Shows the key type and the fingerprint to `dump` and the debugger,
+    /// in place of the stored properties.
     public var customMirror: Mirror {
         Mirror(
             self,
