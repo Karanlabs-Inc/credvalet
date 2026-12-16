@@ -111,6 +111,16 @@ public struct AuthRecipe: Codable, Sendable, Equatable {
         "x-forwarded-host", "x-forwarded-server", "x-host", "forwarded",
     ]
 
+    /// One line for prompts and listings: `header x-api-key: {secret}`.
+    public var summary: String {
+        var parts: [String] = []
+        for (name, template) in headers.sorted(by: { $0.key < $1.key }) { parts.append("header \(name): \(template)") }
+        for (name, template) in query.sorted(by: { $0.key < $1.key }) { parts.append("query \(name)=\(template)") }
+        if let pathPrefix { parts.append("path prefix \(pathPrefix)") }
+        if let basic { parts.append("basic \(basic.username):\(basic.password)") }
+        return parts.joined(separator: "; ")
+    }
+
     /// True if `text` is a valid HTTP header name.
     public static func isToken(_ text: String) -> Bool {
         !text.isEmpty && text.unicodeScalars.allSatisfy { scalar in

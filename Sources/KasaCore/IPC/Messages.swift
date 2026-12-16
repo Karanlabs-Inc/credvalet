@@ -283,11 +283,14 @@ public struct Run: Request {
     public var mode: RunMode
     /// Which of the three descriptors are terminals.
     public var terminalDescriptors: [Bool]
+    /// The client's umask, so files the command creates get the
+    /// permissions the client would have given them.
+    public var fileModeMask: UInt16?
 
     public init(
         arguments: [String], directory: String, environment: [String: String],
         bindings: [EnvBinding], terminal: TerminalSize? = nil, mode: RunMode = .auto,
-        terminalDescriptors: [Bool] = [false, false, false]
+        terminalDescriptors: [Bool] = [false, false, false], fileModeMask: UInt16? = nil
     ) {
         self.arguments = arguments
         self.directory = directory
@@ -296,6 +299,7 @@ public struct Run: Request {
         self.terminal = terminal
         self.mode = mode
         self.terminalDescriptors = terminalDescriptors
+        self.fileModeMask = fileModeMask
     }
 
     public struct Reply: Codable, Sendable {
@@ -487,6 +491,9 @@ public struct SecretInput: Codable, Sendable {
         self.value = nil
         self.source = source
     }
+
+    /// Whether a person types the value at a prompt of the daemon.
+    public var isTyped: Bool { value == nil && source == .prompt }
 }
 
 /// The metadata of a record to create. Anything left out is filled in from
