@@ -131,8 +131,11 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
     ///
     /// The HTTP handlers leave. The response parser leaves a moment later
     /// (it must not be removed while it is working) and hands whatever the
-    /// origin sent behind its answer to the relay.
-    func becomeRelay() throws -> TunnelHandler {
+    /// origin sent behind its answer to the relay. Until `parserGone`
+    /// completes nothing may be written to this connection except HTTP
+    /// request parts: the parser inspects every write and traps on anything
+    /// else.
+    func becomeRelay() throws -> (relay: TunnelHandler, parserGone: EventLoopFuture<Void>) {
         guard let context = self.context else { throw ChannelError.ioOnClosedChannel }
         self.owner = nil
         let channelPipeline = context.pipeline
@@ -146,12 +149,13 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
         if let idle = try? pipeline.handler(type: IdleStateHandler.self) {
             pipeline.removeHandler(idle, promise: nil)
         }
-        pipeline.removeHandler(decoder).assumeIsolated().whenComplete { _ in
+        let parserGone = pipeline.removeHandler(decoder)
+        parserGone.assumeIsolated().whenComplete { _ in
             relay.flushPartner()
             channelPipeline.read()
         }
         pipeline.removeHandler(self, promise: nil)
-        return relay
+        return (relay, parserGone)
     }
 
     // MARK: Channel events

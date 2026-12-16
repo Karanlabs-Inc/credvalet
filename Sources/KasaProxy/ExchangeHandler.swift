@@ -878,11 +878,9 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         let originChannel = originHandler.channel
         let clientPipeline = context.pipeline
         do {
-            // The origin side goes first. Both parsers leave a moment later,
-            // in this order, and each hands on the bytes it was holding: by
-            // the time the client's reach the origin connection, the
-            // response parser, which accepts only requests, is gone.
-            let far = try originHandler.becomeRelay()
+            // Both parsers leave a moment later, the origin's first, and
+            // each hands on the bytes it was holding.
+            let (far, originParserGone) = try originHandler.becomeRelay()
             let near = TunnelHandler()
             let pipeline = clientPipeline.syncOperations
             try pipeline.addHandler(near, position: .after(self.decoder))
@@ -890,12 +888,23 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             if let connect = try? pipeline.handler(type: ConnectHandler.self) {
                 pipeline.removeHandler(connect, promise: nil)
             }
-            TunnelHandler.link(near, far)
-            pipeline.removeHandler(self.decoder).assumeIsolated().whenComplete { _ in
-                // A read-complete fired into the pipeline would not get past
-                // a TLS handler that has nothing new to deliver.
-                near.flushPartner()
-                clientPipeline.read()
+            // The direction towards the client starts now. The direction
+            // towards the origin starts only when the origin's response
+            // parser is gone: it inspects every write and accepts nothing
+            // but HTTP requests, so not even the empty write that precedes a
+            // close may reach it, should the client leave at this moment.
+            far.forward(to: near)
+            let decoder = self.decoder
+            originParserGone.assumeIsolated().whenComplete { _ in
+                near.forward(to: far)
+                // Only now may the client's parser hand on what the client
+                // sent behind its request.
+                clientPipeline.syncOperations.removeHandler(decoder).assumeIsolated().whenComplete { _ in
+                    // A read-complete fired into the pipeline would not get
+                    // past a TLS handler that has nothing new to deliver.
+                    near.flushPartner()
+                    clientPipeline.read()
+                }
             }
             pipeline.removeHandler(self, promise: nil)
         } catch {

@@ -24,10 +24,22 @@ final class TunnelHandler: ChannelDuplexHandler {
 
     /// Connects two ends and starts the flow in both directions.
     static func link(_ first: TunnelHandler, _ second: TunnelHandler) {
-        first.partner = second
-        second.partner = first
-        first.resumeReading()
-        second.resumeReading()
+        first.forward(to: second)
+        second.forward(to: first)
+    }
+
+    /// Makes this end pass on what it reads to `sink` and tell it when this
+    /// end is gone. A tunnel is two ends that forward to each other; the two
+    /// directions can be started one after the other.
+    func forward(to sink: TunnelHandler) {
+        guard let context = self.context, context.channel.isActive else {
+            // This end went away before it was connected: there will be
+            // nothing for `sink` to pass on.
+            sink.closeAfterPendingWrites()
+            return
+        }
+        self.partner = sink
+        self.resumeReading()
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -78,7 +90,7 @@ final class TunnelHandler: ChannelDuplexHandler {
     func channelInactive(context: ChannelHandlerContext) {
         let partner = self.partner
         self.partner = nil
-        partner?.partner = nil
+        if partner?.partner === self { partner?.partner = nil }
         partner?.closeAfterPendingWrites()
     }
 
