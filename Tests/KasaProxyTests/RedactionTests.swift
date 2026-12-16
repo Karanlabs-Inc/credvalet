@@ -1,0 +1,92 @@
+import Foundation
+import NIOCore
+import XCTest
+
+@testable import KasaProxy
+
+final class RedactionTests: ProxyTestCase {
+    private let placeholder = "kasa-placeholder-0000"
+    private let secret = "sk-test-made-up-secret-1234567890"
+
+    override func setUp() async throws {
+        try await super.setUp()
+        let placeholder = self.placeholder
+        let secret = self.secret
+        self.policy.onRequest { head, _ in
+            let rewritten = head.setting(
+                "Authorization",
+                to: (head.values(of: "authorization").first ?? "").replacingOccurrences(of: placeholder, with: secret)
+            )
+            return .forward(rewritten, redact: [Data(secret.utf8)])
+        }
+    }
+
+    private func request(_ path: String, _ extra: [String] = []) throws -> ProcessResult {
+        try self.curl(["--include", "-H", "Authorization: Bearer \(self.placeholder)"] + extra + [self.originURL(path)])
+    }
+
+    func testValueSplitAcrossTwoChunksIsRemoved() throws {
+        let result = try self.request("/echo-split")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(self.origin.requests.first?.values(of: "authorization"), ["Bearer \(self.secret)"])
+
+        XCTAssertFalse(result.text.contains(self.secret))
+        // Neither half survives on its own.
+        XCTAssertFalse(result.text.contains(String(self.secret.prefix(12))))
+        XCTAssertFalse(result.text.contains(String(self.secret.suffix(12))))
+        XCTAssertTrue(result.text.hasSuffix("\r\n\r\nbefore Bearer [REDACTED] after\n"), result.text)
+    }
+
+    func testValueInAHeaderAndInAFixedLengthBodyIsRemoved() throws {
+        let result = try self.request("/echo")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertFalse(result.text.contains(self.secret))
+        XCTAssertTrue(result.text.contains("X-Echo: Bearer [REDACTED]\r\n"), result.text)
+        XCTAssertTrue(result.text.hasSuffix("{\"authorization\": \"Bearer [REDACTED]\"}\n"), result.text)
+
+        // The length changed, so the response is framed anew.
+        XCTAssertTrue(result.text.contains("Transfer-Encoding: chunked\r\n"), result.text)
+        XCTAssertFalse(result.text.lowercased().contains("content-length"), result.text)
+    }
+
+    func testOriginIsAskedForAnUncompressedCompleteResponse() throws {
+        let result = try self.request("/echo", ["--compressed", "-H", "Range: bytes=0-10", "-H", "TE: gzip"])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        let received = try XCTUnwrap(self.origin.requests.first)
+        XCTAssertEqual(received.values(of: "accept-encoding"), ["identity"])
+        XCTAssertEqual(received.values(of: "range"), [])
+        XCTAssertEqual(received.values(of: "te"), [])
+    }
+
+    func testCompressedResponseIsRefusedWhenValuesMustBeRemoved() throws {
+        let result = try self.request("/echo-gzip")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 502 "), result.text)
+        XCTAssertFalse(result.text.contains(self.secret))
+    }
+
+    func testRequestsWithoutRedactionKeepTheirEncodingAndFraming() throws {
+        self.policy.onRequest { head, _ in .forward(head, redact: []) }
+        let result = try self.request("/echo", ["-H", "Accept-Encoding: gzip", "-H", "Range: bytes=0-10"])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        let received = try XCTUnwrap(self.origin.requests.first)
+        XCTAssertEqual(received.values(of: "accept-encoding"), ["gzip"])
+        XCTAssertEqual(received.values(of: "range"), ["bytes=0-10"])
+        XCTAssertTrue(result.text.contains("Content-Length: "), result.text)
+        XCTAssertFalse(result.text.contains("Transfer-Encoding"), result.text)
+    }
+
+    func testRedactedResponseKeepsTheConnectionUsable() throws {
+        let result = try self.curl([
+            "--write-out", "%{http_code} %{num_connects}\n", "-H", "Authorization: Bearer \(self.placeholder)",
+            self.originURL("/echo"), self.originURL("/echo-split"), self.originURL("/hello"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(
+            result.text,
+            "{\"authorization\": \"Bearer [REDACTED]\"}\n200 1\n"
+                + "before Bearer [REDACTED] after\n200 0\n"
+                + "hello from the origin\n200 0\n"
+        )
+    }
+}

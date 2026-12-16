@@ -43,6 +43,9 @@ public final class CertificateAuthority: Sendable {
     /// The root certificate in PEM, for a CA bundle file.
     public let certificatePEM: String
 
+    /// The root's subject as text, such as `CN=kasa local proxy CA 1a2b3c4d,O=kasa`.
+    var rootSubject: String { String(describing: self.rootCertificate.subject) }
+
     /// Loads the CA from `store`, creating it on first use.
     ///
     /// A stored root that has expired, or will within a month, is replaced by

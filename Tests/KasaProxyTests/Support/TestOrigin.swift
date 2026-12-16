@@ -1,0 +1,325 @@
+import CryptoKit
+import Foundation
+import NIOCore
+import NIOHTTP1
+import NIOPosix
+import NIOSSL
+
+/// An origin server for tests, on the loopback interface.
+///
+/// Requests are parsed with NIO, but responses are written byte for byte, so
+/// that a test decides exactly how a response is framed and where it is cut.
+final class TestOrigin: @unchecked Sendable {
+    struct Request {
+        let connection: Int
+        let method: String
+        let uri: String
+        let headers: [(name: String, value: String)]
+        let bodyLength: Int
+        let bodyDigest: String
+        let trailers: [(name: String, value: String)]
+
+        func values(of name: String) -> [String] {
+            self.headers.filter { $0.name.lowercased() == name.lowercased() }.map(\.value)
+        }
+    }
+
+    let port: Int
+    private let channel: Channel
+    private let lock = NSLock()
+    private var recorded: [Request] = []
+    private var connectionCount = 0
+    private var closedCount = 0
+
+    /// Starts an origin. With `tls` it speaks HTTPS, without it plain HTTP.
+    init(group: EventLoopGroup, tls: NIOSSLContext?) throws {
+        let box = Box()
+        self.channel = try ServerBootstrap(group: group)
+            .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let pipeline = channel.pipeline.syncOperations
+                    if let tls {
+                        try pipeline.addHandler(NIOSSLServerHandler(context: tls))
+                    }
+                    try pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()))
+                    try pipeline.addHandler(OriginHandler(origin: box))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .wait()
+        self.port = self.channel.localAddress?.port ?? 0
+        box.origin = self
+    }
+
+    var requests: [Request] { self.lock.withLock { self.recorded } }
+    var connections: Int { self.lock.withLock { self.connectionCount } }
+    /// Connections that have ended, from either side.
+    var closedConnections: Int { self.lock.withLock { self.closedCount } }
+
+    func stop() {
+        try? self.channel.close().wait()
+    }
+
+    fileprivate func nextConnection() -> Int {
+        self.lock.withLock {
+            self.connectionCount += 1
+            return self.connectionCount
+        }
+    }
+
+    fileprivate func connectionClosed() {
+        self.lock.withLock { self.closedCount += 1 }
+    }
+
+    fileprivate func record(_ request: Request) {
+        self.lock.withLock { self.recorded.append(request) }
+    }
+
+    /// The body `/download?size=n` serves.
+    static func pattern(size: Int) -> Data {
+        var data = Data(count: size)
+        data.withUnsafeMutableBytes { bytes in
+            for index in 0..<bytes.count { bytes[index] = UInt8(truncatingIfNeeded: index &* 31 &+ index / 251) }
+        }
+        return data
+    }
+
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    fileprivate final class Box: @unchecked Sendable {
+        weak var origin: TestOrigin?
+    }
+
+    private final class OriginHandler: ChannelInboundHandler {
+        typealias InboundIn = HTTPServerRequestPart
+        typealias OutboundOut = ByteBuffer
+
+        private let box: Box
+        private var connection = 0
+        private var head: HTTPRequestHead?
+        private var hasher = SHA256()
+        private var bodyLength = 0
+
+        init(origin: Box) {
+            self.box = origin
+        }
+
+        func channelActive(context: ChannelHandlerContext) {
+            self.connection = self.box.origin?.nextConnection() ?? 0
+            context.fireChannelActive()
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            switch self.unwrapInboundIn(data) {
+            case .head(let head):
+                self.head = head
+                self.hasher = SHA256()
+                self.bodyLength = 0
+                if head.headers["expect"].contains(where: { $0.lowercased() == "100-continue" }) {
+                    self.write("HTTP/1.1 100 Continue\r\n\r\n", context: context)
+                }
+            case .body(let buffer):
+                self.bodyLength += buffer.readableBytes
+                buffer.withUnsafeReadableBytes { self.hasher.update(bufferPointer: $0) }
+            case .end(let trailers):
+                guard let head = self.head else { return }
+                self.head = nil
+                let request = Request(
+                    connection: self.connection,
+                    method: head.method.rawValue,
+                    uri: head.uri,
+                    headers: head.headers.map { (name: $0.name, value: $0.value) },
+                    bodyLength: self.bodyLength,
+                    bodyDigest: self.hasher.finalize().map { String(format: "%02x", $0) }.joined(),
+                    trailers: (trailers ?? HTTPHeaders()).map { (name: $0.name, value: $0.value) }
+                )
+                self.box.origin?.record(request)
+                self.respond(to: request, context: context)
+            }
+        }
+
+        func channelInactive(context: ChannelHandlerContext) {
+            self.box.origin?.connectionClosed()
+            context.fireChannelInactive()
+        }
+
+        func errorCaught(context: ChannelHandlerContext, error: Error) {
+            context.close(promise: nil)
+        }
+
+        private func write(_ text: String, context: ChannelHandlerContext) {
+            var buffer = context.channel.allocator.buffer(capacity: text.utf8.count)
+            buffer.writeString(text)
+            context.writeAndFlush(self.wrapOutboundOut(buffer), promise: nil)
+        }
+
+        private func write(_ data: Data, context: ChannelHandlerContext) {
+            var buffer = context.channel.allocator.buffer(capacity: data.count)
+            buffer.writeBytes(data)
+            context.writeAndFlush(self.wrapOutboundOut(buffer), promise: nil)
+        }
+
+        /// Writes the pieces one after the other with a pause in between,
+        /// each in a flush of its own.
+        private func write(pieces: [String], every delay: TimeAmount, context: ChannelHandlerContext, then: @escaping () -> Void = {}) {
+            guard let first = pieces.first else { return then() }
+            self.write(first, context: context)
+            let rest = Array(pieces.dropFirst())
+            guard !rest.isEmpty else { return then() }
+            context.eventLoop.assumeIsolated().scheduleTask(in: delay) {
+                self.write(pieces: rest, every: delay, context: context, then: then)
+            }
+        }
+
+        private static func chunk(_ text: String) -> String {
+            "\(String(text.utf8.count, radix: 16))\r\n\(text)\r\n"
+        }
+
+        private func respond(to request: Request, context: ChannelHandlerContext) {
+            let path = request.uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.uri
+            let query = request.uri.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+            let authorization = request.values(of: "authorization").first ?? ""
+            let isHead = request.method == "HEAD"
+
+            switch path {
+            case "/hello":
+                let body = "hello from the origin\n"
+                self.write(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Origin: test\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
+                        + (isHead ? "" : body),
+                    context: context
+                )
+                // Hangs up without having said so in the response.
+                if query == "then-close" { context.close(promise: nil) }
+
+            case "/upload":
+                let body = "\(request.bodyLength) \(request.bodyDigest)\n"
+                self.write("HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)", context: context)
+
+            case "/download":
+                let size = Int(query.replacingOccurrences(of: "size=", with: "")) ?? 0
+                self.write("HTTP/1.1 200 OK\r\nContent-Length: \(size)\r\n\r\n", context: context)
+                let data = TestOrigin.pattern(size: size)
+                var offset = 0
+                while offset < data.count {
+                    let end = min(offset + 64 * 1024, data.count)
+                    self.write(data.subdata(in: offset..<end), context: context)
+                    offset = end
+                }
+
+            case "/chunked":
+                let chunks = (0..<5).map { Self.chunk("chunk-\($0)\n") }
+                self.write(
+                    pieces: ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum\r\n\r\n"] + chunks
+                        + ["0\r\nX-Sum: five\r\n\r\n"],
+                    every: .milliseconds(10),
+                    context: context
+                )
+
+            case "/sse":
+                // Two events far enough apart to tell streaming from
+                // buffering.
+                self.write(
+                    pieces: [
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            + Self.chunk("data: first\n\n"),
+                        Self.chunk("data: second\n\n") + "0\r\n\r\n",
+                    ],
+                    every: .milliseconds(1500),
+                    context: context
+                )
+
+            case "/status/204":
+                self.write("HTTP/1.1 204 No Content\r\nX-Origin: test\r\n\r\n", context: context)
+
+            case "/status/304":
+                self.write("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 22\r\n\r\n", context: context)
+
+            case "/until-close":
+                self.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbody that ends with the connection\n", context: context)
+                context.close(promise: nil)
+
+            case "/echo":
+                // Gives the credential back: once in a header, once in a
+                // body with a fixed length.
+                let body = "{\"authorization\": \"\(authorization)\"}\n"
+                self.write(
+                    "HTTP/1.1 200 OK\r\nX-Echo: \(authorization)\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)",
+                    context: context
+                )
+
+            case "/echo-split":
+                // Gives the credential back cut in two, each half in a chunk
+                // and a flush of its own.
+                let cut = authorization.index(authorization.startIndex, offsetBy: authorization.count / 2)
+                self.write(
+                    pieces: [
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            + Self.chunk("before \(authorization[..<cut])"),
+                        Self.chunk("\(authorization[cut...]) after\n") + "0\r\n\r\n",
+                    ],
+                    every: .milliseconds(150),
+                    context: context
+                )
+
+            case "/echo-gzip":
+                // Claims a compressed body. The proxy cannot search it.
+                let body = "\u{1f}\u{8b} \(authorization)"
+                self.write(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)",
+                    context: context
+                )
+
+            case "/stall":
+                // Takes the request and never answers.
+                break
+
+            case "/cut":
+                // Promises more than it sends, then hangs up.
+                self.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial", context: context)
+                context.close(promise: nil)
+
+            case "/cut-chunked":
+                self.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + Self.chunk("partial"), context: context)
+                context.close(promise: nil)
+
+            case "/early-hints":
+                let body = "after the hints\n"
+                self.write(
+                    pieces: [
+                        "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)",
+                    ],
+                    every: .milliseconds(20),
+                    context: context
+                )
+
+            default:
+                self.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", context: context)
+            }
+        }
+    }
+}
+
+/// A listener that accepts connections and then says nothing, like a host
+/// that has stopped responding.
+final class SilentServer {
+    let port: Int
+    private let channel: Channel
+
+    init(group: EventLoopGroup) throws {
+        self.channel = try ServerBootstrap(group: group)
+            .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(.autoRead, value: false)
+            .bind(host: "127.0.0.1", port: 0)
+            .wait()
+        self.port = self.channel.localAddress?.port ?? 0
+    }
+
+    func stop() {
+        try? self.channel.close().wait()
+    }
+}

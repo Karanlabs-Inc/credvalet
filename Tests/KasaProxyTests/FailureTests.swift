@@ -1,0 +1,111 @@
+import Foundation
+import XCTest
+
+@testable import KasaProxy
+
+/// What happens when the origin or the client does not play along.
+final class FailureTests: ProxyTestCase {
+    func testAnOriginThatNeverCompletesTheHandshakeGives504() async throws {
+        try await self.restartProxy { $0.connectTimeout = 0.4 }
+        let silent = try SilentServer(group: self.group)
+        defer { silent.stop() }
+
+        let result = try self.curl(["--include", "https://localhost:\(silent.port)/hello"])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 504 "), result.text)
+        XCTAssertLessThan(result.duration, 5)
+        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
+        XCTAssertNil(self.policy.completions.first?.status)
+    }
+
+    func testAnOriginThatNeverAnswersGives504() async throws {
+        try await self.restartProxy { $0.originIdleTimeout = 0.4 }
+
+        let result = try self.curl(["--include", self.originURL("/stall")])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 504 "), result.text)
+        XCTAssertLessThan(result.duration, 5)
+        XCTAssertEqual(self.origin.requests.count, 1)
+        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
+        XCTAssertNil(self.policy.completions.first?.status)
+    }
+
+    func testAResponseTheOriginCutsShortIsCutShortForTheClient() throws {
+        for path in ["/cut", "/cut-chunked"] {
+            let result = try self.curl([self.originURL(path)])
+            // 18: the transfer ended before the announced end.
+            XCTAssertEqual(result.exitCode, 18, "\(path): \(result.errors)")
+            XCTAssertEqual(result.text, "partial")
+        }
+        XCTAssertTrue(eventually { self.policy.completions.count == 2 })
+        XCTAssertEqual(self.policy.completions.map(\.status), [200, 200], "the status had arrived")
+    }
+
+    func testAClientThatLeavesWhileThePolicyDecidesCancelsTheDecision() throws {
+        let cancelled = Flag()
+        self.policy.onRequest { head, _ in
+            do {
+                try await Task.sleep(nanoseconds: 20_000_000_000)
+            } catch {
+                cancelled.set()
+            }
+            return .forward(head, redact: [])
+        }
+
+        let result = try self.curl(["--max-time", "0.5", self.originURL("/hello")])
+        XCTAssertEqual(result.exitCode, 28, "curl was meant to give up")
+        XCTAssertTrue(eventually { cancelled.isSet }, "the policy's task is cancelled when the client is gone")
+        XCTAssertEqual(self.origin.requests.count, 0)
+        XCTAssertEqual(self.policy.completions.count, 0, "nothing was forwarded, so nothing completed")
+    }
+
+    func testAClientThatLeavesWhileTheOriginWorksReleasesTheOriginConnection() throws {
+        let result = try self.curl(["--max-time", "0.5", self.originURL("/stall")])
+        XCTAssertEqual(result.exitCode, 28, "curl was meant to give up")
+
+        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
+        XCTAssertNil(self.policy.completions.first?.status)
+        XCTAssertTrue(eventually { self.origin.closedConnections == 1 }, "the origin connection goes with the client")
+    }
+
+    func testAnIdleClientConnectionIsClosed() async throws {
+        try await self.restartProxy { $0.clientIdleTimeout = 0.3 }
+        let plain = try TestOrigin(group: self.group, tls: nil)
+        defer { plain.stop() }
+
+        // The request allows the connection to stay; the client then says
+        // nothing more. The read returns when the proxy closes.
+        let authority = "localhost:\(plain.port)"
+        let started = Date()
+        let reply = try RawClient.exchange(
+            port: self.proxyPort,
+            send: "GET http://\(authority)/hello HTTP/1.1\r\nHost: \(authority)\r\n\r\n",
+            readTimeout: 10
+        )
+        XCTAssertTrue(reply.hasSuffix("hello from the origin\n"), reply)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testAnOriginConnectionThatWentAwayIsReplaced() throws {
+        // The origin closes after its answer although the answer allowed the
+        // connection to stay. The next request must not be sent into the void.
+        let result = try self.curl([
+            "--write-out", "%{http_code}\n", self.originURL("/hello?then-close"), "--next",
+            "--write-out", "%{http_code}\n", self.originURL("/hello"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(result.text, "hello from the origin\n200\nhello from the origin\n200\n")
+    }
+}
+
+/// A flag that is set from another thread.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func set() {
+        self.lock.withLock { self.value = true }
+    }
+
+    var isSet: Bool { self.lock.withLock { self.value } }
+}
