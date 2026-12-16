@@ -1,0 +1,20 @@
+# SwiftPM
+.build/
+.swiftpm/
+*.xcodeproj
+xcuserdata/
+DerivedData/
+
+# Build output of scripts/
+build/
+dist/
+
+# macOS
+.DS_Store
+
+# Never commit a vault, a key file or an environment file
+*.kasa-vault
+*.keyfile
+.env
+.env.*
+!.env.example
