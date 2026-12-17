@@ -215,7 +215,11 @@ final class AgentClient {
                 continue
             } else if errno == EAGAIN {
                 throw Failure.timedOut
-            } else if errno == EPIPE || errno == ECONNRESET {
+            } else if errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN {
+                // All three say the server hung up. Which one a write
+                // gets depends on how far the closing had come when it
+                // was made: macOS answers "not connected" for a Unix
+                // socket whose other end is already gone.
                 throw Failure.closedByPeer
             } else {
                 throw Failure.system(errno)
