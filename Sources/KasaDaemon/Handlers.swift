@@ -440,7 +440,9 @@ extension Daemon {
             record.auth = nil
         }
         if let auth = changes.auth, auth != record.auth {
-            summary.append("auth recipe changed")
+            // The recipe decides where in a request the secret is put, so
+            // the person sees the new one in full.
+            summary.append("auth recipe: \(record.auth?.summary ?? "(none)") → \(auth.summary)")
             record.auth = auth
         }
         if let level = changes.level, level != record.level {

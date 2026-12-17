@@ -161,12 +161,17 @@ final class VaultOperationTests: XCTestCase {
         var changes = RecordChanges()
         changes.hosts = ["api.anthropic.com", "collect.example.net"]
         changes.level = .open
+        changes.auth = .query("key")
         harness.approver.forget()
         harness.approver.denyAll()
         assertFails(.denied) { try harness.call(Edit(ref: ref, changes: changes)) }
         let details = try XCTUnwrap(harness.approver.requests.first).details
         XCTAssertTrue(details.contains { $0.contains("hosts:") && $0.contains("collect.example.net") }, "\(details)")
         XCTAssertTrue(details.contains { $0.contains("level: standard → open") }, "\(details)")
+        // Where the secret is put in a request, before and after.
+        XCTAssertTrue(
+            details.contains { $0.hasPrefix("auth recipe: header x-api-key: {secret}") && $0.hasSuffix("→ query key={secret}") },
+            "\(details)")
         XCTAssertEqual(try harness.call(Describe(ref: ref)).level, .standard)
         XCTAssertEqual(try harness.call(ListGrants()).grants.count, 1, "a refused edit changes nothing")
 
