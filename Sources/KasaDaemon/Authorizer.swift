@@ -6,6 +6,12 @@ struct IntendedUse {
     var record: Record
     var use: SecretUse
     var request: RequestShape?
+    /// What the use is for, when an approval should reach no further than
+    /// that. See `Grant.purpose`.
+    var purpose: String?
+    /// False if "allow for a while" must not be offered for this use,
+    /// whatever the record's level says.
+    var rememberable = true
 }
 
 extension Daemon {
@@ -30,7 +36,8 @@ extension Daemon {
         for use in uses {
             let decision = Policy.decide(
                 record: use.record, use: use.use, request: use.request,
-                hasGrant: state.hasGrant(recordID: use.record.id, scope: requester.scope, use: use.use),
+                hasGrant: state.hasGrant(
+                    recordID: use.record.id, scope: requester.scope, use: use.use, purpose: use.purpose),
                 globalRules: settings.rules,
                 overLimit: { key, limit in
                     limitKeys.append(key)
@@ -40,7 +47,7 @@ extension Daemon {
             case .allow:
                 continue
             case .ask(let rememberable, _):
-                toAsk.append((use, rememberable))
+                toAsk.append((use, rememberable && use.rememberable))
             case .deny(let reason):
                 state.record(AuditEntry(
                     requester: requester.summary, processID: requester.processID, operation: operation,
@@ -56,10 +63,15 @@ extension Daemon {
             let rememberable = toAsk.allSatisfy(\.rememberable)
             var details = details
             if let note = toAsk.compactMap({ $0.use.request?.pathNote }).first { details.append(note) }
+            // A purpose narrows what is remembered only if every use in
+            // the prompt shares it.
+            let purposes = Set(toAsk.map(\.use.purpose))
+            let purpose = purposes.count == 1 ? purposes.first ?? nil : nil
             let decision = ask(ApprovalRequest(
                 kind: .use, requester: requester, action: action, details: details,
                 records: toAsk.map(\.use.record.ref), rememberable: rememberable,
-                duration: settings.grantDuration, handsOver: toAsk.contains { $0.use.use.handsOver }))
+                duration: settings.grantDuration, handsOver: toAsk.contains { $0.use.use.handsOver },
+                rememberScope: purpose.map { "for \($0)" }))
             switch decision {
             case .approved(let remember):
                 outcome = .approved
@@ -70,7 +82,7 @@ extension Daemon {
                         // is not saying yes to handing the secret out.
                         state.addGrant(
                             record: item.use.record, requester: requester, duration: settings.grantDuration,
-                            handsOver: item.use.use.handsOver)
+                            handsOver: item.use.use.handsOver, purpose: item.use.purpose)
                     }
                 }
             case .denied(let reason):

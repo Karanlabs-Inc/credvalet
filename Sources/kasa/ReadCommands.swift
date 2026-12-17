@@ -144,7 +144,8 @@ struct GrantsCommand: ParsableCommand {
                 Output.table(
                     grants.map {
                         [
-                            $0.id, $0.ref.path, $0.requesterLabel, $0.handsOver ? "requests, programs" : "requests",
+                            $0.id, $0.ref.path, $0.requesterLabel,
+                            $0.purpose ?? ($0.handsOver ? "requests, programs" : "requests"),
                             Output.relative($0.expiresAt), String($0.uses), $0.session ?? "-",
                         ]
                     },

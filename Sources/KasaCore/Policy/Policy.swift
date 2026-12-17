@@ -62,11 +62,16 @@ public struct Grant: Codable, Sendable, Equatable, Identifiable {
     /// approval given for a request the daemon makes itself says nothing
     /// about that, and does not cover it.
     public var handsOver: Bool
+    /// What the approval is limited to, when a record can be used for
+    /// more than one thing: an SSH key approved for signing commits is
+    /// not thereby approved for logging in to servers. In words, as shown
+    /// to the person: "SSH logins as 'deploy'". Nil covers every purpose.
+    public var purpose: String?
 
     public init(
         id: String = Grant.makeID(), recordID: UUID, ref: Ref, requesterScope: String,
         requesterLabel: String, createdAt: Date = Date(), expiresAt: Date,
-        session: String? = nil, uses: Int = 0, handsOver: Bool = false
+        session: String? = nil, uses: Int = 0, handsOver: Bool = false, purpose: String? = nil
     ) {
         self.id = id
         self.recordID = recordID
@@ -78,10 +83,15 @@ public struct Grant: Codable, Sendable, Equatable, Identifiable {
         self.session = session
         self.uses = uses
         self.handsOver = handsOver
+        self.purpose = purpose
     }
 
-    /// Whether this approval is enough for the given kind of use.
-    public func covers(_ use: SecretUse) -> Bool { handsOver || !use.handsOver }
+    /// Whether this approval is enough for the given kind of use, for the
+    /// given purpose.
+    public func covers(_ use: SecretUse, purpose: String? = nil) -> Bool {
+        guard handsOver || !use.handsOver else { return false }
+        return self.purpose == nil || self.purpose == purpose
+    }
 
     public static func makeID() -> String {
         String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()

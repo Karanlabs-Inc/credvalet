@@ -83,9 +83,9 @@ final class VaultState: @unchecked Sendable {
         return grants
     }
 
-    func hasGrant(recordID: UUID, scope: String, use: SecretUse, now: Date = Date()) -> Bool {
+    func hasGrant(recordID: UUID, scope: String, use: SecretUse, purpose: String? = nil, now: Date = Date()) -> Bool {
         activeGrants(now: now).contains {
-            $0.recordID == recordID && $0.requesterScope == scope && $0.covers(use)
+            $0.recordID == recordID && $0.requesterScope == scope && $0.covers(use, purpose: purpose)
         }
     }
 
@@ -97,19 +97,22 @@ final class VaultState: @unchecked Sendable {
         }
     }
 
-    /// Adds a grant, replacing an earlier one for the same record and
-    /// requester.
+    /// Adds a grant, replacing an earlier one for the same record,
+    /// requester and purpose.
     @discardableResult
     func addGrant(
-        record: Record, requester: Requester, duration: TimeInterval, session: String? = nil, handsOver: Bool
+        record: Record, requester: Requester, duration: TimeInterval, session: String? = nil, handsOver: Bool,
+        purpose: String? = nil
     ) -> Grant {
         lock.lock()
         defer { lock.unlock() }
-        grants.removeAll { $0.recordID == record.id && $0.requesterScope == requester.scope }
+        grants.removeAll {
+            $0.recordID == record.id && $0.requesterScope == requester.scope && $0.purpose == purpose
+        }
         let grant = Grant(
             recordID: record.id, ref: record.ref, requesterScope: requester.scope,
             requesterLabel: requester.summary, expiresAt: Date().addingTimeInterval(duration), session: session,
-            handsOver: handsOver)
+            handsOver: handsOver, purpose: purpose)
         grants.append(grant)
         onChange()
         return grant

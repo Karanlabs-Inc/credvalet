@@ -29,10 +29,15 @@ public struct ApprovalRequest: Sendable, Identifiable {
     /// starts, which can then read it and pass it on. Otherwise the daemon
     /// keeps the secret and does the work itself.
     public var handsOver: Bool
+    /// What "allow for a while" would cover, as words that complete "allow
+    /// for 4 hours ...": "for any program it starts", "for SSH logins as
+    /// 'deploy'". Show this next to that choice.
+    public var rememberScope: String
 
     public init(
         id: UUID = UUID(), kind: Kind, requester: Requester, action: String, details: [String] = [],
-        records: [Ref], rememberable: Bool, duration: TimeInterval, handsOver: Bool = false
+        records: [Ref], rememberable: Bool, duration: TimeInterval, handsOver: Bool = false,
+        rememberScope: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -43,6 +48,8 @@ public struct ApprovalRequest: Sendable, Identifiable {
         self.rememberable = rememberable
         self.duration = duration
         self.handsOver = handsOver
+        self.rememberScope = rememberScope
+            ?? (handsOver ? "for any program it starts" : "for requests made through \(Brand.name)")
     }
 }
 
@@ -156,8 +163,7 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
             text += "  using: \(request.records.map(\.path).joined(separator: ", "))\n"
         }
         if request.rememberable {
-            let scope = request.handsOver ? "for any program it starts" : "for requests made through \(Brand.name)"
-            text += "Allow? [y]es once, [a]lways for \(Self.describe(request.duration)) \(scope), [n]o: "
+            text += "Allow? [y]es once, [a]lways for \(Self.describe(request.duration)) \(request.rememberScope), [n]o: "
         } else {
             text += "Allow? [y]es, [n]o: "
         }

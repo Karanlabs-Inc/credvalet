@@ -178,23 +178,82 @@ final class SSHTests: XCTestCase {
     func testOnlyLoginsAndFileSignaturesAreSigned() throws {
         let publicKey = try generate("keys/signing")
         harness.approver.forget()
-        let blob = try XCTUnwrap(Data(base64Encoded: String(publicKey.split(separator: " ")[1])))
-
         // An agent "sign request" for bytes that are neither.
-        func string(_ data: Data) -> Data {
-            var length = UInt32(data.count).bigEndian
-            return Data(bytes: &length, count: 4) + data
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: Data("pay 100 to mallory".utf8)), Self.agentFailure)
+        // Nobody was bothered with a prompt.
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+    }
+
+    func testAnApprovalIsRememberedForItsPurposeOnly() throws {
+        let publicKey = try generate("keys/shared")
+        harness.approver.approveAll()
+        harness.approver.forget()
+
+        // "Always" for signing commits.
+        let commit = Data("SSHSIG".utf8) + Self.string("git") + Self.string("") + Self.string("sha512")
+            + Self.string(String(repeating: "h", count: 64))
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: commit), Self.agentSigned)
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: commit), Self.agentSigned)
+        XCTAssertEqual(harness.approver.requests.count, 1)
+        XCTAssertEqual(harness.approver.requests[0].rememberScope, "for signing git commits and tags")
+
+        // That says nothing about logging in to a server with the key.
+        func login(as user: String) -> Data {
+            Self.string("0123456789abcdef0123456789abcdef") + Data([50]) + Self.string(user)
+                + Self.string("ssh-connection") + Self.string("publickey") + Data([1])
+                + Self.string("ssh-ed25519") + Self.string("key-blob")
         }
-        var body = Data([13]) + string(blob) + string(Data("pay 100 to mallory".utf8))
-        body += Data([0, 0, 0, 0])
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: login(as: "deploy")), Self.agentSigned)
+        XCTAssertEqual(harness.approver.requests.count, 2)
+        XCTAssertEqual(harness.approver.requests[1].action, "log in over SSH as 'deploy' with the SSH key keys/shared")
+        XCTAssertEqual(harness.approver.requests[1].rememberScope, "for SSH logins as 'deploy'")
+        // Nor does logging in as one user cover another.
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: login(as: "deploy")), Self.agentSigned)
+        XCTAssertEqual(harness.approver.requests.count, 2)
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: login(as: "root")), Self.agentSigned)
+        XCTAssertEqual(harness.approver.requests.count, 3)
+
+        // A name too odd to state as the limit of an approval is asked
+        // about every time.
+        let odd = "root' and everything else '"
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: login(as: odd)), Self.agentSigned)
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: login(as: odd)), Self.agentSigned)
+        XCTAssertEqual(harness.approver.requests.count, 5)
+        XCTAssertFalse(harness.approver.requests[4].rememberable)
+
+        let grants = try harness.call(ListGrants()).grants
+        XCTAssertEqual(
+            Set(grants.map(\.purpose)),
+            ["signing git commits and tags", "SSH logins as 'deploy'", "SSH logins as 'root'"])
+    }
+
+    private static let agentFailure: UInt8 = 5
+    private static let agentSigned: UInt8 = 14
+
+    private static func string(_ data: Data) -> Data {
+        var length = UInt32(data.count).bigEndian
+        return Data(bytes: &length, count: 4) + data
+    }
+
+    private static func string(_ text: String) -> Data { string(Data(text.utf8)) }
+
+    /// Asks the agent for a signature the way an SSH client does and
+    /// returns the type of its answer.
+    private func agentSign(publicKey: String, data: Data) throws -> UInt8 {
+        let blob = try XCTUnwrap(Data(base64Encoded: String(publicKey.split(separator: " ")[1])))
+        let body = Data([13]) + Self.string(blob) + Self.string(data) + Data([0, 0, 0, 0])
         let descriptor = try UnixSocket.connect(to: socket)
         defer { close(descriptor) }
-        try Wire.writeAll(string(body), to: descriptor)
+        try Wire.writeAll(Self.string(body), to: descriptor)
         var reply = [UInt8](repeating: 0, count: 5)
-        XCTAssertEqual(read(descriptor, &reply, 5), 5)
-        // SSH_AGENT_FAILURE, and nobody was bothered with a prompt.
-        XCTAssertEqual(reply, [0, 0, 0, 1, 5])
-        XCTAssertTrue(harness.approver.requests.isEmpty)
+        var filled = 0
+        while filled < 5 {
+            let count = reply.withUnsafeMutableBytes { read(descriptor, $0.baseAddress! + filled, 5 - filled) }
+            guard count > 0 else { break }
+            filled += count
+        }
+        XCTAssertEqual(filled, 5)
+        return reply[4]
     }
 
     func testWhatASignatureIsForIsReadFromTheRequest() {

@@ -185,6 +185,7 @@ public final class Daemon: @unchecked Sendable {
         var request = request
         request.action = Printable.clean(request.action, limit: 600)
         request.details = Self.promptDetails(request.details)
+        request.rememberScope = Printable.clean(request.rememberScope, limit: 200)
         let approver = configuration.approver
         let result = Mailbox<ApprovalDecision>()
         Task.detached { result.put(await approver.decide(request)) }

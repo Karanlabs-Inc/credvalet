@@ -92,8 +92,14 @@ private final class VaultKeys: SSHAgentBackend, @unchecked Sendable {
         }
         details.append("the key stays in the vault; only the signature is given out")
 
+        // An approval that is remembered is remembered for this purpose
+        // only. Saying "always" to signing commits says nothing about
+        // logging in to servers with the same key.
         try daemon.authorize(
-            [IntendedUse(record: record, use: .ssh, request: nil)], requester: requester, operation: "ssh",
+            [IntendedUse(
+                record: record, use: .ssh, request: nil, purpose: purpose.coverage,
+                rememberable: purpose.coverage != nil)],
+            requester: requester, operation: "ssh",
             action: "\(purpose.description) with the SSH key \(record.ref)", details: details,
             target: purpose.description)
 
@@ -153,6 +159,26 @@ enum SSHSigningPurpose: Equatable {
         }
         guard reader.isAtEnd else { return nil }
         self = .login(user: user)
+    }
+
+    /// What a remembered approval for this purpose covers, in words that
+    /// complete "allow for 4 hours for ...". Nil if the purpose carries a
+    /// name too unusual to show a person as the limit of what they agree
+    /// to; such a request is asked about every time.
+    var coverage: String? {
+        func isPlain(_ name: String) -> Bool {
+            !name.isEmpty && name.utf8.count <= 64 && name.utf8.allSatisfy { byte in
+                (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a)
+                    || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "-")
+                    || byte == UInt8(ascii: "@")
+            }
+        }
+        switch self {
+        case .login(let user): return isPlain(user) ? "SSH logins as '\(user)'" : nil
+        case .signature("git"): return "signing git commits and tags"
+        case .signature("file"): return "signing files"
+        case .signature(let namespace): return isPlain(namespace) ? "signatures for '\(namespace)'" : nil
+        }
     }
 
     /// Completes "`<requester>` wants to ...".
