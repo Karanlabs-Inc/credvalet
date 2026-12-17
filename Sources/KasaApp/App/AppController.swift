@@ -1,0 +1,278 @@
+import AppKit
+import KasaCore
+import KasaDaemon
+import Observation
+import SwiftUI
+
+/// Runs the daemon for the life of the app and owns everything that is
+/// not a view: the approval queue, the panels, the main window and the
+/// global shortcut.
+@MainActor
+final class AppController {
+    static let shared = AppController()
+
+    let options: LaunchOptions
+    let store: AppStore
+    let approvals: ApprovalCenter
+    let hotkeys = HotkeyController()
+    let navigation = MainNavigation()
+
+    private let presence: any PresenceChecker
+    private var daemon: Daemon?
+    private var approvalPanel: ApprovalPanelController?
+    private var quickPanel: QuickAccessPanelController?
+    private var mainWindow: NSWindow?
+    private var failureWindow: NSWindow?
+    private var signalSources: [DispatchSourceSignal] = []
+    /// The work of stopping, once it has begun.
+    private var stopping: Task<Void, Never>?
+    /// True once the daemon has stopped and the app can go.
+    private(set) var hasStopped = false
+
+    init(options: LaunchOptions = LaunchOptions(arguments: CommandLine.arguments)) {
+        self.options = options
+        store = AppStore(options: options)
+        presence = DaemonHost.presence(for: options)
+        approvals = ApprovalCenter(presence: presence)
+    }
+
+    // MARK: Life cycle
+
+    /// Opens the vault and starts serving it. Returns at once: the vault
+    /// is opened off the main thread, because reading the key from the
+    /// keychain can wait on a password prompt.
+    func start() {
+        approvalPanel = ApprovalPanelController(center: approvals, options: options)
+        quickPanel = QuickAccessPanelController(controller: self)
+        hotkeys.onPress = { [weak self] in self?.quickPanel?.toggle() }
+        installSignalHandlers()
+        for warning in options.warnings { DaemonHost.log("warning: \(warning)") }
+
+        let paths = KasaPaths.resolve()
+        let options = self.options
+        if let refusal = options.refusal {
+            // Before the keychain is asked for anything.
+            finishStarting(.failure(KasaError.invalid(refusal)), home: paths.home.path)
+            return
+        }
+        let presence = self.presence
+        let approver = AppApprover(center: approvals, log: DaemonHost.log)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result {
+                try DaemonHost.start(
+                    paths: paths, options: options, approver: approver, presence: presence, log: DaemonHost.log)
+            }
+            await self?.finishStarting(result, home: paths.home.path)
+        }
+    }
+
+    private func finishStarting(_ result: Result<Daemon, Error>, home: String) {
+        switch result {
+        case .success(let daemon):
+            guard stopping == nil else {
+                // The app was quit while the vault was being opened.
+                daemon.stop()
+                return
+            }
+            self.daemon = daemon
+            store.attach(daemon)
+            hotkeys.activate()
+            // A vault with nothing in it is a first start. With no Dock
+            // icon and no window, the app would seem not to have opened.
+            if store.records.isEmpty { openMainWindow() }
+        case .failure(let error):
+            // The daemon's own words. They say what to do about it.
+            let message = KasaError.wrap(error).message
+            DaemonHost.log("could not start: \(message)")
+            store.fail(message)
+            showFailure(message, home: home)
+        }
+    }
+
+    /// Stops serving. The app may quit when this returns.
+    ///
+    /// Requests that wait for a person are refused, so no client is left
+    /// waiting, and the daemon stops once their clients have been told.
+    /// However often this is called, the work is done once.
+    func stop() async {
+        if let stopping {
+            await stopping.value
+            return
+        }
+        let work = Task { @MainActor in
+            approvals.shutDown()
+            hotkeys.deactivate()
+            store.detach()
+            if let daemon {
+                self.daemon = nil
+                await DaemonHost.stop(daemon)
+            }
+            DaemonHost.log("stopped")
+            hasStopped = true
+        }
+        stopping = work
+        await work.value
+    }
+
+    /// Quits the app once the daemon has stopped.
+    ///
+    /// This returns at once and the rest happens later, on purpose.
+    /// Stopping needs the main queue, to carry the refusals to the clients
+    /// that wait. `NSApp.terminate` called first would wait for the
+    /// stopping from inside whatever called it, and a caller that is itself
+    /// a block of the main queue, as the signal handler is, would then
+    /// wait for itself.
+    func quit() {
+        Task { @MainActor in
+            await stop()
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Quits cleanly on Ctrl-C and on `kill`, so the socket file is
+    /// removed and nobody is left waiting.
+    private func installSignalHandlers() {
+        for number in [SIGINT, SIGTERM] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler {
+                MainActor.assumeIsolated { AppController.shared.quit() }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    // MARK: Windows
+
+    /// Brings up the main window, on a page or at a record if given.
+    func openMainWindow(section: MainSection? = nil, record: Ref? = nil) {
+        if case .failed(let message) = store.phase {
+            showFailure(message, home: KasaPaths.resolve().home.path)
+            return
+        }
+        if let section { navigation.section = section }
+        if let record { navigation.show(record) }
+
+        let window = mainWindow ?? makeMainWindow()
+        mainWindow = window
+        bringForward(window)
+    }
+
+    func toggleQuickAccess() {
+        quickPanel?.toggle()
+    }
+
+    private func bringForward(_ window: NSWindow) {
+        // An app without a Dock icon is not activated by the system. Ask,
+        // and put the window in front either way.
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+    }
+
+    private func makeMainWindow() -> NSWindow {
+        let host = NSHostingController(
+            rootView: MainView(store: store, navigation: navigation, hotkeys: hotkeys))
+        // Lets the pages put their titles, toolbar buttons and search
+        // field into this window, as they would in a SwiftUI scene.
+        host.sceneBridgingOptions = [.toolbars, .title]
+
+        let size = NSSize(width: 1060, height: 700)
+        let window = MainWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.identifier = MainWindow.identifier
+        window.title = Brand.displayName
+        window.contentViewController = host
+        window.setContentSize(size)
+        window.contentMinSize = NSSize(width: 880, height: 540)
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.toolbarStyle = .unified
+        window.center()
+        return window
+    }
+
+    private func showFailure(_ message: String, home: String) {
+        if failureWindow == nil {
+            let host = NSHostingController(
+                rootView: StartupFailureView(message: message, home: home, options: options))
+            let window = NSWindow(
+                contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = Brand.displayName
+            window.contentViewController = host
+            window.isReleasedWhenClosed = false
+            window.isRestorable = false
+            window.center()
+            failureWindow = window
+        }
+        if let failureWindow { bringForward(failureWindow) }
+    }
+}
+
+/// The main window.
+final class MainWindow: NSWindow {
+    static let identifier = NSUserInterfaceItemIdentifier("\(Brand.bundleIdentifier).main")
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // An app that has only a menu bar item gets no File menu, so
+        // nothing else answers Command-W.
+        if event.type == .keyDown,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "w" {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// What is shown when the daemon could not start.
+struct StartupFailureView: View {
+    let message: String
+    let home: String
+    let options: LaunchOptions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            DevelopmentBanner(options: options)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(Brand.displayName) could not start")
+                            .font(.title2.weight(.semibold))
+                        Text("The vault was not opened and nothing was changed.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                GroupBox {
+                    Text(verbatim: message)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
+                }
+                LabeledContent("Vault folder") {
+                    Text(verbatim: home)
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                HStack {
+                    Spacer()
+                    Button("Quit \(Brand.displayName)") { AppController.shared.quit() }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+        }
+        .frame(width: 540)
+    }
+}
