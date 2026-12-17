@@ -31,7 +31,11 @@ final class Connection {
             } catch {
                 return
             }
+            // Under way until the reply is written. `Daemon.stop` can
+            // wait for that.
+            daemon.requestsUnderWay.enter()
             let keepOpen = handle(frame.payload, descriptors: frame.descriptors)
+            daemon.requestsUnderWay.leave()
             if !keepOpen { return }
         }
     }

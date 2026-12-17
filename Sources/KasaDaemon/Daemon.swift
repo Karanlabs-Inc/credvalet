@@ -56,6 +56,8 @@ public final class Daemon: @unchecked Sendable {
     var proxy: ProxyService?
     /// Commands started for `run`, and who asked for each.
     let commands = CommandRegistry()
+    /// The requests from clients that are being answered right now.
+    let requestsUnderWay = Tally()
 
     public var paths: KasaPaths { configuration.paths }
 
@@ -127,15 +129,27 @@ public final class Daemon: @unchecked Sendable {
         configuration.log("serving \(paths.socket.path)")
     }
 
-    public func stop() {
+    /// Stops serving.
+    ///
+    /// New connections are refused from the start. A request that is
+    /// being answered at that moment is another matter: its client waits
+    /// for a reply, and a program that ends right after this call would
+    /// cut that reply off.
+    ///
+    /// - Parameter grace: how long, in seconds, to wait for the requests
+    ///   under way to be answered. Without it nothing is waited for.
+    public func stop(grace: TimeInterval = 0) {
         lifecycle.lock()
         defer { lifecycle.unlock() }
+        server?.stop()
+        server = nil
+        if grace > 0, !requestsUnderWay.waitUntilNone(timeout: grace) {
+            configuration.log("stopping while a request is still under way")
+        }
         sshAgent?.stop()
         sshAgent = nil
         proxy?.stop()
         proxy = nil
-        server?.stop()
-        server = nil
         releaseLock()
     }
 
@@ -169,7 +183,6 @@ public final class Daemon: @unchecked Sendable {
     /// How long the daemon waits for an answer before treating it as "no".
     static let approvalTimeout: TimeInterval = 300
 
-    /// Asks the approver, from a plain thread.
     /// The most lines of detail a prompt carries.
     static let maximumPromptDetails = 30
 
@@ -183,6 +196,7 @@ public final class Daemon: @unchecked Sendable {
         return lines
     }
 
+    /// Asks the approver, from a plain thread.
     func ask(_ request: ApprovalRequest) -> ApprovalDecision {
         // The action and details quote what a client sent: a command line,
         // a URL, field values. They must not be able to redraw the prompt.
@@ -231,6 +245,37 @@ final class CommandRegistry: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return requesters[pid]
+    }
+}
+
+/// Counts what is under way, and lets a thread wait until nothing is.
+final class Tally: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var count = 0
+
+    func enter() {
+        condition.lock()
+        count += 1
+        condition.unlock()
+    }
+
+    func leave() {
+        condition.lock()
+        count -= 1
+        if count == 0 { condition.broadcast() }
+        condition.unlock()
+    }
+
+    /// Waits until nothing is under way, for at most `timeout` seconds.
+    /// False if something still was when the time ran out.
+    func waitUntilNone(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        while count > 0 {
+            if !condition.wait(until: deadline) { return count == 0 }
+        }
+        return true
     }
 }
 
