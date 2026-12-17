@@ -277,6 +277,14 @@ final class TestOrigin: @unchecked Sendable {
             case "/status/304":
                 self.write("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 22\r\n\r\n", context: context)
 
+            case "/odd-coding":
+                // Chunked, with a list of transfer codings spelled as given.
+                let value = query.removingPercentEncoding ?? query
+                self.write(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: \(value)\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+                    context: context
+                )
+
             case "/until-close":
                 if query == "cut" {
                     // Nothing but the end of the connection says where this

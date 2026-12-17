@@ -236,6 +236,25 @@ final class InterceptionTests: ProxyTestCase {
         XCTAssertTrue(result.text.contains("X-Sum: five"), result.text)
     }
 
+    func testATransferCodingListThatParsersReadDifferentlyIsNotPassedOn() throws {
+        // For each of these the proxy's parser, the proxy and a client can
+        // disagree about where the body ends. None of it reaches the client.
+        for value in ["chunked,", ",chunked", "chunked%20,%20", "chunked,%20chunked", "chunked,%20gzip", "chunked;x=1"] {
+            let result = try self.curl([
+                "--include", "--max-time", "5", "--write-out", "%{http_code}", self.originURL("/odd-coding?\(value)"),
+            ])
+            XCTAssertEqual(result.exitCode, 0, "\(value): \(result.errors)")
+            XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 502 "), "\(value): \(result.text)")
+            XCTAssertTrue(result.text.hasSuffix("502"), "\(value): \(result.text)")
+            XCTAssertFalse(result.text.contains("hello"), "\(value): \(result.text)")
+        }
+
+        // The one spelling everybody agrees on.
+        let plain = try self.curl([self.originURL("/odd-coding?chunked")])
+        XCTAssertEqual(plain.exitCode, 0, plain.errors)
+        XCTAssertEqual(plain.text, "hello")
+    }
+
     func testLargeUploadArrivesIntact() throws {
         let upload = TestOrigin.pattern(size: 5 * 1024 * 1024)
         let file = try self.scratch.write("upload.bin", upload)

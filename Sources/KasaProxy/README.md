@@ -160,7 +160,7 @@ with `502`.
 | --- | --- |
 | the policy's | `.deny`, for a `CONNECT` or a request. Outside 400…599 it becomes 403. With 407 a `Proxy-Authenticate: Basic realm="kasa"` header is added. |
 | 400 | Malformed `CONNECT` target, request target or framing, a second `Host` header, a `Host` header for another destination. The policy is not asked. |
-| 502 | The origin cannot be reached, its certificate is not verified, the TLS handshake fails, it closes without answering, it sends something that is not HTTP, a response cannot be redacted, or the policy returned a head that cannot be sent. |
+| 502 | The origin cannot be reached, its certificate is not verified, the TLS handshake fails, it closes without answering, it sends something that is not HTTP or a `Transfer-Encoding` list that parsers read in different ways, a response cannot be redacted, or the policy returned a head that cannot be sent. |
 | 504 | Connecting (TLS handshake included) or waiting for the origin took longer than the configured timeouts. |
 | 505 | An HTTP version other than 1.0 or 1.1. |
 

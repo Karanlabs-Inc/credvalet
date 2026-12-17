@@ -750,6 +750,16 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         let hasBody = !(bodiless || exchange.originMethod == .HEAD)
         let clientExpectsBody = !(bodiless || exchange.clientMethod == .HEAD)
         let codings = HTTPSyntax.transferCodings(origin.headers)
+        // Only lists that every parser reads alike are passed on: plain
+        // coding names, with `chunked` at most once and then last. For
+        // `chunked,` the response parser here, this code and curl each see
+        // a different body, and a client must never be left to frame a
+        // response differently from the proxy that relays it.
+        guard codings.allSatisfy(HTTPSyntax.isToken),
+            !codings.dropLast().contains("chunked")
+        else {
+            return self.originFailed(.malformedResponse)
+        }
 
         // The connection survives this response only if the client, the
         // origin and the request itself all allow it.
