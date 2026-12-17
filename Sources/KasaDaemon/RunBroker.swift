@@ -51,6 +51,17 @@ final class RunBroker {
         guard FileManager.default.fileExists(atPath: request.directory, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw KasaError.invalid("working directory \(request.directory) does not exist")
         }
+        // Find the program now, the way a shell would with the client's
+        // PATH, so the person is shown the file that will run and that
+        // file is the one started.
+        guard let programPath = Self.resolveProgram(
+            program, directory: request.directory, searchPath: request.environment["PATH"])
+        else {
+            // What a shell would say, where the command's own errors go.
+            let message = "\(Brand.cli): \(Printable.clean(program, limit: 200)): command not found\n"
+            try? Wire.writeAll(Data(message.utf8), to: descriptors[2])
+            return Run.Reply(exitCode: 127)
+        }
 
         // Work out what each binding needs and ask once for all of it.
         struct Resolved {
@@ -88,9 +99,30 @@ final class RunBroker {
             }
         }
         if !uses.isEmpty {
+            var details: [String] = []
+            if programPath != program { details.append("program: \(programPath)") }
+            details.append("in \(request.directory)")
+            // Say what a yes means. A command line is no promise of what a
+            // program does: once it holds a value, it can pass it on.
+            let handed = resolved.filter { !$0.viaProxy }.map(\.binding.name)
+            if !handed.isEmpty {
+                details.append(
+                    "the program receives the value itself, as \(handed.joined(separator: ", ")), "
+                    + "and can read it and pass it on")
+            }
+            let placeholders = resolved.filter(\.viaProxy).map(\.binding.name)
+            if !placeholders.isEmpty {
+                details.append(
+                    "the program gets a placeholder for \(placeholders.joined(separator: ", ")); "
+                    + "the value is put in on the way to its own hosts")
+            }
+            let loaders = request.environment.keys.filter { $0.hasPrefix("DYLD_") || $0.hasPrefix("LD_") }.sorted()
+            if !loaders.isEmpty {
+                details.append("note: the environment sets \(loaders.joined(separator: ", ")), which can load other code into the program")
+            }
             try daemon.authorize(
                 uses, requester: requester, operation: "run",
-                action: "run `\(commandLine)`", details: ["in \(request.directory)"], target: commandLine)
+                action: "run `\(commandLine)`", details: details, target: commandLine)
         }
 
         // A person may have taken a while to answer.
@@ -179,8 +211,8 @@ final class RunBroker {
         }
 
         let pid = try spawn(
-            arguments: request.arguments, directory: request.directory, environment: environment,
-            fileModeMask: request.fileModeMask,
+            program: programPath, arguments: request.arguments, directory: request.directory,
+            environment: environment, fileModeMask: request.fileModeMask,
             terminal: wantsTerminal, input: childInput, output: childOutput, error: childError)
         // Requests made by the command or its children count as the
         // requester's own.
@@ -289,8 +321,8 @@ final class RunBroker {
     // MARK: Spawning
 
     private func spawn(
-        arguments: [String], directory: String, environment: [String: String], fileModeMask: UInt16?,
-        terminal: Bool, input: Int32, output: Int32, error: Int32
+        program: String, arguments: [String], directory: String, environment: [String: String],
+        fileModeMask: UInt16?, terminal: Bool, input: Int32, output: Int32, error: Int32
     ) throws -> pid_t {
         let executable = daemon.configuration.trampolineExecutable
         guard FileManager.default.isExecutableFile(atPath: executable) else {
@@ -331,7 +363,7 @@ final class RunBroker {
         posix_spawnattr_setflags(&attributes, Int16(flags))
 
         let mask = fileModeMask.map { String($0 & 0o777, radix: 8) } ?? "-"
-        let argv = [executable, Trampoline.marker, terminal ? "tty" : "pipe", mask, directory] + arguments
+        let argv = [executable, Trampoline.marker, terminal ? "tty" : "pipe", mask, directory, program] + arguments
         var cArguments: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) }
         cArguments.append(nil)
         var cEnvironment: [UnsafeMutablePointer<CChar>?] = environment
@@ -349,6 +381,28 @@ final class RunBroker {
             throw KasaError.failed("cannot start the command: \(String(cString: strerror(result)))")
         }
         return pid
+    }
+
+    /// Finds the file a command name stands for, the way a shell does: a
+    /// name with a slash is a path, anything else is looked up in the
+    /// search path. Returns nil if there is no such executable.
+    static func resolveProgram(_ name: String, directory: String, searchPath: String?) -> String? {
+        func executable(_ candidate: String) -> String? {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory), !isDirectory.boolValue,
+                  access(candidate, X_OK) == 0 else { return nil }
+            return URL(fileURLWithPath: candidate).standardizedFileURL.path
+        }
+        func absolute(_ path: String) -> String {
+            path.hasPrefix("/") ? path : directory + "/" + path
+        }
+        if name.contains("/") { return executable(absolute(name)) }
+        for entry in (searchPath ?? "/usr/bin:/bin").split(separator: ":", omittingEmptySubsequences: false) {
+            // An empty entry means the working directory.
+            let base = entry.isEmpty ? directory : absolute(String(entry))
+            if let found = executable(base + "/" + name) { return found }
+        }
+        return nil
     }
 
     private static func makePipe() throws -> (read: Int32, write: Int32) {

@@ -22,10 +22,14 @@ public enum Trampoline {
     /// never returns. Otherwise returns immediately.
     ///
     /// Arguments:
-    /// `<executable> __kasa-trampoline <tty|pipe> <umask|-> <directory> <command> [arguments...]`
+    /// `<executable> __kasa-trampoline <tty|pipe> <umask|-> <directory> <program> <command> [arguments...]`
+    ///
+    /// `<program>` is the file to execute, which the daemon has already
+    /// found and shown to the person who approved. `<command>` is the name
+    /// the client typed, which the program sees as its own.
     public static func runIfRequested() {
         let arguments = CommandLine.arguments
-        guard arguments.count >= 6, arguments[1] == marker else { return }
+        guard arguments.count >= 7, arguments[1] == marker else { return }
 
         // A session of its own: signals meant for the daemon's process
         // group do not reach the command, and the daemon can signal the
@@ -43,10 +47,18 @@ public enum Trampoline {
             fail("cannot enter \(arguments[4]): \(String(cString: strerror(errno)))", status: 126)
         }
 
-        let command = Array(arguments[5...])
+        let program = arguments[5]
+        let command = Array(arguments[6...])
         var argv: [UnsafeMutablePointer<CChar>?] = command.map { strdup($0) }
         argv.append(nil)
-        execvp(command[0], argv)
+        execv(program, argv)
+        if errno == ENOEXEC {
+            // A script without a "#!" line. A shell runs it, as `execvp`
+            // would have arranged.
+            var shell: [UnsafeMutablePointer<CChar>?] = (["sh", program] + command.dropFirst()).map { strdup($0) }
+            shell.append(nil)
+            execv("/bin/sh", shell)
+        }
 
         let status: Int32 = errno == ENOENT ? 127 : 126
         fail("\(command[0]): \(String(cString: strerror(errno)))", status: status)
