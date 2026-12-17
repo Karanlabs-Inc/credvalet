@@ -41,6 +41,12 @@ struct RunCommand: ParsableCommand {
     @Argument(parsing: .captureForPassthrough, help: "The command and its arguments, after `--`.")
     var command: [String] = []
 
+    func validate() throws {
+        // Everything after the options belongs to the command, `--help`
+        // included. Asked of us directly, it means our own help.
+        if let first = command.first, first == "--help" || first == "-h" { throw CleanExit.helpRequest(self) }
+    }
+
     func run() throws {
         var exitCode: Int32 = 0
         let rawMode = RawMode()
@@ -394,6 +400,10 @@ struct SSHCommand: ParsableCommand {
 
     @Argument(parsing: .captureForPassthrough, help: "Arguments for ssh, then `--` and a command for the server.")
     var rest: [String] = []
+
+    func validate() throws {
+        if let first = rest.first, first == "--help" || first == "-h" { throw CleanExit.helpRequest(self) }
+    }
 
     func run() throws {
         try attempt {
