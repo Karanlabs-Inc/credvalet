@@ -89,14 +89,16 @@ public struct SSHPrivateKey: Sendable {
 
     /// Creates a new Ed25519 key.
     ///
-    /// The comment is stored as one line: control characters become spaces
-    /// and blanks at either end are dropped.
+    /// The comment is stored as one line of at most 1024 bytes of UTF-8:
+    /// control characters become spaces, blanks at either end are dropped,
+    /// and what does not fit is cut off.
     public static func generateEd25519(comment: String) -> SSHPrivateKey {
         let key = Curve25519.Signing.PrivateKey()
         return SSHPrivateKey(
             keyPair: .ed25519(
                 publicKey: key.publicKey.rawRepresentation, seed: key.rawRepresentation),
-            comment: SSHKeyComment.singleLine(comment),
+            comment: SSHKeyComment.label(
+                comment, maximumLength: SSHLimits.maximumGeneratedCommentLength),
             checkValue: UInt32.random(in: UInt32.min...UInt32.max))
     }
 

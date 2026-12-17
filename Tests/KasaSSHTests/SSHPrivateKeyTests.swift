@@ -95,6 +95,22 @@ final class SSHPrivateKeyTests: XCTestCase {
         XCTAssertEqual(try SSHPrivateKey(openSSH: unicode.openSSHRepresentation).comment, "anahtar 🔑 şifre")
     }
 
+    func testGeneratedKeyWithAnEndlessCommentCanStillBeReadBack() throws {
+        // "é" is two bytes and the key four: 170 pairs and one more "é".
+        let key = SSHPrivateKey.generateEd25519(comment: String(repeating: "é🔑", count: 400_000))
+        XCTAssertEqual(key.comment.utf8.count, 1022)
+        XCTAssertTrue(key.comment.hasPrefix("é🔑é🔑"))
+        XCTAssertTrue(key.comment.hasSuffix("🔑é"), "no character is cut in half")
+        let restored = try SSHPrivateKey(openSSH: key.openSSHRepresentation)
+        XCTAssertEqual(restored.comment, key.comment)
+        XCTAssertEqual(restored.publicKeyBlob, key.publicKeyBlob)
+
+        let fits = String(repeating: "a", count: 1024)
+        XCTAssertEqual(SSHPrivateKey.generateEd25519(comment: fits).comment, fits)
+        XCTAssertEqual(SSHPrivateKey.generateEd25519(comment: fits + "b").comment, fits)
+        XCTAssertEqual(SSHPrivateKey.generateEd25519(comment: "  " + fits + "  ").comment, fits)
+    }
+
     // MARK: Signing
 
     func testEd25519Signature() throws {

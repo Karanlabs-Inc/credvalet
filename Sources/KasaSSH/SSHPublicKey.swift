@@ -277,4 +277,23 @@ enum SSHKeyComment {
         }
         return String(scalars).trimmingCharacters(in: .whitespaces)
     }
+
+    /// `singleLine`, cut to at most `maximumLength` bytes of UTF-8 without
+    /// splitting a character.
+    static func label(_ comment: String, maximumLength: Int) -> String {
+        let line = singleLine(comment)
+        guard line.utf8.count > maximumLength else {
+            return line
+        }
+        var label = ""
+        var length = 0
+        for character in line {
+            length += character.utf8.count
+            if length > maximumLength {
+                break
+            }
+            label.append(character)
+        }
+        return label.trimmingCharacters(in: .whitespaces)
+    }
 }

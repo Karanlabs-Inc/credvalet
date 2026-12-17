@@ -81,6 +81,12 @@ enum SSHLimits {
     /// Longest algorithm name accepted.
     static let maximumNameLength = 64
 
+    /// Longest comment given to a key this module generates, in bytes of
+    /// UTF-8. Without a limit, a long enough comment would make a key whose
+    /// text is too long to be read back. Keys read from a file keep the
+    /// comment they have.
+    static let maximumGeneratedCommentLength = 1024
+
     /// Largest magnitude of a multiple precision integer, in bytes. Matches
     /// OpenSSH's limit of 16384 bits.
     static let maximumIntegerLength = 2048
