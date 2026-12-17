@@ -296,13 +296,13 @@ struct AuditCommand: ParsableCommand {
                 Output.table(
                     entries.map { entry in
                         [
-                            String(entry.time.prefix(19)).replacingOccurrences(of: "T", with: " "),
+                            Timestamp.local(entry.time),
                             entry.outcome.rawValue, entry.operation, entry.requester,
                             entry.records.joined(separator: ","),
                             [entry.target, entry.detail].compactMap { $0 }.joined(separator: " — "),
                         ]
                     },
-                    header: ["TIME (UTC)", "OUTCOME", "OPERATION", "BY", "RECORDS", "WHAT"])
+                    header: ["TIME", "OUTCOME", "OPERATION", "BY", "RECORDS", "WHAT"])
             }
         }
     }

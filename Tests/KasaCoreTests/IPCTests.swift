@@ -340,6 +340,15 @@ final class MessagesTests: XCTestCase {
         XCTAssertNotNil(Timestamp.date(from: "2026-12-17T01:02:03Z"))
     }
 
+    func testTimestampsAreShownInTheReadersTimeZone() throws {
+        let istanbul = try XCTUnwrap(TimeZone(identifier: "Europe/Istanbul"))
+        XCTAssertEqual(Timestamp.local("2026-12-17T00:47:41.123Z", timeZone: istanbul), "2026-12-17 03:47:41")
+        XCTAssertEqual(Timestamp.local("2026-12-16T22:30:00Z", timeZone: istanbul), "2026-12-17 01:30:00")
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        XCTAssertEqual(Timestamp.local("2026-12-17T00:47:41.123Z", timeZone: utc), "2026-12-17 00:47:41")
+        XCTAssertEqual(Timestamp.local("not a time"), "not a time")
+    }
+
     func testHexAndBase64URL() {
         XCTAssertEqual(Data([0x00, 0xff, 0x1a]).hexString, "00ff1a")
         XCTAssertEqual(Data(hexString: "00FF1a"), Data([0x00, 0xff, 0x1a]))

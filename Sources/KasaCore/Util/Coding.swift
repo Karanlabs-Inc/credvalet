@@ -59,6 +59,18 @@ public enum Timestamp {
         return plain.date(from: text)
     }
 
+    /// A stored timestamp as a person reads it: date and time to the
+    /// second, in the given time zone. Text that is not a timestamp is
+    /// returned as it is.
+    public static func local(_ text: String, timeZone: TimeZone = .current) -> String {
+        guard let date = date(from: text) else { return text }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
     private static func formatter() -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
