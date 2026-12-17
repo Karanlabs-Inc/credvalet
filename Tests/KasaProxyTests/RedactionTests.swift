@@ -49,6 +49,46 @@ final class RedactionTests: ProxyTestCase {
         XCTAssertFalse(result.text.lowercased().contains("content-length"), result.text)
     }
 
+    func testValueIsRemovedFromInterimResponsesAndTrailers() throws {
+        let result = try self.request("/echo-everywhere")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(self.origin.requests.first?.values(of: "authorization"), ["Bearer \(self.secret)"])
+        XCTAssertFalse(result.text.contains(self.secret), result.text)
+        XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 103 Early Hints\r\nX-Early: Bearer [REDACTED]\r\n\r\n"), result.text)
+        XCTAssertTrue(result.text.contains("X-Echo: Bearer [REDACTED]\r\n"), result.text)
+        XCTAssertTrue(result.text.contains("\r\n\r\nbody Bearer [REDACTED]\n"), result.text)
+        XCTAssertTrue(result.text.contains("X-Late: Bearer [REDACTED]"), result.text)
+    }
+
+    func testValueIsRemovedFromABodyThatEndsWithTheConnection() throws {
+        let result = try self.request("/echo-until-close")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertFalse(result.text.contains(self.secret), result.text)
+        XCTAssertTrue(result.text.hasSuffix("\r\n\r\nbody Bearer [REDACTED]\n"), result.text)
+    }
+
+    func testValueIsRemovedFromTheHeadersOfAResponseWithoutABody() throws {
+        let result = try self.request("/echo", ["--head"])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(self.origin.requests.first?.method, "HEAD")
+        XCTAssertFalse(result.text.contains(self.secret), result.text)
+        XCTAssertTrue(result.text.contains("X-Echo: Bearer [REDACTED]\r\n"), result.text)
+    }
+
+    func testValueIsRemovedForAClientThatCannotReadChunks() throws {
+        // HTTP/1.0 has no chunks, and the length is not known before the
+        // values are out: the body ends with the connection.
+        let result = try self.request("/echo", ["--http1.0"])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertFalse(result.text.contains(self.secret), result.text)
+        XCTAssertTrue(result.text.hasPrefix("HTTP/1.0 200 OK\r\n"), result.text)
+        XCTAssertTrue(result.text.contains("X-Echo: Bearer [REDACTED]\r\n"), result.text)
+        XCTAssertTrue(result.text.contains("Connection: close\r\n"), result.text)
+        XCTAssertFalse(result.text.lowercased().contains("content-length"), result.text)
+        XCTAssertFalse(result.text.lowercased().contains("transfer-encoding"), result.text)
+        XCTAssertTrue(result.text.hasSuffix("{\"authorization\": \"Bearer [REDACTED]\"}\n"), result.text)
+    }
+
     func testAValueThatIsNotTextIsRemovedFromAHeaderToo() throws {
         // Header values reach the proxy as text, with whatever is not UTF-8
         // in them already replaced. A byte string that is itself not UTF-8

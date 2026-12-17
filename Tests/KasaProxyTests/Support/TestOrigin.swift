@@ -328,6 +328,26 @@ final class TestOrigin: @unchecked Sendable {
                     context: context
                 )
 
+            case "/echo-everywhere":
+                // Gives the credential back in an interim response, in a
+                // header, in the body and in a trailer.
+                self.write(
+                    pieces: [
+                        "HTTP/1.1 103 Early Hints\r\nX-Early: \(authorization)\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nX-Echo: \(authorization)\r\nTransfer-Encoding: chunked\r\n"
+                            + "Trailer: X-Late\r\n\r\n" + Self.chunk("body \(authorization)\n"),
+                        "0\r\nX-Late: \(authorization)\r\n\r\n",
+                    ],
+                    every: .milliseconds(20),
+                    context: context
+                )
+
+            case "/echo-until-close":
+                // Gives the credential back in a body that ends with the
+                // connection.
+                self.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbody \(authorization)\n", context: context)
+                context.close(promise: nil)
+
             case "/echo-split":
                 // Gives the credential back cut in two, each half in a chunk
                 // and a flush of its own.
