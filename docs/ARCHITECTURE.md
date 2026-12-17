@@ -17,7 +17,7 @@ Clients are the `kasa` command, the MCP server, and anything else that
 connects to the daemon's socket. They can search metadata, ask for work to be
 done with a credential, and send new secrets in. A stored value leaves the
 service toward the destination it was stored for, or onto a person's screen
-after they authenticate in the app.
+or clipboard in the app, after they have proved they are there.
 
 A reviewer can check this rule by reading one file: the list of operations in
 `Sources/KasaCore/IPC/Messages.swift`.
@@ -55,7 +55,7 @@ A reviewer can check this rule by reading one file: the list of operations in
 | `KasaProxy` | Intercepting forward proxy built on SwiftNIO. No dependency on the rest. |
 | `KasaMCP` | MCP server over stdio, agent setup, and the paste guard. A client of the daemon like the CLI. |
 | `kasa` | Command-line tool. |
-| `kasad` | Headless daemon for development and tests. Also the program that starts commands for `kasa run`. |
+| `kasad` | The daemon without the app: for a terminal, for development and for tests. Also the program that starts commands for `kasa run`. |
 | `KasaApp` | Menu bar app. Hosts the daemon in its own process and provides the UI. |
 
 `KasaSSH` and `KasaProxy` know nothing about records or policy. The daemon
@@ -106,6 +106,10 @@ unless `KASA_HOME` says otherwise.
 | `proxy-ca.sealed` | The proxy's certificate authority, sealed with the master key. |
 | `kasa-ca.pem`, `ca-bundle.pem` | That authority's certificate, alone and after the system's roots. Public. |
 | `kasa.sock`, `ssh-agent.sock` | The daemon's socket and its SSH agent. Mode `0600`. |
+| `daemon.lock` | Held by the running daemon, so that two never serve one vault. |
+| `master.keyfile` | The master key. Only there with `--insecure-file-key`. |
+| `public-keys/`, `bin/git-sign` | What `kasa ssh` and `kasa git-signing` leave for `ssh` and `git` to read: public keys, and the program git runs to sign. No secrets. |
+| `backups/<time>/` | The agents' files as they were before `kasa setup` changed them. |
 
 Inside the vault each secret field is sealed again, with a key derived from
 the master key and the field's own salt. The daemon holds ciphertext in
@@ -122,6 +126,10 @@ Where the 256-bit master key lives depends on how the daemon was started:
 
 If a vault exists and its key does not, the daemon stops. It never makes a
 new key for an old vault.
+
+A key in the keychain comes with a condition on everything else. The
+daemon serves such a vault only when a yes cannot be had without a person:
+see [The guard](#the-guard).
 
 Writes are atomic: a temporary file, then a rename.
 
@@ -193,6 +201,33 @@ window that names the requester, the action and the records, and checks
 that a person is there. `kasad` has a terminal approver and two fixed ones
 (`--approve none`, `--approve all`) for tests.
 
+### The guard
+
+A click can be produced by a program, and so can a line typed into a
+terminal. What the daemon takes as a person is the answer of a
+`PresenceChecker`: Touch ID or the login password, asked for by the system.
+
+Three parts of a configuration say something about themselves:
+
+| Part | Says | True for |
+| --- | --- | --- |
+| `MasterKeyProvider.guardsKey` | The key is kept where other programs cannot read it. | The keychain. |
+| `PresenceChecker.asksPerson` | A confirmation comes from a person. | `DevicePresence`. Not the fixed answers of tests and `--no-presence`. |
+| `Approver.confirmsPresence` | A yes has been confirmed that way before it is returned. | The app's approver, and any approver inside `PresenceBackedApprover`. An approver that only ever says no. |
+
+`Daemon.checkGuards` runs first thing when a daemon is made, before the
+key is touched. If the key is guarded, the other two have to be true, or
+the daemon does not start. The programs refuse the same combinations
+earlier and in plainer words: the app when it is started with
+`--no-presence` and without `--insecure-file-key`, `kasad` with
+`--approve all`. With a key in the keychain, `kasad` wraps its terminal
+approver in `PresenceBackedApprover`, so a `y` is followed by the system's
+dialog.
+
+Changes that come in through the app do not pass an approver: the person
+is already at the window. They pass `Daemon.confirmPresence` instead (see
+[The app](#the-app)).
+
 ## Ways to use a secret
 
 ### `kasa http`: the daemon makes the request
@@ -254,11 +289,81 @@ git's SSH signing at the same agent.
 
 ## The app
 
-The menu bar app hosts the daemon in its own process. It does not use the
-socket: it calls `OwnerAccess`, which offers what clients are refused.
-Showing or copying a value checks that a person is present
-(`PresenceChecker`, Touch ID or the login password), reads the record again
-and writes to the audit log. Records that are write-once are not shown.
+The menu bar app hosts the daemon in its own process (`DaemonHost`). It
+does not use the socket: it calls `OwnerAccess`, which offers what clients
+are refused.
+
+- **Showing or copying a value** checks that a person is present, reads
+  the record again and writes to the audit log. Records that are
+  write-once are not shown.
+- **Every change** made in the app's windows waits for the same check:
+  adding, editing and deleting a record, replacing a secret, adding and
+  removing a rule, changing how long approvals last. The check is made in
+  the daemon (`approveChange` with the owner as origin), not in a view, so
+  no window can leave it out. Ending approvals is the one change without
+  it, because it only takes access away.
+
+The pieces:
+
+| Piece | Role |
+| --- | --- |
+| `AppController` | Owns what is not a view: the daemon, the panels, the main window, the global shortcut. Starts the daemon off the main thread and stops it once, however quitting was asked for. |
+| `ApprovalCenter` | The queue of requests that wait for a person, one on screen at a time. It decides; it has no window. An answer names its request and counts only while that request is on screen. Nothing is approved and no value is stored before the presence check has passed. |
+| `AppApprover` | The daemon's `Approver` in the app: puts a request into the center and waits for its answer. |
+| Approval panel | A floating panel that shows the center's current request. Its buttons come on after a moment, and Escape says no. |
+| `AppStore` | What the windows show: a copy of the vault's metadata, read again whenever the daemon says something changed. It holds no secret value. |
+| Quick access | The search panel behind the menu bar item and the global shortcut. |
+| Main window | Records, approvals, activity, rules and settings. |
+
+`main.swift` calls `Trampoline.runIfRequested()` before anything of AppKit
+is touched. When the daemon starts a command for `kasa run` it re-executes
+its own program, and in the app that program is the app.
+
+The app can be started with `--insecure-file-key` and `--no-presence` for
+development. A yellow banner in every window and a warning in the menu bar
+say so for as long as it runs that way.
+
+`Tests/KasaAppTests/WindowPictures.swift` draws every window into a PNG
+file, off screen, from a throwaway vault. See
+[CONTRIBUTING.md](../CONTRIBUTING.md#looking-at-the-app).
+
+## Agents
+
+`KasaMCP` is what connects an agent to the vault. It is a client of the
+daemon, with no more rights than the command line tool.
+
+**The MCP server** (`kasa mcp`) speaks the Model Context Protocol on
+standard input and output. Its tools are `kasa_find`, `kasa_describe`,
+`kasa_check`, `kasa_status`, `kasa_http`, `kasa_run`, `kasa_session` and
+`kasa_save`. None returns a secret, and `kasa_save` has no argument that
+could carry one: a new value comes from the clipboard or from a prompt
+that the person types into. A call to it with what looks like a secret
+anywhere in its arguments is refused, because such a value has already
+been through the model.
+
+**Setup** (`kasa setup`, `AgentSetup`) does up to three things for each
+agent, and each of them can be taken out again with `--remove`:
+
+- It registers the MCP server by running the agent's own command, such as
+  `claude mcp add`. kasa does not write an agent's list of servers itself.
+- It puts a short passage into the file the agent reads at the start of a
+  session. The passage stands between two markers (`InstructionBlock`), so
+  that it can be replaced or removed without touching the person's own
+  words.
+- It adds the paste guard to the agent's hooks. The JSON file is changed in
+  one place (`JSONDocument`) and left byte for byte alone everywhere else.
+  A file that is not strict JSON, one with comments in it for instance, is
+  not touched: the person is shown what to add.
+
+Every file kasa changes is copied to `backups/` first. Where the agent's
+own command writes to the same file, as Gemini CLI's does, the copy is
+taken before that command runs.
+
+**The paste guard** (`kasa hook paste-guard`, `PasteGuard`) is run by the
+agent on each message a person sends. `SecretDetector` in `KasaCore` looks
+for the formats of known keys and for values that have the look of one. On
+a match the agent is told not to send the message. It is a seat belt:
+SECURITY.md says what it does not catch.
 
 ## Audit log
 
