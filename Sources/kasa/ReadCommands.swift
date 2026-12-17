@@ -195,7 +195,9 @@ struct SessionCommand: ParsableCommand {
                 let grants = try connect().call(StartSession(refs: refs, duration: seconds, session: extend)).grants
                 if output.json { return try Output.json(grants) }
                 let session = grants.first?.session ?? "-"
-                print("Session \(session): \(grants.count) record\(grants.count == 1 ? "" : "s") until \(grants.first.map { Output.relative($0.expiresAt) } ?? "-").")
+                let records = "\(grants.count) record\(grants.count == 1 ? "" : "s")"
+                let ends = grants.first.map { ", ends \(Output.relative($0.expiresAt))" } ?? ""
+                print("Session \(session): \(records)\(ends).")
                 print("End it early with `\(Brand.cli) session end \(session)`.")
             }
         }

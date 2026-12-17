@@ -127,7 +127,8 @@ enum Output {
         }
         for rule in record.rules { rows.append(["rule", rule.summary]) }
         if record.writeOnce { rows.append(["write once", "yes"]) }
-        if !record.allowEnvironment { rows.append(["programs", "never handed to a program (http and proxy only)"]) }
+        // The row after this one says how the record can be used instead.
+        if !record.allowEnvironment { rows.append(["programs", "never handed to a program"]) }
         rows.append(["use with", record.uses.isEmpty ? "(nothing yet)" : record.uses.joined(separator: ", ")])
         if let notes = record.notes { rows.append(["notes", notes]) }
         table(rows)
