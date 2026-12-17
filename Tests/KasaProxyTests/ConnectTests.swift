@@ -162,6 +162,21 @@ final class ConnectTests: ProxyTestCase {
         try await self.proxy.stop()
     }
 
+    func testStoppingBeforeStartingDoesNotUseTheProxyUp() async throws {
+        let proxy = InterceptingProxy(authority: self.proxyAuthority, policy: self.policy)
+        try await proxy.stop()
+        let port = try await proxy.start()
+        XCTAssertGreaterThan(port, 0)
+
+        try await proxy.stop()
+        do {
+            _ = try await proxy.start()
+            XCTFail("a proxy that has run is not started again")
+        } catch {
+            XCTAssertEqual(error as? ProxyError, .alreadyStarted)
+        }
+    }
+
     func testStoppingClosesTheListener() async throws {
         let port = self.proxyPort
         try await self.proxy.stop()

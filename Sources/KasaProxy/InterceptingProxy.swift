@@ -53,7 +53,8 @@ public final class InterceptingProxy: @unchecked Sendable {
     /// Throws ``ProxyError/listenAddressNotLoopback(_:)`` if the configured
     /// address is not a loopback address, and
     /// ``ProxyError/alreadyStarted`` if called a second time: a proxy is
-    /// started once.
+    /// started once, and one that has been stopped stays stopped. Throws
+    /// `CancellationError` if ``stop()`` is called while it is starting.
     public func start() async throws -> Int {
         let address = try Self.loopbackAddress(self.configuration)
         let runtime = ProxyRuntime(
@@ -123,9 +124,18 @@ public final class InterceptingProxy: @unchecked Sendable {
     /// nil status.
     public func stop() async throws {
         let running = self.lock.withLock { () -> (MultiThreadedEventLoopGroup, Channel, ProxyRuntime)? in
-            defer { self.state = .stopped }
-            guard case .running(let group, let server, let runtime) = self.state else { return nil }
-            return (group, server, runtime)
+            switch self.state {
+            case .initial:
+                // Never started: there is nothing to stop, and it can still
+                // be started.
+                return nil
+            case .starting, .stopped:
+                self.state = .stopped
+                return nil
+            case .running(let group, let server, let runtime):
+                self.state = .stopped
+                return (group, server, runtime)
+            }
         }
         guard let (group, server, runtime) = running else { return }
         try? await server.close()
