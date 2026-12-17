@@ -818,18 +818,33 @@ final class ToolTests: XCTestCase {
         _ = session.call("kasa_run", ["command": ["/usr/bin/true"], "with": ["demo/key"]])
         _ = session.call("kasa_http", ["url": .string(server.origin + "/warm")])
         func openDescriptors() -> Int { (0..<4096).filter { fcntl(Int32($0), F_GETFD) != -1 }.count }
-        func settled(_ expected: Int) -> Int {
+        /// The count once it has stopped changing. Right after a call it
+        /// can be too high: the daemon closes its end of a connection a
+        /// moment after the answer is back.
+        func still() -> Int {
+            var count = openDescriptors()
+            var unchanged = 0
+            let deadline = Date().addingTimeInterval(5)
+            while unchanged < 6, Date() < deadline {
+                usleep(50_000)
+                let now = openDescriptors()
+                unchanged = now == count ? unchanged + 1 : 0
+                count = now
+            }
+            return count
+        }
+        /// The count once it is down to `limit`, or after ten seconds.
+        func settled(_ limit: Int) -> Int {
             // Threads on both sides finish on their own time.
             var count = openDescriptors()
             let deadline = Date().addingTimeInterval(10)
-            while count != expected, Date() < deadline {
+            while count > limit, Date() < deadline {
                 usleep(50_000)
                 count = openDescriptors()
             }
             return count
         }
-        usleep(300_000)
-        let before = openDescriptors()
+        let before = still()
 
         for _ in 0..<10 {
             XCTAssertEqual(session.call("kasa_run", ["command": sh("echo out; echo err >&2"), "with": ["demo/key"], "stdin": "in"])["exit_code"], 0)
@@ -842,7 +857,10 @@ final class ToolTests: XCTestCase {
         for _ in 0..<10 {
             XCTAssertTrue(session.call("kasa_run", ["command": ["/usr/bin/true"], "with": ["demo/key"]]).isError)
         }
-        XCTAssertEqual(settled(before), before, "descriptors were left open")
+        // Fifty calls that each left something open would show as fifty
+        // more. Fewer than before is not a leak: it is a connection from
+        // before the count that was closed after it.
+        XCTAssertLessThanOrEqual(settled(before), before, "descriptors were left open")
     }
 }
 

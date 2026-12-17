@@ -232,6 +232,24 @@ final class Harness {
     static func openDescriptors() -> Int {
         (0..<4096).filter { fcntl(Int32($0), F_GETFD) != -1 }.count
     }
+
+    /// The number of open file descriptors once it has stopped changing.
+    ///
+    /// A count taken right after a call can be one too high. The client
+    /// has its answer and has closed its end, but the daemon's thread for
+    /// that connection closes the other end only when it runs next.
+    static func settledDescriptors() -> Int {
+        var count = openDescriptors()
+        var unchanged = 0
+        let deadline = Date().addingTimeInterval(5)
+        while unchanged < 6, Date() < deadline {
+            usleep(50_000)
+            let now = openDescriptors()
+            unchanged = now == count ? unchanged + 1 : 0
+            count = now
+        }
+        return count
+    }
 }
 
 private final class Collected: @unchecked Sendable {

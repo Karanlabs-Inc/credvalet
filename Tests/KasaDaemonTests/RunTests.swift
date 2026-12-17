@@ -236,7 +236,9 @@ final class RunTests: XCTestCase {
     func testARefusedRunLeavesNothingOpen() throws {
         _ = try harness.call(Status())
         harness.approver.denyAll()
-        let before = Harness.openDescriptors()
+        // Counted once it is still: the daemon closes its end of the
+        // connection above a moment after the answer is back.
+        let before = Harness.settledDescriptors()
         for _ in 0..<25 {
             assertFails(.denied) { try harness.run(["/usr/bin/true"], bindings: ["K": "demo/key"]) }
             assertFails(.notFound) { try harness.run(["/usr/bin/true"], bindings: ["K": "demo/nothing"]) }
@@ -244,11 +246,14 @@ final class RunTests: XCTestCase {
         // Connection threads finish on their own time.
         var after = Harness.openDescriptors()
         let deadline = Date().addingTimeInterval(5)
-        while after != before, Date() < deadline {
+        while after > before, Date() < deadline {
             usleep(50_000)
             after = Harness.openDescriptors()
         }
-        XCTAssertEqual(after, before, "descriptors were left open")
+        // Fifty refused runs that each left something open would show as
+        // fifty more. Fewer than before is not a leak: it is a connection
+        // from before the count that was closed after it.
+        XCTAssertLessThanOrEqual(after, before, "descriptors were left open")
     }
 
     func testSignalsReachTheCommandAndAVanishedClientEndsIt() throws {
