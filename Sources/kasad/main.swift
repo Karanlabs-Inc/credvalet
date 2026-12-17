@@ -83,8 +83,9 @@ do {
     let options = try Options.parse(Array(CommandLine.arguments.dropFirst()))
     let paths = options.home.map { KasaPaths(home: URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)) }
         ?? KasaPaths.resolve()
-    try paths.ensureHome()
 
+    // Nothing is made on disk here. The daemon makes its folder itself,
+    // once it has agreed to serve: a start that is refused leaves nothing.
     let keyProvider: any MasterKeyProvider
     if options.insecureFileKey {
         keyProvider = FileKeyProvider(file: paths.keyFile)

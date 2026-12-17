@@ -258,9 +258,11 @@ final class GuardTests: XCTestCase {
             XCTAssertEqual(error.code, .invalid, error.message)
         }
 
+        // A folder that is not there yet, to see that it stays that way.
+        let untouched = home.appendingPathComponent("refused")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: Harness.trampoline)
-        process.arguments = ["--home", home.path, "--approve", "all", "--no-ssh-agent", "--no-proxy"]
+        process.arguments = ["--home", untouched.path, "--approve", "all", "--no-ssh-agent", "--no-proxy"]
         let errors = Foundation.Pipe()
         process.standardError = errors
         process.standardOutput = FileHandle.nullDevice
@@ -271,9 +273,8 @@ final class GuardTests: XCTestCase {
 
         XCTAssertEqual(process.terminationStatus, 1, said)
         XCTAssertTrue(said.contains("--approve all only works together with --insecure-file-key"), said)
-        // It went no further: no vault, no key, no socket.
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.vaultFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.keyFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.socket.path))
+        // It went no further: no vault, no key, no socket, not even the
+        // folder they would be in.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: untouched.path))
     }
 }
