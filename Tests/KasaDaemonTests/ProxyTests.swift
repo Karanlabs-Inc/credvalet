@@ -59,6 +59,16 @@ final class ProxyTests: XCTestCase {
         XCTAssertEqual(entry.target, "GET \(server.origin)/v1/models")
     }
 
+    func testALineEndAfterTheValueIsNotSent() throws {
+        try harness.add("demo/windows", secret: secret + "\r\n", hosts: [server.origin], auth: .bearer)
+        let result = try harness.run(
+            ["/bin/sh", "-c", "\(curl) -sS -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/models'"],
+            bindings: ["KEY": "demo/windows"])
+        XCTAssertEqual(result.exitCode, 0, result.error)
+        XCTAssertEqual(server.received.last?.headers["authorization"], "Bearer \(secret)")
+        XCTAssertFalse(result.output.contains(secret), result.output)
+    }
+
     func testTheAnswerIsAskedForWholeAndReadable() throws {
         // Compressed, in another character set or in pieces, an echo of
         // the secret would get past.

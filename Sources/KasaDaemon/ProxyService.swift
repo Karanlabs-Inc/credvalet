@@ -296,10 +296,10 @@ final class ProxyService: @unchecked Sendable {
     /// The value of a field as it goes into a request.
     private static func text(of record: Record, field: String, daemon: Daemon) throws -> String {
         let value = try daemon.state.read { try $0.revealValue(of: record, field: field) }
-        guard var text = String(data: value, encoding: .utf8) else {
+        guard let whole = String(data: value, encoding: .utf8) else {
             throw KasaError.invalid("the secret of \(record.ref) is not text")
         }
-        while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
+        let text = whole.withoutTrailingLineEnds
         guard !text.isEmpty, !text.contains(where: { $0.isNewline || $0 == "\0" }) else {
             throw KasaError.invalid("the secret of \(record.ref) cannot be sent in a request")
         }

@@ -209,10 +209,10 @@ struct HTTPBroker {
         let resolve: (String?) throws -> String = { name in
             let field = try record.resolveField(name)
             let value = try self.daemon.state.read { try $0.revealValue(of: record, field: field.name) }
-            guard var text = String(data: value, encoding: .utf8) else {
+            guard let whole = String(data: value, encoding: .utf8) else {
                 throw KasaError.invalid("field '\(field.name)' of \(record.ref) is not text")
             }
-            while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
+            let text = whole.withoutTrailingLineEnds
             guard !text.contains(where: { $0.isNewline || $0 == "\0" }) else {
                 throw KasaError.invalid("field '\(field.name)' of \(record.ref) contains a line break and cannot be sent in a request")
             }

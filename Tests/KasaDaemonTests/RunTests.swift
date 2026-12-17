@@ -26,6 +26,18 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(result.error, "problem: [redacted by kasa]\n")
     }
 
+    func testALineEndAfterTheValueIsNotPassedOn() throws {
+        for (number, ending) in ["\n", "\r\n", "\r\n\r\n"].enumerated() {
+            let name = "demo/ending-\(number)"
+            try harness.add(name, secret: secret + ending, envName: "ENDING_KEY")
+            let result = try harness.run(
+                ["/bin/sh", "-c", #"echo "len=${#ENDING_KEY}"; echo "value=$ENDING_KEY""#],
+                bindings: ["ENDING_KEY": "kasa://\(name)"])
+            XCTAssertEqual(result.exitCode, 0, result.error)
+            XCTAssertEqual(result.output, "len=\(secret.count)\nvalue=[redacted by kasa]\n")
+        }
+    }
+
     func testStandardInputAndTheClientsEnvironmentReachTheCommand() throws {
         let result = try harness.run(
             ["/bin/sh", "-c", #"cat; echo "[$GREETING] in $(pwd -P)""#],

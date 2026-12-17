@@ -160,7 +160,7 @@ final class RunBroker {
             guard let text = String(data: value, encoding: .utf8), !text.utf8.contains(0) else {
                 throw KasaError.invalid("\(item.binding.pointer) is not text and cannot be put in an environment variable")
             }
-            environment[item.binding.name] = Self.trimTrailingNewline(text)
+            environment[item.binding.name] = text.withoutTrailingLineEnds
             if item.field.isSecret { secrets.append(value) }
             delivery[item.binding.name] = "environment"
         }
@@ -501,12 +501,6 @@ final class RunBroker {
             (scalar.value < 0x20 || scalar.value == 0x7f || (0x80...0x9f).contains(scalar.value)) ? "?" : Character(scalar)
         })
         return cleaned.count > 600 ? String(cleaned.prefix(600)) + "…" : cleaned
-    }
-
-    private static func trimTrailingNewline(_ text: String) -> String {
-        var result = text
-        while result.hasSuffix("\n") || result.hasSuffix("\r") { result.removeLast() }
-        return result
     }
 }
 

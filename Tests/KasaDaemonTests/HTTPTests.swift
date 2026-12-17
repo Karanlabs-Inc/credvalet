@@ -218,6 +218,29 @@ final class HTTPTests: XCTestCase {
         XCTAssertFalse(String(decoding: basicReply.body, as: UTF8.self).contains(expected))
     }
 
+    /// A value can end with the line end of the file it was read from. A
+    /// carriage return and a line feed together are one character to
+    /// Swift, so the Windows form needs its own look.
+    func testALineEndAfterTheValueIsNotSent() throws {
+        for (number, ending) in ["\n", "\r\n", "\r\n\r\n", "\r"].enumerated() {
+            let name = "demo/ending-\(number)"
+            try harness.add(name, secret: secret + ending, hosts: [server.origin], auth: .bearer)
+            let reply = try call("GET", "/v1/things", ref: name)
+            XCTAssertEqual(reply.status, 200)
+            XCTAssertEqual(server.received.last?.headers["authorization"], "Bearer \(secret)")
+            XCTAssertFalse(String(decoding: reply.body, as: UTF8.self).contains(secret))
+        }
+    }
+
+    func testAValueOfSeveralLinesIsNotSent() throws {
+        try harness.add("demo/lines", secret: "first-FAKE-line\r\nsecond-FAKE-line", hosts: [server.origin], auth: .bearer)
+        let before = server.received.count
+        XCTAssertThrowsError(try call("GET", "/v1/things", ref: "demo/lines")) { error in
+            XCTAssertTrue("\(error)".contains("line break"), "\(error)")
+        }
+        XCTAssertEqual(server.received.count, before, "nothing should have been sent")
+    }
+
     func testRulesDecideByMethodAndPath() throws {
         var changes = RecordChanges()
         changes.rules = [

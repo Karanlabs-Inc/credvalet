@@ -125,6 +125,33 @@ final class RedactorTests: XCTestCase {
     }
 }
 
+final class LineEndTests: XCTestCase {
+    func testLineEndsAfterTheLastLineAreDropped() {
+        XCTAssertEqual("value\n".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\r".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\n\n\r".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("".withoutTrailingLineEnds, "")
+        XCTAssertEqual("\n\r\n".withoutTrailingLineEnds, "")
+    }
+
+    /// A carriage return and a line feed together are one `Character`,
+    /// which is what a check with `hasSuffix("\n")` does not see.
+    func testAWindowsLineEndIsDroppedToo() {
+        XCTAssertFalse("value\r\n".hasSuffix("\n"), "the reason this is not done with hasSuffix")
+        XCTAssertEqual("value\r\n".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\r\n\r\n".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\n\r\n".withoutTrailingLineEnds, "value")
+    }
+
+    func testOnlyTheEndIsTouched() {
+        XCTAssertEqual("\r\nfirst\r\nsecond\r\n".withoutTrailingLineEnds, "\r\nfirst\r\nsecond")
+        XCTAssertEqual("value \n".withoutTrailingLineEnds, "value ")
+        XCTAssertEqual("e\u{301}\n".withoutTrailingLineEnds, "e\u{301}")
+        XCTAssertEqual("value\u{2028}".withoutTrailingLineEnds, "value\u{2028}", "only the two characters a file ends a line with")
+    }
+}
+
 final class DotEnvTests: XCTestCase {
     func testCommonForms() {
         let text = """
