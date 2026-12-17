@@ -178,6 +178,9 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(harness.approver.requests.count, 1)
         XCTAssertEqual(harness.approver.requests[0].kind, .session)
         XCTAssertTrue(harness.approver.requests[0].handsOver)
+        XCTAssertEqual(
+            harness.approver.requests[0].details,
+            ["This covers requests made through kasa and handing the secrets to programs it starts."])
 
         _ = try harness.run(["/usr/bin/true"], bindings: ["A": "demo/key", "B": "demo/other"])
         XCTAssertEqual(harness.approver.requests.count, 1, "the session should have covered the run")

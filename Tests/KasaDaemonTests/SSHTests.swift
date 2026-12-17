@@ -227,6 +227,29 @@ final class SSHTests: XCTestCase {
             ["signing git commits and tags", "SSH logins as 'deploy'", "SSH logins as 'root'"])
     }
 
+    func testASessionCoversEveryUseOfAKeyAndSaysSo() throws {
+        let publicKey = try generate("keys/task")
+        harness.approver.approveAll()
+        harness.approver.forget()
+
+        _ = try harness.call(StartSession(refs: [try Ref("keys/task")], duration: 600))
+        XCTAssertEqual(harness.approver.requests.count, 1)
+        // A key that is never handed to a program is not described as one
+        // that is.
+        XCTAssertEqual(
+            harness.approver.requests[0].details,
+            ["For SSH keys it covers every login and every signature made with them."])
+
+        let commit = Data("SSHSIG".utf8) + Self.string("git") + Self.string("") + Self.string("sha512")
+            + Self.string(String(repeating: "h", count: 64))
+        let login = Self.string("0123456789abcdef0123456789abcdef") + Data([50]) + Self.string("deploy")
+            + Self.string("ssh-connection") + Self.string("publickey") + Data([1])
+            + Self.string("ssh-ed25519") + Self.string("key-blob")
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: commit), Self.agentSigned)
+        XCTAssertEqual(try agentSign(publicKey: publicKey, data: login), Self.agentSigned)
+        XCTAssertEqual(harness.approver.requests.count, 1, "the session should have covered both")
+    }
+
     private static let agentFailure: UInt8 = 5
     private static let agentSigned: UInt8 = 14
 

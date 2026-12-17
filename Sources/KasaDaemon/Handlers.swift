@@ -483,10 +483,22 @@ extension Daemon {
             throw KasaError.invalid("\(strict.ref) is set to ask every time, so a session cannot cover it")
         }
         let session = request.session ?? Grant.makeID()
+        // Say what a yes covers for the records that were asked for, and
+        // nothing that does not apply to them.
+        var details: [String] = []
+        let handed = records.contains { $0.allowEnvironment }
+        if records.contains(where: { $0.kind != .sshKey }) || handed {
+            details.append(
+                "This covers requests made through \(Brand.name)"
+                + (handed ? " and handing the secrets to programs it starts." : "."))
+        }
+        if records.contains(where: { $0.kind == .sshKey }) {
+            details.append("For SSH keys it covers every login and every signature made with them.")
+        }
         let decision = ask(ApprovalRequest(
             kind: .session, requester: requester,
             action: "use \(records.count) record\(records.count == 1 ? "" : "s") for \(TerminalApprover.describe(request.duration)) without asking again",
-            details: ["This covers requests made through \(Brand.name) and handing the secrets to programs it starts."],
+            details: details,
             records: records.map(\.ref), rememberable: false, duration: request.duration, handsOver: true))
         if case .denied(let reason) = decision {
             state.record(AuditEntry(
