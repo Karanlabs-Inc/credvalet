@@ -92,18 +92,25 @@ extension Daemon {
             definition = draft.ref.segments.reversed().lazy.compactMap { ServiceCatalog.definition(id: $0) }.first
         }
 
-        var hosts = try (draft.hosts ?? []).map { try HostPattern($0) }
-        var auth = draft.auth
-        if let definition {
-            if draft.hosts == nil { hosts = definition.hostPatterns }
-            if draft.auth == nil { auth = definition.auth }
-        }
-        try auth?.validate()
-
         // A key generated here is an SSH key, whatever else the draft says.
         let generatesKey = request.secrets.contains { $0.source == .generateSSHKey }
         let kind = generatesKey ? .sshKey : draft.kind ?? definition?.kind ?? .apiKey
         let service = definition?.id ?? Self.nonEmpty(draft.service)
+
+        // The catalog says how one kind of credential is presented to a
+        // service. For a record of another kind the service is a name to
+        // group it under and nothing more: the Stripe recipe is for a
+        // Stripe API key, not for the password of the Stripe dashboard,
+        // and `keys/hetzner` is an SSH key, not a Hetzner API token.
+        let recipe = definition.flatMap { Self.catalogEntry($0, describes: kind) ? $0 : nil }
+
+        var hosts = try (draft.hosts ?? []).map { try HostPattern($0) }
+        var auth = draft.auth
+        if let recipe {
+            if draft.hosts == nil { hosts = recipe.hostPatterns }
+            if draft.auth == nil { auth = recipe.auth }
+        }
+        try auth?.validate()
         details.append("kind: \(kind.rawValue)" + (service.map { ", service: \($0)" } ?? ""))
         if kind == .sshKey {
             details.append("an SSH key: it signs logins and git commits")
@@ -113,14 +120,16 @@ extension Daemon {
                 details.append("it stays in the vault and is not handed to programs")
             }
         } else if hosts.isEmpty {
-            details.append("no hosts: its secret can be handed to programs, not sent in requests")
+            if !request.secrets.isEmpty {
+                details.append("no hosts: its secret can be handed to programs, not sent in requests")
+            }
         } else {
-            let chosen = hosts != (definition?.hostPatterns ?? [])
+            let chosen = hosts != (recipe?.hostPatterns ?? [])
             details.append(
                 "its secret may be sent to: \(hosts.map(\.description).joined(separator: ", "))"
                 + (chosen ? " (chosen by the requester, not from the catalog)" : ""))
         }
-        if let auth, auth != definition?.auth {
+        if let auth, auth != recipe?.auth {
             details.append("it is attached as: \(auth.summary) (chosen by the requester)")
         }
         let level = draft.level ?? .standard
@@ -134,7 +143,7 @@ extension Daemon {
         var record = Record(
             ref: draft.ref, kind: kind, title: Self.nonEmpty(draft.title), service: service,
             environment: Self.nonEmpty(draft.environment), tags: draft.tags ?? [],
-            hosts: hosts, auth: auth, envName: Self.nonEmpty(draft.envName) ?? definition?.environmentNames.first,
+            hosts: hosts, auth: auth, envName: Self.nonEmpty(draft.envName) ?? recipe?.environmentNames.first,
             level: level, rules: draft.rules ?? [], writeOnce: draft.writeOnce ?? false,
             // An SSH key is used by signing with it. Unless someone asks
             // for it, it is not something to hand to a program.
@@ -148,6 +157,16 @@ extension Daemon {
             details.append("field \(name): \(value)")
         }
         return PlannedRecord(record: record, details: details)
+    }
+
+    /// Whether a catalog entry is about records of this kind.
+    ///
+    /// People do not tell an API key from a token, so those two stand in
+    /// for each other. Any other kind has to be the one the entry names.
+    static func catalogEntry(_ definition: ServiceDefinition, describes kind: RecordKind) -> Bool {
+        let interchangeable: Set<RecordKind> = [.apiKey, .token]
+        if interchangeable.contains(kind), interchangeable.contains(definition.kind) { return true }
+        return kind == definition.kind
     }
 
     /// Says where the values come from, for the prompt.

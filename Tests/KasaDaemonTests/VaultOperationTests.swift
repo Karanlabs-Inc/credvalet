@@ -187,6 +187,53 @@ final class VaultOperationTests: XCTestCase {
         XCTAssertTrue(message.contains("plain http"), message)
     }
 
+    func testACatalogRecipeIsOnlyForTheKindOfCredentialItDescribes() throws {
+        // An SSH key named after a service is not an API token for it.
+        let key = try harness.call(Add(
+            record: RecordDraft(ref: try Ref("keys/hetzner")),
+            secrets: [SecretInput(field: "privateKey", source: .generateSSHKey)]))
+        XCTAssertEqual(key.kind, .sshKey)
+        XCTAssertEqual(key.service, "hetzner", "the name still groups it")
+        XCTAssertEqual(key.hosts, [])
+        XCTAssertNil(key.auth)
+        XCTAssertNil(key.envName)
+        XCTAssertEqual(key.uses, ["ssh"])
+
+        // Nor is a server at that provider.
+        harness.approver.forget()
+        let server = try harness.call(Add(
+            record: RecordDraft(ref: try Ref("hetzner/web1"), kind: .server, fields: ["host": "203.0.113.7"]),
+            secrets: []))
+        XCTAssertEqual(server.hosts, [])
+        XCTAssertNil(server.auth)
+        XCTAssertNil(server.envName)
+        XCTAssertEqual(server.uses, ["ssh"])
+        let asked = try XCTUnwrap(harness.approver.requests.first).details
+        XCTAssertFalse(asked.contains { $0.contains("its secret") }, "there is no secret to speak of: \(asked)")
+
+        // The password of a dashboard is not the key of the API behind it,
+        // whether the service came from the name or was given.
+        for draft in [
+            RecordDraft(ref: try Ref("myapp/stripe"), kind: .login),
+            RecordDraft(ref: try Ref("myapp/billing"), kind: .login, service: "stripe"),
+        ] {
+            let login = try harness.call(Add(record: draft, secrets: [SecretInput(value: Data(secret.utf8))]))
+            XCTAssertEqual(login.service, "stripe")
+            XCTAssertEqual(login.hosts, [], "\(draft.ref)")
+            XCTAssertNil(login.auth, "\(draft.ref)")
+            XCTAssertNil(login.envName, "\(draft.ref)")
+            XCTAssertEqual(login.uses, ["run"], "\(draft.ref)")
+        }
+
+        // An API key and a token are one thing to most people.
+        let token = try harness.add("myapp/github", kind: .token)
+        XCTAssertEqual(token.kind, .token)
+        XCTAssertEqual(token.hosts, ["api.github.com", "uploads.github.com"])
+        XCTAssertNotNil(token.auth)
+        XCTAssertEqual(token.envName, "GITHUB_TOKEN")
+        XCTAssertEqual(token.uses, ["http", "proxy", "run"])
+    }
+
     func testRemovingAsks() throws {
         try harness.add("demo/anthropic")
         let ref = try Ref("demo/anthropic")
