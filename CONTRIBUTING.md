@@ -24,8 +24,8 @@ swift test
 The tests start real daemons on throwaway vaults and drive them with the
 system's `curl`, `ssh-keygen`, `ssh-add` and `git`. They use made-up
 secrets, a key file instead of the Keychain, and a stand-in for Touch ID.
-Nothing in your Keychain, clipboard, `~/.ssh` or git configuration is read
-or changed.
+Nothing in your Keychain, clipboard, `~/.ssh`, git configuration or
+agents' settings is read or changed, and no test brings up a dialog.
 
 To run one suite:
 
@@ -56,8 +56,51 @@ swift run kasa http GET https://httpbin.org/bearer
 to everything. These exist for development and tests. Never use them with
 real secrets.
 
+The app runs the same way, with the daemon inside it:
+
+```sh
+swift run KasaApp --insecure-file-key --no-presence
+```
+
+`--no-presence` leaves out Touch ID. The app says in a yellow banner and in
+the menu bar that it was started like this.
+
+`--approve all` and `--no-presence` only work together with
+`--insecure-file-key`. A vault whose key is in the Keychain is never served
+with the checks off, and a change that makes that possible is a
+vulnerability, not a convenience. `Tests/KasaDaemonTests/GuardTests.swift`
+holds the line.
+
 Keep `KASA_HOME` short. The daemon's socket lives in it, and a Unix socket
 path is limited to about a hundred bytes.
+
+## Looking at the app
+
+An app in the menu bar is hard to see from a terminal, and a change to a
+view should be looked at before it is sent. This draws every window of the
+app into a PNG file:
+
+```sh
+KASA_PICTURES=/tmp/kasa-pictures swift test --filter WindowPictures
+```
+
+The windows are filled from a throwaway vault with made-up records and are
+drawn off screen. Nothing appears on your display, nothing is captured
+from it, and no permission is needed. What the system draws on glass, such
+as the sidebar of the main window, does not come out.
+
+If you change a view, look at its picture in light and dark, and attach
+the ones that changed to your pull request. The pictures in the README
+come from this tool.
+
+To build the app as a bundle, the way a person would run it:
+
+```sh
+scripts/bundle-app.sh
+```
+
+The result is `build/Kasa.app`, signed for your Mac only. Nothing is
+installed anywhere else.
 
 ## Where things are
 
@@ -79,6 +122,9 @@ path is limited to about a hundred bytes.
   person sees it.
 - A change to where a secret can go, or to what a person is asked, comes
   with a test that shows the refusal as well as the success.
+- A yes is worth what confirmed it. Anything new that a person can allow,
+  store or change goes through the presence check in the daemon, not
+  through a check in a view.
 - Tests use made-up secrets. Build anything that looks like a real token at
   run time, so that secret scanners stay quiet.
 - No force unwraps or `try!` on anything derived from input.
