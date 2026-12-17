@@ -211,6 +211,7 @@ running `evaluate` or `decideConnect` is cancelled.
 
 `swift test --filter KasaProxyTests`. They start origins on `127.0.0.1` with
 certificates from a throwaway authority, drive the proxy with `/usr/bin/curl`
-as a subprocess, and check certificates with `/usr/bin/openssl`. They use
-made-up secrets and touch nothing outside the loopback interface and a
-temporary directory.
+as a subprocess (and with a raw socket or `openssl s_client` where curl would
+not send the bytes needed), and check certificates with `/usr/bin/openssl`.
+They use made-up secrets and touch nothing outside the loopback interface
+and a temporary directory.
