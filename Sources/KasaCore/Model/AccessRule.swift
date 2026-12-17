@@ -8,11 +8,16 @@ public enum RuleAction: String, Codable, Sendable, CaseIterable {
     case ask
     /// The request is refused.
     case deny
+    /// The request is counted, and refused once the rule's limit is used
+    /// up. Below the limit the rule has no say in the matter: the rules
+    /// after it and the record's level decide.
+    case limit
 }
 
 /// A rule about one kind of request made with a record's credential.
 ///
-/// Rules are evaluated in order and the first match wins. A record with no
+/// Rules are evaluated in order and the first match wins, except that a
+/// `limit` rule only counts and lets the search go on. A record with no
 /// matching rule falls back to its level.
 public struct AccessRule: Codable, Sendable, Equatable {
     /// HTTP methods, uppercase. Empty means any method.
@@ -49,11 +54,11 @@ public struct AccessRule: Codable, Sendable, Equatable {
 
     /// Parses the short form used on the command line:
     /// `deny DELETE /v1/**`, `ask POST,PUT /v1/charges`, `allow GET`,
-    /// `allow * /v1/** 60/min`.
+    /// `allow * /v1/** 60/min`, `limit * /** 120/min`.
     public init(parsing text: String) throws {
         let words = text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         guard let first = words.first, let action = RuleAction(rawValue: first.lowercased()) else {
-            throw KasaError.invalid("rule '\(text)' must start with allow, ask or deny")
+            throw KasaError.invalid("rule '\(text)' must start with allow, ask, deny or limit")
         }
         var methods: [String] = []
         var path = "/**"
@@ -103,15 +108,28 @@ public struct AccessRule: Codable, Sendable, Equatable {
         if let limitPerMinute, limitPerMinute <= 0 {
             throw KasaError.invalid("a rate limit must be positive")
         }
+        switch (action, limitPerMinute) {
+        case (.deny, .some):
+            // Read as "deny beyond this rate" by whoever writes it, and
+            // as "deny" by the policy. Better to say so than to block
+            // everything in silence.
+            throw KasaError.invalid(
+                "a deny rule refuses every request it matches, so a rate on it means nothing. "
+                + "To refuse requests only beyond a rate, start the rule with 'limit' instead")
+        case (.limit, .none):
+            throw KasaError.invalid("a limit rule needs a rate, for example 'limit * /** 120/min'")
+        default:
+            break
+        }
     }
 
     /// Whether this rule applies to the given request.
     ///
     /// The path is read two ways (see `RequestPath`), literally and as the
     /// most lenient server would, and the rule errs on the side of less
-    /// access. A rule that restricts (`deny`, `ask`) applies if either
-    /// reading matches, comparing loosely. A rule that permits (`allow`)
-    /// applies only if both do, comparing exactly.
+    /// access. A rule that restricts (`deny`, `ask`, `limit`) applies if
+    /// either reading matches, comparing loosely. A rule that permits
+    /// (`allow`) applies only if both do, comparing exactly.
     public func matches(method: String, path requestPath: String) -> Bool {
         if !methods.isEmpty {
             let wanted = Array(method.uppercased().utf8)
@@ -127,7 +145,7 @@ public struct AccessRule: Codable, Sendable, Equatable {
             guard let lenient else { return false }
             return RequestPath.matches(pattern: path, path: literal, comparison: .exact)
                 && RequestPath.matches(pattern: path, path: lenient, comparison: .normalized)
-        case .ask, .deny:
+        case .ask, .deny, .limit:
             guard let lenient else { return true }
             return RequestPath.matches(pattern: path, path: literal, comparison: .folded)
                 || RequestPath.matches(pattern: path, path: lenient, comparison: .folded)
@@ -187,8 +205,8 @@ public struct GlobalRule: Codable, Sendable, Equatable, Identifiable {
     public func validate() throws {
         if host != "*" { _ = try HostPattern(host) }
         try rule.validate()
-        // A global rule can be added without a person's approval because it
-        // can only take access away. An "allow" would break that promise.
+        // A rule for all records can only take access away. An "allow"
+        // here would open every record in the vault with one line.
         guard rule.action != .allow else {
             throw KasaError.invalid("a rule for all records can only deny, ask or limit; put allow rules on a record")
         }

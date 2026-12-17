@@ -221,6 +221,70 @@ final class PolicyTests: XCTestCase {
         XCTAssertTrue(reason.contains("rate limit"))
     }
 
+    func testALimitRuleOnlyCountsUntilItIsUsedUp() throws {
+        let global = GlobalRule(id: "all", host: "*", rule: try AccessRule(parsing: "limit * /** 120/min"))
+        let open = try record(.open)
+        let standard = try record(.standard)
+
+        // Below the rate it has no say: the level decides, and the rule
+        // was counted.
+        var counted: [String] = []
+        let count: (String, Int) -> Bool = { key, limit in
+            counted.append("\(key)=\(limit)")
+            return false
+        }
+        XCTAssertEqual(
+            Policy.decide(record: open, use: .http, request: request(), hasGrant: false, globalRules: [global], overLimit: count),
+            .allow)
+        XCTAssertEqual(counted, ["global:all=120"])
+        guard case .ask(let rememberable, _) = Policy.decide(
+            record: standard, use: .http, request: request(), hasGrant: false, globalRules: [global])
+        else { return XCTFail("a limit is not an answer: the level still asks") }
+        XCTAssertTrue(rememberable, "and the answer can be remembered, unlike with an 'ask' rule")
+
+        // Used up, it refuses, even where a rule on the record allows.
+        let allowed = try record(.open, rules: [AccessRule(action: .allow)])
+        guard case .deny(let reason) = Policy.decide(
+            record: allowed, use: .http, request: request(), hasGrant: true, globalRules: [global], overLimit: { _, _ in true })
+        else { return XCTFail("a used-up limit must deny") }
+        XCTAssertTrue(reason.contains("rate limit reached: limit * /** 120/min"), reason)
+    }
+
+    func testALimitOnARecordDoesNotHideTheRulesAfterIt() throws {
+        let limited = try record(.open, rules: [
+            try AccessRule(parsing: "limit * /** 60/min"),
+            try AccessRule(parsing: "limit POST /v1/** 5/min"),
+            try AccessRule(parsing: "deny DELETE"),
+            try AccessRule(parsing: "ask POST /v1/charges"),
+        ])
+        var counted: [Int] = []
+        let count: (String, Int) -> Bool = { _, limit in
+            counted.append(limit)
+            return false
+        }
+        // The rules below the limits still decide.
+        guard case .deny(let blocked) = Policy.decide(
+            record: limited, use: .http, request: request("DELETE"), hasGrant: true, overLimit: count)
+        else { return XCTFail("the deny rule after the limit must apply") }
+        XCTAssertTrue(blocked.contains("blocked by rule"), blocked)
+        guard case .ask = Policy.decide(
+            record: limited, use: .http, request: request("POST", "/v1/charges"), hasGrant: true, overLimit: count)
+        else { return XCTFail("the ask rule after the limits must apply") }
+        // Every limit that matches is counted, not only the first.
+        XCTAssertEqual(counted, [60, 60, 5])
+        // With no other rule in the way, the level decides.
+        XCTAssertEqual(Policy.decide(record: limited, use: .http, request: request("GET"), hasGrant: false), .allow)
+
+        // Either limit, once used up, refuses.
+        for usedUp in [60, 5] {
+            guard case .deny(let reason) = Policy.decide(
+                record: limited, use: .http, request: request("POST", "/v1/things"), hasGrant: true,
+                overLimit: { _, limit in limit == usedUp })
+            else { return XCTFail("the \(usedUp)/min limit must deny") }
+            XCTAssertTrue(reason.contains("rate limit reached") && reason.contains("\(usedUp)/min"), reason)
+        }
+    }
+
     func testRateWindowForgetsAfterAMinute() {
         var window = RateWindow()
         let start = Date(timeIntervalSince1970: 1_000_000)

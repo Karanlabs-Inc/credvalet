@@ -273,14 +273,19 @@ public enum Policy {
                 ruleAction = .ask
                 ruleText = globalAsk
             }
-            if let (index, rule) = Array(record.rules.enumerated()).first(where: {
-                $0.element.matches(method: request.method, path: request.path)
-            }) {
+            // The first matching rule decides. A limit is not a decision:
+            // it is counted and the search goes on, so a limit at the top
+            // of the list cannot hide the "ask" or "deny" below it.
+            search: for (index, rule) in record.rules.enumerated()
+            where rule.matches(method: request.method, path: request.path) {
                 if let limit = rule.limitPerMinute, overLimit("record:\(record.id.uuidString):\(index)", limit) {
                     return .deny(reason: "rate limit reached: \(rule.summary)")
                 }
                 switch rule.action {
-                case .deny: return .deny(reason: "blocked by rule: \(rule.summary)")
+                case .limit:
+                    continue search
+                case .deny:
+                    return .deny(reason: "blocked by rule: \(rule.summary)")
                 case .ask:
                     ruleAction = .ask
                     ruleText = rule.summary
@@ -288,6 +293,7 @@ public enum Policy {
                     // A global "ask" is not overridden by a record's "allow".
                     if ruleAction == nil { ruleAction = .allow }
                 }
+                break search
             }
         }
 
@@ -296,7 +302,7 @@ public enum Policy {
             return .ask(rememberable: false, reason: "rule: \(ruleText ?? "ask")")
         case .allow:
             return .allow
-        case .deny, .none:
+        case .deny, .limit, .none:
             break
         }
 

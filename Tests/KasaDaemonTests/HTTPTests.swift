@@ -259,6 +259,31 @@ final class HTTPTests: XCTestCase {
         XCTAssertEqual(try harness.call(Check(use: .http, method: "POST", url: server.origin + "/v1/charges")).decision, "ask")
     }
 
+    func testALimitForAllRecordsStopsRequestsBeyondItsRate() throws {
+        // What the help of `kasa rules` used to suggest for this blocked
+        // every request instead, and is now refused with a pointer.
+        let old = assertFails(.invalid) { try harness.call(AddRule(host: "*", rule: AccessRule(action: .deny, limitPerMinute: 2))) }
+        XCTAssertTrue(old.contains("start the rule with 'limit'"), old)
+
+        _ = try harness.call(AddRule(host: "*", rule: try AccessRule(parsing: "limit * /v1/** 2/min")))
+        harness.approver.forget()
+
+        _ = try call("GET", "/v1/models")
+        // A request that was refused for another reason uses up nothing,
+        // and neither does asking whether one would be allowed.
+        assertFails(.denied) { try harness.call(HTTPCall(ref: try Ref(ref), method: "GET", url: "https://evil.example.com/v1/models")) }
+        XCTAssertEqual(try harness.call(Check(use: .http, method: "GET", url: server.origin + "/v1/models")).decision, "allow")
+        _ = try call("POST", "/v1/things")
+
+        let before = server.received.count
+        let third = assertFails(.denied) { try call("GET", "/v1/models") }
+        XCTAssertTrue(third.contains("rate limit reached: limit * /v1/** 2/min"), third)
+        XCTAssertEqual(server.received.count, before, "a request beyond the limit was sent")
+        XCTAssertEqual(try harness.call(Check(use: .http, method: "GET", url: server.origin + "/v1/models")).decision, "deny")
+        // What the rule does not match is not limited by it.
+        _ = try call("GET", "/other")
+    }
+
     /// Saying yes to a request the daemon sends is not saying yes to
     /// handing the secret to a program.
     func testAnApprovalForRequestsDoesNotCoverHandingTheSecretOut() throws {

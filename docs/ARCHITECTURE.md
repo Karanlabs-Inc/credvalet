@@ -82,7 +82,7 @@ A **record** is one credential plus what is needed to use it
   Basic credential, query parameters or a path prefix.
 - `level`: `open`, `standard`, `strict` or `offLimits`.
 - `rules`: per-request rules. A method and a path pattern mapped to allow,
-  ask or deny, optionally with a rate limit.
+  ask, deny or a rate limit.
 - `allowEnvironment`: whether the value may be handed to a program at all.
 - `writeOnce`: if set, not even the app displays the value again.
 
@@ -149,13 +149,18 @@ All decisions go through `Policy.decide` in `KasaCore`, a pure function. In
 order:
 
 1. A record that is off limits is refused.
-2. Handing a value to a program is refused if the record forbids it.
-3. For a request, the host must be one of the record's hosts.
-4. A path with dot segments is refused, because servers disagree about
+2. A request with a record whose kind is never sent anywhere is refused:
+   an SSH key, a private key, a server, recovery codes. Such a record
+   cannot have hosts in the first place.
+3. Handing a value to a program is refused if the record forbids it.
+4. For a request, the host must be one of the record's hosts.
+5. A path with dot segments is refused, because servers disagree about
    what such a path means.
-5. Global rules: of all that match, the strictest wins.
-6. The record's rules: the first that matches.
-7. The record's level: `open` allows, `standard` allows with a remembered
+6. Global rules: of all that match, the strictest wins.
+7. The record's rules: the first that matches. A `limit` rule is the
+   exception. It is counted, refuses once its rate is used up, and
+   otherwise lets the search go on.
+8. The record's level: `open` allows, `standard` allows with a remembered
    approval and otherwise asks, `strict` always asks.
 
 When the answer is "ask", `Daemon.authorize` puts the question to the

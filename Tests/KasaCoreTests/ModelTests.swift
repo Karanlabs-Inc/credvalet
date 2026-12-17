@@ -459,6 +459,31 @@ final class AccessRuleTests: XCTestCase {
         XCTAssertThrowsError(try AccessRule(parsing: "deny G3T /"))
     }
 
+    func testALimitIsItsOwnKindOfRule() throws {
+        let limit = try AccessRule(parsing: "limit * /** 120/min")
+        XCTAssertEqual(limit.action, .limit)
+        XCTAssertEqual(limit.limitPerMinute, 120)
+        XCTAssertEqual(limit.summary, "limit * /** 120/min")
+        XCTAssertEqual(try AccessRule(parsing: limit.summary), limit)
+        XCTAssertEqual(try AccessRule(parsing: "limit POST /v1/messages 30/min").methods, ["POST"])
+        // A limit restricts, so it matches the way "deny" does: loosely.
+        XCTAssertTrue(try AccessRule(parsing: "limit GET /v1/Things 5/min").matches(method: "GET", path: "/v1/things"))
+
+        // A limit without a rate limits nothing.
+        XCTAssertThrowsError(try AccessRule(parsing: "limit GET /v1/**")) { error in
+            XCTAssertTrue("\(error)".contains("needs a rate"), "\(error)")
+        }
+        // "deny ... 120/min" used to be accepted and blocked everything,
+        // which is not what its author meant.
+        XCTAssertThrowsError(try AccessRule(parsing: "deny * /** 120/min")) { error in
+            XCTAssertTrue("\(error)".contains("start the rule with 'limit'"), "\(error)")
+        }
+
+        // For all records, a limit is fine and an allow is not.
+        XCTAssertNoThrow(try GlobalRule(host: "*", rule: limit).validate())
+        XCTAssertThrowsError(try GlobalRule(host: "*", rule: AccessRule(parsing: "allow * /** 120/min")).validate())
+    }
+
     func testGlobalRuleMatchesHost() throws {
         let rule = GlobalRule(host: "api.stripe.com", rule: AccessRule(methods: ["DELETE"], action: .deny))
         XCTAssertTrue(rule.matches(scheme: "https", host: "api.stripe.com", port: nil, method: "DELETE", path: "/v1/x"))
