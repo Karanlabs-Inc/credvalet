@@ -36,6 +36,12 @@ public struct ProxyConfiguration: Sendable {
     /// may take to decide: a decision can wait for a person.
     public var clientIdleTimeout: TimeInterval = 300
 
+    /// What a value is replaced with where the policy asked for it to be
+    /// taken out of a response. A host that takes values out of other
+    /// output as well sets its own marker here, so that whoever reads the
+    /// output meets one marker and not two.
+    public var redactionMarker: String = StreamRedactor.marker
+
     /// Receives connection-level events for diagnostics. Never called with
     /// request or response headers or bodies. Called on I/O threads; must
     /// return quickly.

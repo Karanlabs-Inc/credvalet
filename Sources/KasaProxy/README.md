@@ -123,10 +123,11 @@ When a verdict lists byte strings in `redact`:
   `Range` and `If-Range`, so that the response arrives uncompressed and
   whole.
 - Every occurrence in the response's header values, body and trailers is
-  replaced by `[REDACTED]`. A header whose *name* contains a value is
-  dropped. The body is searched as a stream: a value cut in two by a chunk
-  or a read boundary is found, and only a tail that could be the beginning
-  of a value is held back, so server-sent events are not delayed.
+  replaced by a marker: `[REDACTED]`, or the text set as
+  `ProxyConfiguration.redactionMarker`. A header whose *name* contains a
+  value is dropped. The body is searched as a stream: a value cut in two by
+  a chunk or a read boundary is found, and only a tail that could be the
+  beginning of a value is held back, so server-sent events are not delayed.
 - A header value reaches the proxy as text, with whatever was not UTF-8 in
   it already replaced (see Limits). A byte string that is itself not UTF-8
   could no longer be found in such a value, so when one is listed, a header

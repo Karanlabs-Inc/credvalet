@@ -100,6 +100,9 @@ final class ProxyService: @unchecked Sendable {
         try writeCertificates()
         var configuration = ProxyConfiguration()
         configuration.additionalTrustRootsPEM = trustRoots
+        // The marker `kasa http` and `kasa run` leave, which agents are
+        // told to expect.
+        configuration.redactionMarker = String(decoding: Redactor.marker, as: UTF8.self)
         let proxy = InterceptingProxy(
             authority: authority, policy: VaultProxyPolicy(service: self), configuration: configuration)
         let port: Int

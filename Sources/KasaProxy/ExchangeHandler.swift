@@ -499,7 +499,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             rewritten.path.utf8.first == UInt8(ascii: "/") || rewritten.path == "*"
         else { return nil }
 
-        let redactor = StreamRedactor(needles: redact)
+        let redactor = StreamRedactor(needles: redact, marker: self.runtime.configuration.redactionMarker)
 
         // An upgrade is passed on only if the connection can become a blind
         // relay afterwards: the client asked for it in the form its parser

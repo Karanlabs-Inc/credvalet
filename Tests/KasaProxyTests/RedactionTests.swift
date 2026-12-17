@@ -37,6 +37,16 @@ final class RedactionTests: ProxyTestCase {
         XCTAssertTrue(result.text.hasSuffix("\r\n\r\nbefore Bearer [REDACTED] after\n"), result.text)
     }
 
+    func testTheMarkerIsTheOneTheHostAskedFor() async throws {
+        try await self.restartProxy { $0.redactionMarker = "[taken out]" }
+        let result = try self.request("/echo")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertFalse(result.text.contains(self.secret))
+        XCTAssertFalse(result.text.contains("[REDACTED]"), result.text)
+        XCTAssertTrue(result.text.contains("X-Echo: Bearer [taken out]\r\n"), result.text)
+        XCTAssertTrue(result.text.hasSuffix("{\"authorization\": \"Bearer [taken out]\"}\n"), result.text)
+    }
+
     func testValueInAHeaderAndInAFixedLengthBodyIsRemoved() throws {
         let result = try self.request("/echo")
         XCTAssertEqual(result.exitCode, 0, result.errors)

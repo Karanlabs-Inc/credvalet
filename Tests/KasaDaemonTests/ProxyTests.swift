@@ -46,7 +46,7 @@ final class ProxyTests: XCTestCase {
         XCTAssertEqual(seen.headers["x-trace"], "abc")
         XCTAssertNil(seen.headers["proxy-authorization"])
         // And its echo was taken out of the answer on the way back.
-        XCTAssertTrue(result.output.contains("Bearer [REDACTED]"), result.output)
+        XCTAssertTrue(result.output.contains("Bearer [redacted by kasa]"), result.output)
 
         // One prompt, for the command, saying what it gets.
         XCTAssertEqual(harness.approver.requests.count, 1)
@@ -82,7 +82,7 @@ final class ProxyTests: XCTestCase {
         XCTAssertNil(seen.headers["accept-charset"])
         XCTAssertNil(seen.headers["range"])
         XCTAssertFalse(result.output.contains(secret))
-        XCTAssertTrue(result.output.contains("Bearer [REDACTED]"), result.output)
+        XCTAssertTrue(result.output.contains("Bearer [redacted by kasa]"), result.output)
     }
 
     func testThePlaceholderIsWorthNothingElsewhere() throws {
