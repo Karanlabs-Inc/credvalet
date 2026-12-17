@@ -679,6 +679,9 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
 
         switch part {
         case .head(let head):
+            // The response parser takes any three digits, `099` too. Written
+            // out again that would be `99`, which is no status line.
+            guard head.status.code >= 100 else { return self.originFailed(.malformedResponse) }
             if (100..<200).contains(head.status.code) && head.status.code != 101 {
                 // An interim response (100 Continue, 103 Early Hints): pass
                 // it on at once, the final one follows. HTTP/1.0 has no

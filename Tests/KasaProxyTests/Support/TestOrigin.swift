@@ -298,6 +298,11 @@ final class TestOrigin: @unchecked Sendable {
                 response.append(body)
                 self.write(response, context: context)
 
+            case "/odd-status":
+                // A status line with the code spelled as given.
+                let value = query.removingPercentEncoding ?? query
+                self.write("HTTP/1.1 \(value) Odd\r\nContent-Length: 5\r\n\r\nhello", context: context)
+
             case "/odd-length":
                 // Five bytes of body, with a length spelled as given.
                 let value = query.removingPercentEncoding ?? query

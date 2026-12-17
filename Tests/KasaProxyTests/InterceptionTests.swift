@@ -284,6 +284,27 @@ final class InterceptionTests: ProxyTestCase {
         }
     }
 
+    func testAStatusCodeBelow100IsNotPassedOn() throws {
+        // The response parser takes these. Written out again they would
+        // have fewer than three digits, and that is no status line.
+        for value in ["000", "001", "099"] {
+            let result = try self.curl(["--include", "--max-time", "5", self.originURL("/odd-status?\(value)")])
+            XCTAssertEqual(result.exitCode, 0, "\(value): \(result.errors)")
+            XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 502 "), "\(value): \(result.text)")
+            XCTAssertFalse(result.text.contains("hello"), "\(value): \(result.text)")
+        }
+        XCTAssertTrue(eventually { self.policy.completions.count == 3 })
+        XCTAssertEqual(self.policy.completions.map(\.status), [nil, nil, nil], "no status the policy could use")
+
+        // What a code means that nobody has assigned is the origin's affair.
+        for value in ["299", "600", "999"] {
+            let result = try self.curl(["--include", "--max-time", "5", self.originURL("/odd-status?\(value)")])
+            XCTAssertEqual(result.exitCode, 0, "\(value): \(result.errors)")
+            XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 \(value) "), "\(value): \(result.text)")
+            XCTAssertTrue(result.text.hasSuffix("\r\n\r\nhello"), "\(value): \(result.text)")
+        }
+    }
+
     func testLargeUploadArrivesIntact() throws {
         let upload = TestOrigin.pattern(size: 5 * 1024 * 1024)
         let file = try self.scratch.write("upload.bin", upload)
