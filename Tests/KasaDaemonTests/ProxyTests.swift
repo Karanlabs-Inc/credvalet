@@ -59,6 +59,22 @@ final class ProxyTests: XCTestCase {
         XCTAssertEqual(entry.target, "GET \(server.origin)/v1/models")
     }
 
+    func testTheAnswerIsAskedForWholeAndReadable() throws {
+        // Compressed, in another character set or in pieces, an echo of
+        // the secret would get past.
+        let result = try run(
+            "\(curl) -sS --compressed -H 'Accept-Charset: utf-16' -H 'Range: bytes=0-9' "
+            + "-H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/x'")
+        XCTAssertEqual(result.exitCode, 0, result.error)
+        let seen = try XCTUnwrap(server.received.last)
+        XCTAssertEqual(seen.headers["authorization"], "Bearer \(secret)")
+        XCTAssertEqual(seen.headers["accept-encoding"], "identity")
+        XCTAssertNil(seen.headers["accept-charset"])
+        XCTAssertNil(seen.headers["range"])
+        XCTAssertFalse(result.output.contains(secret))
+        XCTAssertTrue(result.output.contains("Bearer [REDACTED]"), result.output)
+    }
+
     func testThePlaceholderIsWorthNothingElsewhere() throws {
         let other = try EchoServer()
         defer { other.stop() }

@@ -286,6 +286,10 @@ final class ProxyService: @unchecked Sendable {
         } catch {
             return .deny(status: 403, reason: "\(Brand.name): not allowed\n")
         }
+        // The proxy asks for the response whole and uncompressed when it
+        // has something to remove from it. Another character set would
+        // hide an echo just as well.
+        head.headers.removeAll { $0.name.lowercased() == "accept-charset" }
         return .forward(head, redact: redact)
     }
 
