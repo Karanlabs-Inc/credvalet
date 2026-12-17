@@ -111,7 +111,7 @@ extension Daemon {
             if draft.auth == nil { auth = recipe.auth }
         }
         try auth?.validate()
-        details.append("kind: \(kind.rawValue)" + (service.map { ", service: \($0)" } ?? ""))
+        details.append("kind: \(kind.displayName)" + (service.map { ", service: \($0)" } ?? ""))
         if kind == .sshKey {
             details.append("an SSH key: it signs logins and git commits")
             if draft.allowEnvironment == true {
@@ -411,7 +411,7 @@ extension Daemon {
             record.ref = ref
         }
         if let kind = changes.kind, kind != record.kind {
-            summary.append("kind: \(record.kind.rawValue) → \(kind.rawValue)")
+            summary.append("kind: \(record.kind.displayName) → \(kind.displayName)")
             record.kind = kind
         }
         func text(_ name: String, _ new: String?, _ path: WritableKeyPath<Record, String?>) {
