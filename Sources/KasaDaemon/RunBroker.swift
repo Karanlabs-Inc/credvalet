@@ -139,24 +139,26 @@ final class RunBroker {
         var delivery: [String: String] = [:]
         var proxied: [ProxyBinding] = []
         for item in resolved {
+            if item.viaProxy {
+                // The command gets a stand-in. The value stays here until
+                // a request to the record's own hosts asks for it.
+                let placeholder = ProxyService.makePlaceholder(for: item.record)
+                environment[item.binding.name] = placeholder
+                proxied.append(ProxyBinding(record: item.record, field: item.field.name, placeholder: placeholder))
+                delivery[item.binding.name] = "proxy"
+                continue
+            }
             let value = try daemon.state.read { try $0.revealValue(of: item.record, field: item.field.name) }
             guard let text = String(data: value, encoding: .utf8), !text.utf8.contains(0) else {
                 throw KasaError.invalid("\(item.binding.pointer) is not text and cannot be put in an environment variable")
             }
-            if item.viaProxy {
-                let placeholder = ProxyService.makePlaceholder(for: item.record)
-                environment[item.binding.name] = placeholder
-                proxied.append(ProxyBinding(record: item.record, placeholder: placeholder, secret: text))
-                delivery[item.binding.name] = "proxy"
-            } else {
-                environment[item.binding.name] = Self.trimTrailingNewline(text)
-                if item.field.isSecret { secrets.append(value) }
-                delivery[item.binding.name] = "environment"
-            }
+            environment[item.binding.name] = Self.trimTrailingNewline(text)
+            if item.field.isSecret { secrets.append(value) }
+            delivery[item.binding.name] = "environment"
         }
         var proxySession: ProxySession?
         if !proxied.isEmpty, let proxy = daemon.proxy {
-            let session = try proxy.openSession(bindings: proxied, requester: requester)
+            let session = try proxy.openSession(bindings: proxied, requester: requester, command: commandLine)
             for (name, value) in session.environment { environment[name] = value }
             // The secret never reaches the child, but the upstream service
             // might echo it. The proxy redacts that itself.
@@ -317,6 +319,16 @@ final class RunBroker {
             exitCode = (status >> 8) & 0xff
         } else {
             exitCode = 128 + (status & 0x7f)
+        }
+        if exitCode != 0, let proxySession, proxySession.used == 0 {
+            // A program that ignores the proxy settings sends the
+            // placeholder itself and is turned away by the service. That
+            // looks like a wrong key, so say what happened.
+            let names = delivery.filter { $0.value == "proxy" }.keys.sorted().joined(separator: ", ")
+            let hint = "\(Brand.cli): \(names) held a placeholder, and no request of this command reached "
+                + "\(Brand.name)'s proxy with it. If the command failed because of that, it does not use "
+                + "the proxy settings; run it again with `--mode environment`.\n"
+            try? Wire.writeAll(Data(hint.utf8), to: descriptors[2])
         }
         return Run.Reply(exitCode: exitCode)
     }

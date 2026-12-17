@@ -15,6 +15,10 @@ public struct DaemonConfiguration: Sendable {
     public var trampolineExecutable: String
     public var enableSSHAgent: Bool
     public var enableProxy: Bool
+    /// Certificates, in PEM, that the proxy accepts for the servers it
+    /// connects to, in addition to the system's. For services behind a
+    /// private certificate authority, and for tests with a local server.
+    public var proxyTrustRoots: [String] = []
     /// Receives diagnostic lines. Never called with secret values.
     public var log: @Sendable (String) -> Void
 

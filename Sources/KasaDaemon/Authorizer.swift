@@ -26,7 +26,7 @@ extension Daemon {
     @discardableResult
     func authorize(
         _ uses: [IntendedUse], requester: Requester, operation: String,
-        action: String, details: [String] = [], target: String?
+        action: String, details: [String] = [], target: String?, levelSatisfied: Bool = false
     ) throws -> AuditEntry.Outcome {
         let settings = state.read { $0.contents.settings }
         let refs = uses.map(\.record.ref.path)
@@ -38,6 +38,7 @@ extension Daemon {
                 record: use.record, use: use.use, request: use.request,
                 hasGrant: state.hasGrant(
                     recordID: use.record.id, scope: requester.scope, use: use.use, purpose: use.purpose),
+                levelSatisfied: levelSatisfied,
                 globalRules: settings.rules,
                 overLimit: { key, limit in
                     limitKeys.append(key)

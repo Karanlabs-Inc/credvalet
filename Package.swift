@@ -38,7 +38,8 @@ let package = Package(
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "SwiftASN1", package: "swift-asn1"),
                 .product(name: "Crypto", package: "swift-crypto"),
-            ]
+            ],
+            exclude: ["README.md"]
         ),
 
         // The service that owns the vault: socket server, brokers, approvals.
@@ -77,7 +78,7 @@ let package = Package(
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
             ]
         ),
-        .testTarget(name: "KasaDaemonTests", dependencies: ["KasaDaemon", "KasaCore", "kasa", "kasad"]),
+        .testTarget(name: "KasaDaemonTests", dependencies: ["KasaDaemon", "KasaCore", "KasaProxy", "kasa", "kasad"]),
         .testTarget(name: "KasaAppTests", dependencies: ["KasaApp", "KasaCore", "KasaDaemon", "kasad"]),
         // The MCP tests talk to a real daemon, and `run` needs `kasad` as
         // the program that starts commands.
