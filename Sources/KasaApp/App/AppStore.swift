@@ -1,0 +1,273 @@
+import AppKit
+import Foundation
+import KasaCore
+import KasaDaemon
+import Observation
+
+/// What the windows show: a copy of the vault's metadata, kept current.
+///
+/// The daemon is the owner of all of it. The store reads from the daemon
+/// whenever the daemon says something changed, and every action goes to the
+/// daemon and comes back as a new reading. No secret value is ever kept
+/// here.
+@MainActor
+@Observable
+final class AppStore {
+    enum Phase: Equatable {
+        /// The vault is being opened.
+        case starting
+        case running
+        /// The daemon could not start. The text is the daemon's own.
+        case failed(String)
+    }
+
+    /// Something the app just did, said once and then taken away.
+    struct Flash: Equatable, Identifiable {
+        enum Kind: Equatable {
+            case done
+            case failed
+        }
+
+        let id = UUID()
+        var kind: Kind
+        var text: String
+    }
+
+    let options: LaunchOptions
+    private(set) var phase: Phase = .starting
+    /// Every record, by name. Records that are off limits to agents too.
+    private(set) var records: [RecordInfo] = []
+    /// Approvals in effect.
+    private(set) var grants: [Grant] = []
+    /// Rules for all records.
+    private(set) var rules: [GlobalRule] = []
+    /// How long "allow for a while" lasts, in seconds.
+    private(set) var grantDuration: TimeInterval = VaultSettings.defaultGrantDuration
+    private(set) var status: Status.Reply?
+    /// Where the daemon keeps its files.
+    private(set) var paths: KasaPaths?
+    /// Goes up each time the daemon reports a change. Pages that read the
+    /// audit log reload when it does.
+    private(set) var revision = 0
+    private(set) var flash: Flash?
+
+    @ObservationIgnored private(set) var owner: OwnerAccess?
+    @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private var grantTimer: Timer?
+    @ObservationIgnored private var flashTimer: Task<Void, Never>?
+
+    init(options: LaunchOptions = LaunchOptions()) {
+        self.options = options
+    }
+
+    // MARK: Following the daemon
+
+    /// Starts showing what `daemon` holds.
+    func attach(_ daemon: Daemon) {
+        owner = daemon.owner
+        paths = daemon.paths
+        phase = .running
+
+        // The notification arrives on a background thread, often several
+        // times for one change.
+        let coalescer = Coalescer { [weak self] in self?.refresh() }
+        observer = NotificationCenter.default.addObserver(
+            forName: Daemon.didChangeNotification, object: nil, queue: nil
+        ) { _ in coalescer.signal() }
+
+        // An approval that runs out is not announced. Look now and then.
+        grantTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshGrants() }
+        }
+        refresh()
+    }
+
+    func detach() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        grantTimer?.invalidate()
+        grantTimer = nil
+        owner = nil
+    }
+
+    func fail(_ message: String) {
+        phase = .failed(message)
+    }
+
+    /// Reads everything again.
+    func refresh() {
+        guard let owner else { return }
+        let records = owner.records()
+        if records != self.records { self.records = records }
+        let rules = owner.rules()
+        if rules != self.rules { self.rules = rules }
+        let duration = owner.grantDuration
+        if duration != grantDuration { grantDuration = duration }
+        status = owner.status()
+        refreshGrants()
+        revision += 1
+    }
+
+    private func refreshGrants() {
+        guard let owner else { return }
+        let grants = owner.grants().sorted {
+            $0.expiresAt != $1.expiresAt ? $0.expiresAt < $1.expiresAt : $0.id < $1.id
+        }
+        if grants != self.grants { self.grants = grants }
+    }
+
+    // MARK: Reading
+
+    func record(_ ref: Ref?) -> RecordInfo? {
+        guard let ref else { return nil }
+        return records.first { $0.ref == ref }
+    }
+
+    /// The records that match a query, best first. All of them, by name,
+    /// if the query is empty.
+    func search(_ query: String) -> [RecordInfo] {
+        let all = records
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let owner else { return all }
+        return owner.search(trimmed)
+    }
+
+    private func requireOwner() throws -> OwnerAccess {
+        guard let owner else { throw KasaError.unavailable("the vault is not open") }
+        return owner
+    }
+
+    // MARK: Changing records
+
+    @discardableResult
+    func add(_ submission: AddRecordForm.Submission) throws -> RecordInfo {
+        let record = try requireOwner().add(submission.draft, secrets: submission.secrets)
+        refresh()
+        return record
+    }
+
+    @discardableResult
+    func edit(_ ref: Ref, _ changes: RecordChanges) throws -> RecordInfo {
+        let record = try requireOwner().edit(ref, changes)
+        refresh()
+        return record
+    }
+
+    func remove(_ ref: Ref) throws {
+        try requireOwner().remove(ref)
+        refresh()
+    }
+
+    func setSecret(_ ref: Ref, _ secret: SecretInput) throws {
+        try requireOwner().setSecret(ref, secret)
+        refresh()
+    }
+
+    // MARK: Values
+
+    /// Fetches a value for showing. The daemon asks the person to confirm
+    /// they are there before it answers.
+    func reveal(_ ref: Ref, field: String) async throws -> Data {
+        try await requireOwner().reveal(ref, field: field)
+    }
+
+    /// Puts a value on the clipboard. The daemon asks the person to
+    /// confirm they are there, marks the clipboard as sensitive and clears
+    /// it again after half a minute.
+    @discardableResult
+    func copyValue(of ref: Ref, field: String? = nil) async -> Bool {
+        do {
+            try await requireOwner().copy(ref, field: field)
+            say(.done, "Copied the value of \(ref.path). The clipboard is cleared in 30 seconds.")
+            return true
+        } catch {
+            say(.failed, KasaError.wrap(error).message)
+            return false
+        }
+    }
+
+    /// Copies text that is not a secret: a reference, a command line.
+    func copyText(_ text: String, saying message: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        say(.done, message)
+    }
+
+    // MARK: Approvals, rules, settings
+
+    func revokeGrant(id: String) {
+        guard let owner else { return }
+        say(.done, GrantListing.ended(owner.revokeGrants(id: id)))
+        refresh()
+    }
+
+    func revokeAllGrants() {
+        guard let owner else { return }
+        say(.done, GrantListing.ended(owner.revokeGrants()))
+        refresh()
+    }
+
+    func addRule(_ form: RuleForm) throws {
+        let (host, rule) = try form.rule()
+        try requireOwner().addRule(host: host, rule: rule)
+        refresh()
+    }
+
+    func removeRule(id: String) throws {
+        try requireOwner().removeRule(id: id)
+        refresh()
+    }
+
+    func setGrantDuration(_ seconds: TimeInterval) throws {
+        try requireOwner().setGrantDuration(seconds)
+        refresh()
+    }
+
+    // MARK: Feedback
+
+    func say(_ kind: Flash.Kind, _ text: String) {
+        let flash = Flash(kind: kind, text: text)
+        self.flash = flash
+        flashTimer?.cancel()
+        flashTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(kind == .done ? 4 : 8))
+            guard !Task.isCancelled, self?.flash?.id == flash.id else { return }
+            self?.flash = nil
+        }
+    }
+
+    func clearFlash() {
+        flashTimer?.cancel()
+        flash = nil
+    }
+}
+
+/// Runs an action on the main actor shortly after it is signalled, once,
+/// however often it is signalled in between.
+final class Coalescer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = false
+    private let delay: Duration
+    private let action: @MainActor () -> Void
+
+    init(delay: Duration = .milliseconds(40), action: @escaping @MainActor () -> Void) {
+        self.delay = delay
+        self.action = action
+    }
+
+    /// May be called from any thread.
+    func signal() {
+        let alreadyPending = lock.withLock { () -> Bool in
+            defer { pending = true }
+            return pending
+        }
+        guard !alreadyPending else { return }
+        let delay = self.delay
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            self.lock.withLock { self.pending = false }
+            self.action()
+        }
+    }
+}
