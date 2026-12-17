@@ -183,15 +183,19 @@ public enum Policy {
     ///   - request: the HTTP request, for uses that have one.
     ///   - hasGrant: whether an unexpired approval covers this requester.
     ///   - globalRules: rules that apply to all records.
+    ///   - levelSatisfied: true when a person has already agreed to this
+    ///     use as part of something larger, as with each request of a
+    ///     command they approved. The record's level is then not asked
+    ///     about again. Hosts and rules still decide.
     ///   - overLimit: asked with a rule's stable key when the rule has a rate
     ///     limit; returns true if the limit is already used up.
     public static func decide(
         record: Record, use: SecretUse, request: RequestShape? = nil, hasGrant: Bool,
-        globalRules: [GlobalRule] = [],
+        levelSatisfied: Bool = false, globalRules: [GlobalRule] = [],
         overLimit: (_ key: String, _ limitPerMinute: Int) -> Bool = { _, _ in false }
     ) -> AccessDecision {
         let decision = evaluate(
-            record: record, use: use, request: request, hasGrant: hasGrant,
+            record: record, use: use, request: request, hasGrant: hasGrant, levelSatisfied: levelSatisfied,
             globalRules: globalRules, overLimit: overLimit)
         // A person can only approve what they can read in full.
         if case .ask = decision, let request, !RequestPath.isShownInFull(request.path) {
@@ -203,7 +207,7 @@ public enum Policy {
     }
 
     private static func evaluate(
-        record: Record, use: SecretUse, request: RequestShape?, hasGrant: Bool,
+        record: Record, use: SecretUse, request: RequestShape?, hasGrant: Bool, levelSatisfied: Bool,
         globalRules: [GlobalRule],
         overLimit: (_ key: String, _ limitPerMinute: Int) -> Bool
     ) -> AccessDecision {
@@ -282,6 +286,9 @@ public enum Policy {
         case .deny, .none:
             break
         }
+
+        // What the record's level asks for has been dealt with already.
+        if levelSatisfied, record.level != .offLimits { return .allow }
 
         switch record.level {
         case .open:

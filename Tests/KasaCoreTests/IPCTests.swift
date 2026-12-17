@@ -99,6 +99,36 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(Policy.decide(record: open, use: .http, request: request("PUT", "/v2/x"), hasGrant: false), .allow)
     }
 
+    func testALevelThatWasAlreadyMetIsNotAskedAboutAgain() throws {
+        // Each request of a command that a person approved.
+        func decide(_ record: Record, _ request: RequestShape) -> AccessDecision {
+            Policy.decide(record: record, use: .proxy, request: request, hasGrant: false, levelSatisfied: true)
+        }
+        XCTAssertEqual(decide(try record(.standard), request()), .allow)
+        XCTAssertEqual(decide(try record(.strict), request()), .allow)
+
+        // Hosts, rules and "off limits" still decide.
+        let rules = [AccessRule(methods: ["DELETE"], action: .deny), AccessRule(methods: ["POST"], action: .ask)]
+        guard case .deny = decide(try record(.strict, rules: rules), request("DELETE")) else {
+            return XCTFail("a deny rule must still deny")
+        }
+        guard case .ask(let rememberable, _) = decide(try record(.open, rules: rules), request("POST")) else {
+            return XCTFail("a rule that asks must still ask")
+        }
+        XCTAssertFalse(rememberable)
+        guard case .deny = decide(try record(.offLimits), request()) else {
+            return XCTFail("off limits must win")
+        }
+        guard case .deny = decide(try record(.open), request(host: "other.example.com")) else {
+            return XCTFail("another host must be refused")
+        }
+        let global = GlobalRule(host: "*", rule: AccessRule(methods: ["PUT"], action: .deny))
+        guard case .deny = Policy.decide(
+            record: try record(.open), use: .proxy, request: request("PUT"), hasGrant: false,
+            levelSatisfied: true, globalRules: [global])
+        else { return XCTFail("a global rule must still deny") }
+    }
+
     func testOffLimitsBeatsAllowRules() throws {
         let record = try record(.offLimits, rules: [AccessRule(action: .allow)])
         guard case .deny = Policy.decide(record: record, use: .http, request: request(), hasGrant: true) else {
