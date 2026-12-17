@@ -23,7 +23,7 @@ struct Kasa: ParsableCommand {
         subcommands: [
             StatusCommand.self, FindCommand.self, ShowCommand.self, ServicesCommand.self,
             AddCommand.self, SetCommand.self, EditCommand.self, RemoveCommand.self, ImportCommand.self,
-            RunCommand.self, HTTPCommand.self, CheckCommand.self, SSHCommand.self,
+            RunCommand.self, HTTPCommand.self, CheckCommand.self, SSHCommand.self, GitSigningCommand.self,
             GrantsCommand.self, SessionCommand.self, RulesCommand.self, AuditCommand.self,
             SetupCommand.self, MCPCommand.self, HookCommand.self, GitSignCommand.self,
         ])

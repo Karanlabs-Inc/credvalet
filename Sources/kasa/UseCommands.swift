@@ -373,47 +373,33 @@ struct CheckCommand: ParsableCommand {
 
 struct SSHCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "ssh", abstract: "Open an SSH connection to a server record.",
+        commandName: "ssh", abstract: "Open an SSH connection with a key from the vault.",
         discussion: """
-            Runs the system `ssh` with the host, user and port from the record. The \
-            private key stays in the vault: \(Brand.displayName)'s agent signs the login.
+            Runs the system `ssh`. The private key stays in the vault: \(Brand.displayName)'s \
+            agent signs the login, after asking you if the key's level says so.
 
-              \(Brand.cli) ssh hetzner/web1
+              \(Brand.cli) ssh hetzner/web1                    (a server record: host, user and key)
               \(Brand.cli) ssh hetzner/web1 -- uptime
-              \(Brand.cli) ssh hetzner/web1 --print      (show the ssh command instead of running it)
+              \(Brand.cli) ssh keys/hetzner root@203.0.113.7   (a key record and where to go)
+              \(Brand.cli) ssh hetzner/web1 --print            (show the ssh command instead of running it)
+
+            Options for ssh go before `--`, a command for the server after it.
             """)
 
-    @Argument(help: "The server record.")
+    @Argument(help: "A server record, or an SSH key record followed by the destination.")
     var ref: Ref
 
     @Flag(name: .customLong("print"), help: "Print the ssh command instead of running it.")
     var printOnly = false
 
-    @Argument(parsing: .captureForPassthrough, help: "Arguments for ssh, or a remote command after `--`.")
+    @Argument(parsing: .captureForPassthrough, help: "Arguments for ssh, then `--` and a command for the server.")
     var rest: [String] = []
 
     func run() throws {
         try attempt {
             let info = try connect().call(SSHInfo(ref: ref))
-            var arguments = ["ssh", "-o", "IdentityAgent=\(info.agentSocket)"]
-            if let publicKey = info.publicKey {
-                // Offer exactly this key. Without it ssh would try every
-                // key the agent has, and servers cut that off after a few.
-                let file = try Self.writePublicKey(publicKey)
-                arguments += ["-o", "IdentitiesOnly=yes", "-i", file]
-            }
-            if let port = info.port { arguments += ["-p", String(port)] }
-            var extra = rest
-            var remote: [String] = []
-            if let separator = extra.firstIndex(of: "--") {
-                remote = Array(extra[extra.index(after: separator)...])
-                extra = Array(extra[..<separator])
-            }
-            arguments += extra
-            arguments.append(info.user.map { "\($0)@\(info.host)" } ?? info.host)
-            arguments += remote
-
-            if printOnly {
+            let arguments = try Self.arguments(for: info, rest: rest.filter { $0 != "--print" }, ref: ref)
+            if printOnly || rest.contains("--print") {
                 print(arguments.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
                 return
             }
@@ -422,6 +408,34 @@ struct SSHCommand: ParsableCommand {
             execv("/usr/bin/ssh", argv)
             throw KasaError.failed("cannot run ssh: \(String(cString: strerror(errno)))")
         }
+    }
+
+    /// The ssh command line for a record.
+    static func arguments(for info: SSHInfo.Reply, rest: [String], ref: Ref) throws -> [String] {
+        var arguments = ["ssh", "-o", "IdentityAgent=\(info.agentSocket)"]
+        if let publicKey = info.publicKey {
+            // Offer exactly this key. Without it ssh would try every key
+            // the agent has, and servers cut that off after a few.
+            let file = try writePublicKey(publicKey)
+            arguments += ["-o", "IdentitiesOnly=yes", "-i", file]
+        }
+        if let port = info.port { arguments += ["-p", String(port)] }
+        var extra = rest
+        var remote: [String] = []
+        if let separator = extra.firstIndex(of: "--") {
+            remote = Array(extra[extra.index(after: separator)...])
+            extra = Array(extra[..<separator])
+        }
+        arguments += extra
+        if info.host.isEmpty {
+            guard !extra.isEmpty else {
+                throw KasaError.invalid(
+                    "\(ref) is a key, not a server. Say where to connect: \(Brand.cli) ssh \(ref.path) user@host")
+            }
+        } else {
+            arguments.append(info.user.map { "\($0)@\(info.host)" } ?? info.host)
+        }
+        return arguments + remote
     }
 
     /// ssh wants the key to offer as a file. Public keys are not secret.
