@@ -40,6 +40,22 @@ public struct ServiceDefinition: Sendable, Equatable {
     public var hostPatterns: [HostPattern] {
         hosts.compactMap { try? HostPattern($0) }
     }
+
+    /// Whether this entry is about records of the given kind.
+    ///
+    /// An entry says how one kind of credential is presented to a service.
+    /// For a record of another kind the service is a name to group it
+    /// under and nothing more: the Stripe recipe is for a Stripe API key,
+    /// not for the password of the Stripe dashboard, and `keys/hetzner` is
+    /// an SSH key, not a Hetzner API token.
+    ///
+    /// People do not tell an API key from a token, so those two stand in
+    /// for each other. Any other kind has to be the one the entry names.
+    public func describes(_ kind: RecordKind) -> Bool {
+        let interchangeable: Set<RecordKind> = [.apiKey, .token]
+        if interchangeable.contains(kind), interchangeable.contains(self.kind) { return true }
+        return kind == self.kind
+    }
 }
 
 /// The built-in list of services.

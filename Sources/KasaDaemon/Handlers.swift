@@ -97,12 +97,9 @@ extension Daemon {
         let kind = generatesKey ? .sshKey : draft.kind ?? definition?.kind ?? .apiKey
         let service = definition?.id ?? Self.nonEmpty(draft.service)
 
-        // The catalog says how one kind of credential is presented to a
-        // service. For a record of another kind the service is a name to
-        // group it under and nothing more: the Stripe recipe is for a
-        // Stripe API key, not for the password of the Stripe dashboard,
-        // and `keys/hetzner` is an SSH key, not a Hetzner API token.
-        let recipe = definition.flatMap { Self.catalogEntry($0, describes: kind) ? $0 : nil }
+        // For a record of another kind than the catalog entry is about,
+        // the service is a name to group it under and nothing more.
+        let recipe = definition.flatMap { $0.describes(kind) ? $0 : nil }
 
         var hosts = try (draft.hosts ?? []).map { try HostPattern($0) }
         var auth = draft.auth
@@ -157,16 +154,6 @@ extension Daemon {
             details.append("field \(name): \(value)")
         }
         return PlannedRecord(record: record, details: details)
-    }
-
-    /// Whether a catalog entry is about records of this kind.
-    ///
-    /// People do not tell an API key from a token, so those two stand in
-    /// for each other. Any other kind has to be the one the entry names.
-    static func catalogEntry(_ definition: ServiceDefinition, describes kind: RecordKind) -> Bool {
-        let interchangeable: Set<RecordKind> = [.apiKey, .token]
-        if interchangeable.contains(kind), interchangeable.contains(definition.kind) { return true }
-        return kind == definition.kind
     }
 
     /// Says where the values come from, for the prompt.

@@ -622,6 +622,29 @@ final class CatalogTests: XCTestCase {
         XCTAssertTrue(ServiceCatalog.definitions(forHost: "example.com").isEmpty)
     }
 
+    func testAnEntryIsAboutOneKindOfCredential() throws {
+        // The Stripe entry says how a Stripe API key is sent. People do
+        // not tell a key from a token, so it is about both.
+        let stripe = try XCTUnwrap(ServiceCatalog.definition(id: "stripe"))
+        XCTAssertEqual(stripe.kind, .apiKey)
+        XCTAssertTrue(stripe.describes(.apiKey))
+        XCTAssertTrue(stripe.describes(.token))
+
+        // For any other kind the service is only a name: the password of
+        // the Stripe dashboard is not sent as a bearer token, and an SSH
+        // key filed under a provider is not that provider's API token.
+        for kind in RecordKind.allCases where kind != .apiKey && kind != .token {
+            XCTAssertFalse(stripe.describes(kind), "\(kind)")
+        }
+
+        // An entry about another kind is about that kind alone.
+        for definition in ServiceCatalog.all where definition.kind != .apiKey && definition.kind != .token {
+            for kind in RecordKind.allCases {
+                XCTAssertEqual(definition.describes(kind), kind == definition.kind, "\(definition.id), \(kind)")
+            }
+        }
+    }
+
     func testEnvironmentNamesAreNotShared() {
         var owners: [String: String] = [:]
         for definition in ServiceCatalog.all {
