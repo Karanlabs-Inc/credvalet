@@ -28,6 +28,31 @@ final class PolicyTests: XCTestCase {
         }
     }
 
+    func testAKindThatIsNeverSentIsRefusedWhateverTheRecordSays() throws {
+        // A record like this cannot be stored any more. The policy does
+        // not rely on that.
+        for kind in [RecordKind.sshKey, .privateKey, .server, .recoveryCodes] {
+            let record = Record(
+                ref: try Ref("keys/odd"), kind: kind, hosts: [try HostPattern("api.example.com")],
+                auth: .bearer, level: .open, rules: [AccessRule(action: .allow)])
+            XCTAssertThrowsError(try record.validate(), "\(kind)")
+            XCTAssertFalse(record.supportsBrokeredHTTP, "\(kind)")
+            for use in [SecretUse.http, .proxy] {
+                guard case .deny(let reason) = Policy.decide(
+                    record: record, use: use, request: request(), hasGrant: true, levelSatisfied: true)
+                else { return XCTFail("\(kind) must not be sent by \(use)") }
+                XCTAssertTrue(reason.contains("never sent in a request"), reason)
+            }
+        }
+        for kind in [RecordKind.apiKey, .token, .login, .database, .custom] {
+            let record = Record(
+                ref: try Ref("app/api"), kind: kind, hosts: [try HostPattern("api.example.com")],
+                auth: .bearer, level: .open)
+            XCTAssertNoThrow(try record.validate(), "\(kind)")
+            XCTAssertEqual(Policy.decide(record: record, use: .http, request: request(), hasGrant: false), .allow, "\(kind)")
+        }
+    }
+
     func testHostsAreEnforcedBeforeAnythingElse() throws {
         guard case .deny(let reason) = Policy.decide(
             record: try record(.open, rules: [AccessRule(action: .allow)]), use: .http,

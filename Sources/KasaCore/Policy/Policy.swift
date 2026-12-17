@@ -220,6 +220,13 @@ public enum Policy {
         if record.level == .offLimits {
             return .deny(reason: "\(record.ref) is off limits to agents")
         }
+        if use == .http || use == .proxy, !record.kind.isSentInRequests {
+            // Not reachable for a record stored by this version, which
+            // cannot have hosts. It is here so that the answer does not
+            // depend on what a vault file happens to say.
+            return .deny(reason:
+                "\(record.ref) is a record of kind '\(record.kind.displayName)', which is never sent in a request")
+        }
         if use == .environment, !record.allowEnvironment {
             let instead = record.kind == .sshKey
                 ? "use it with `\(Brand.cli) ssh`, which signs with it"

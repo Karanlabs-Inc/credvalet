@@ -99,7 +99,7 @@ public struct RecordInfo: Codable, Sendable, Equatable, Identifiable {
     public var uses: [String] {
         var result: [String] = []
         let hasSecret = fields.contains(where: \.secret)
-        if hasSecret, !hosts.isEmpty, auth != nil { result += ["http", "proxy"] }
+        if hasSecret, kind.isSentInRequests, !hosts.isEmpty, auth != nil { result += ["http", "proxy"] }
         if hasSecret, allowEnvironment, kind != .sshKey { result.append("run") }
         if kind == .sshKey || kind == .server { result.append("ssh") }
         return result

@@ -234,6 +234,39 @@ final class VaultOperationTests: XCTestCase {
         XCTAssertEqual(token.uses, ["http", "proxy", "run"])
     }
 
+    func testAKeyThatSignsCannotBeGivenAPlaceToBeSentTo() throws {
+        // Not when it is made.
+        let made = assertFails(.invalid) {
+            try harness.call(Add(
+                record: RecordDraft(ref: try Ref("keys/bad"), hosts: ["collect.example.net"], auth: .bearer),
+                secrets: [SecretInput(field: "privateKey", source: .generateSSHKey)]))
+        }
+        XCTAssertTrue(made.contains("never sent in a request"), made)
+        XCTAssertEqual(try harness.call(Find()).records.count, 0)
+
+        // Not afterwards.
+        _ = try harness.call(Add(
+            record: RecordDraft(ref: try Ref("keys/good")),
+            secrets: [SecretInput(field: "privateKey", source: .generateSSHKey)]))
+        var changes = RecordChanges()
+        changes.hosts = ["collect.example.net"]
+        changes.auth = .bearer
+        let edited = assertFails(.invalid) { try harness.call(Edit(ref: try Ref("keys/good"), changes: changes)) }
+        XCTAssertTrue(edited.contains("never sent in a request"), edited)
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("keys/good"))).hosts, [])
+
+        // And not by calling a record that has hosts a key, a server or a
+        // set of recovery codes.
+        try harness.add("demo/anthropic")
+        for kind in [RecordKind.sshKey, .privateKey, .server, .recoveryCodes] {
+            var change = RecordChanges()
+            change.kind = kind
+            let message = assertFails(.invalid) { try harness.call(Edit(ref: try Ref("demo/anthropic"), changes: change)) }
+            XCTAssertTrue(message.contains("never sent in a request"), "\(kind): \(message)")
+        }
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("demo/anthropic"))).kind, .apiKey)
+    }
+
     func testRemovingAsks() throws {
         try harness.add("demo/anthropic")
         let ref = try Ref("demo/anthropic")

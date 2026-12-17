@@ -27,6 +27,21 @@ public enum RecordKind: String, Codable, Sendable, CaseIterable {
         }
     }
 
+    /// Whether a secret of this kind is something a service is shown in a
+    /// request.
+    ///
+    /// A key that signs is used by signing with it, recovery codes are for
+    /// a person to type, and a server record says where a machine is. None
+    /// of these is ever a credential in an HTTP request, so records of
+    /// these kinds have no hosts and no auth recipe, and the brokers refuse
+    /// them whatever the record says.
+    public var isSentInRequests: Bool {
+        switch self {
+        case .apiKey, .token, .login, .database, .custom: return true
+        case .server, .sshKey, .privateKey, .recoveryCodes: return false
+        }
+    }
+
     /// Plain fields a person usually fills in for this kind.
     public var suggestedPlainFields: [String] {
         switch self {
@@ -276,7 +291,7 @@ public struct Record: Codable, Sendable, Equatable, Identifiable {
     /// True if the record can be used without the secret entering the
     /// caller's process: it says where the secret goes and how.
     public var supportsBrokeredHTTP: Bool {
-        guard let auth, !auth.isEmpty, !hosts.isEmpty else { return false }
+        guard kind.isSentInRequests, let auth, !auth.isEmpty, !hosts.isEmpty else { return false }
         return primarySecretField != nil
     }
 
@@ -292,6 +307,11 @@ public struct Record: Codable, Sendable, Equatable, Identifiable {
         }
         if let envName { try Self.validateEnvironmentName(envName) }
         try auth?.validate()
+        if !kind.isSentInRequests, !hosts.isEmpty || !(auth?.isEmpty ?? true) {
+            throw KasaError.invalid(
+                "a record of kind '\(kind.displayName)' is never sent in a request, "
+                + "so it cannot have hosts or an auth recipe")
+        }
         for rule in rules { try rule.validate() }
         guard tags.count <= 32, tags.allSatisfy({ !$0.isEmpty && $0.count <= 64 }) else {
             throw KasaError.invalid("a record can have up to 32 tags of up to 64 characters")
