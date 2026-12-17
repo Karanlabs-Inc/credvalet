@@ -66,6 +66,30 @@ final class OwnerAccessTests: XCTestCase {
         try owner.remove(ref)
     }
 
+    func testThePersonsSearchRanksAsFindDoesAndLeavesNothingOut() throws {
+        for (name, level) in [("myapp/stripe", SecurityLevel.standard), ("shop/stripe-webhook", .standard),
+                              ("private/stripe-dashboard", .offLimits), ("myapp/openai", .standard)] {
+            try owner.add(
+                RecordDraft(ref: try Ref(name), kind: .login, level: level),
+                secrets: [SecretInput(value: Data(secret.utf8))])
+        }
+
+        // Every word has to match. A record that is closed to agents is
+        // among the matches, because the person is not an agent.
+        let found = owner.search("stripe").map(\.ref.path)
+        XCTAssertEqual(Set(found), ["myapp/stripe", "shop/stripe-webhook", "private/stripe-dashboard"])
+        XCTAssertEqual(owner.search("stripe myapp").map(\.ref.path), ["myapp/stripe"])
+        XCTAssertTrue(owner.search("no-such-thing").isEmpty)
+
+        // The order is the one a client gets for the records it may see.
+        let forAClient = try harness.call(Find(query: "stripe")).records.map(\.ref.path)
+        XCTAssertEqual(found.filter { $0 != "private/stripe-dashboard" }, forAClient)
+        XCTAssertFalse(forAClient.contains("private/stripe-dashboard"))
+
+        // Nothing typed lists everything.
+        XCTAssertEqual(owner.search("").count, 4)
+    }
+
     func testAValueIsShownOnlyToSomeoneWhoIsThere() async throws {
         let ref = try Ref("demo/key")
         try owner.add(RecordDraft(ref: ref), secrets: [SecretInput(value: Data(secret.utf8))])

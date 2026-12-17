@@ -200,3 +200,19 @@ public struct OwnerAccess: Sendable {
         return status
     }
 }
+
+// MARK: For the app's windows
+
+extension OwnerAccess {
+    /// Records that match every word of `query`, best match first, ranked
+    /// the way `find` ranks them for a client. Unlike `find`, records that
+    /// are off limits to agents are included.
+    public func search(_ query: String) -> [RecordInfo] {
+        RecordSearch.rank(daemon.state.read { $0.records }, query: query).map(RecordInfo.init)
+    }
+
+    /// How long the daemon waits for an approver before it treats a request
+    /// as refused. An approver that puts something on screen takes it down
+    /// before then, so nothing is left asking a question nobody waits on.
+    public static var approvalTimeout: TimeInterval { Daemon.approvalTimeout }
+}
