@@ -201,7 +201,10 @@ public enum Policy {
             return .deny(reason: "\(record.ref) is off limits to agents")
         }
         if use == .environment, !record.allowEnvironment {
-            return .deny(reason: "\(record.ref) may not be handed to a program; use it through `\(Brand.cli) http` or the proxy")
+            let instead = record.kind == .sshKey
+                ? "use it with `\(Brand.cli) ssh`, which signs with it"
+                : "use it through `\(Brand.cli) http` or the proxy"
+            return .deny(reason: "\(record.ref) may not be handed to a program; \(instead)")
         }
 
         var ruleAction: RuleAction?

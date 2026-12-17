@@ -426,13 +426,16 @@ public struct Check: Request {
     }
 }
 
-/// What is needed to open an SSH connection with a server record.
+/// What is needed to open an SSH connection with a server record, or with
+/// an SSH key record on its own.
 public struct SSHInfo: Request {
     public static let name = "sshInfo"
     public var ref: Ref
     public init(ref: Ref) { self.ref = ref }
 
     public struct Reply: Codable, Sendable {
+        /// Empty when the record is a key on its own: the caller then
+        /// names the server.
         public var host: String
         public var port: Int?
         public var user: String?

@@ -100,10 +100,19 @@ extension Daemon {
         }
         try auth?.validate()
 
-        let kind = draft.kind ?? definition?.kind ?? .apiKey
+        // A key generated here is an SSH key, whatever else the draft says.
+        let generatesKey = request.secrets.contains { $0.source == .generateSSHKey }
+        let kind = generatesKey ? .sshKey : draft.kind ?? definition?.kind ?? .apiKey
         let service = definition?.id ?? Self.nonEmpty(draft.service)
         details.append("kind: \(kind.rawValue)" + (service.map { ", service: \($0)" } ?? ""))
-        if hosts.isEmpty {
+        if kind == .sshKey {
+            details.append("an SSH key: it signs logins and git commits")
+            if draft.allowEnvironment == true {
+                details.append("it may also be handed to programs, which can then read it (asked for by the requester)")
+            } else {
+                details.append("it stays in the vault and is not handed to programs")
+            }
+        } else if hosts.isEmpty {
             details.append("no hosts: its secret can be handed to programs, not sent in requests")
         } else {
             let chosen = hosts != (definition?.hostPatterns ?? [])
@@ -127,7 +136,9 @@ extension Daemon {
             environment: Self.nonEmpty(draft.environment), tags: draft.tags ?? [],
             hosts: hosts, auth: auth, envName: Self.nonEmpty(draft.envName) ?? definition?.environmentNames.first,
             level: level, rules: draft.rules ?? [], writeOnce: draft.writeOnce ?? false,
-            allowEnvironment: draft.allowEnvironment ?? true, notes: Self.nonEmpty(draft.notes))
+            // An SSH key is used by signing with it. Unless someone asks
+            // for it, it is not something to hand to a program.
+            allowEnvironment: draft.allowEnvironment ?? (kind != .sshKey), notes: Self.nonEmpty(draft.notes))
         if !record.rules.isEmpty {
             details.append("access rules: \(record.rules.map(\.summary).joined(separator: "; "))")
         }
@@ -162,6 +173,9 @@ extension Daemon {
             let name = input.field ?? record.kind.primarySecretName
             try Field.validateName(name)
             let resolved = try resolve(input, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+            if record.kind == .sshKey, name == SSHKeys.privateField {
+                try SSHKeys.adopt(resolved.value, into: &record)
+            }
             let sealed = try state.read { try $0.seal(resolved.value, recordID: record.id, field: name) }
             record.setField(Field(name: name, value: .secret(sealed)))
             if let cleanup = resolved.cleanup { cleanups.append(cleanup) }
@@ -191,11 +205,14 @@ extension Daemon {
             }
             return (value, nil)
         case .generateSSHKey:
-            let generated = try SSHKeys.generate(comment: "\(Brand.name):\(ref.path)")
+            guard field == SSHKeys.privateField else {
+                throw KasaError.invalid("a generated SSH key goes in the field '\(SSHKeys.privateField)'")
+            }
+            let key = SSHKeys.generate(comment: "\(Brand.name):\(ref.path)")
+            // A key made here has never been anywhere else. Keep it so.
             record.kind = .sshKey
-            record.setField(Field(name: "publicKey", value: .plain(generated.authorizedKey)))
-            record.setField(Field(name: "fingerprint", value: .plain(generated.fingerprint)))
-            return (Data(generated.privateKey.utf8), nil)
+            record.allowEnvironment = false
+            return (key, nil)
         case .none:
             throw KasaError.invalid("a secret needs a value or a source")
         }
@@ -216,12 +233,18 @@ extension Daemon {
         if !request.secret.isTyped {
             // Taken before asking, so it is the value the request was made with.
             let early = try resolve(request.secret, ref: record.ref, field: name, details: [], requester: requester, into: &record)
+            if record.kind == .sshKey, name == SSHKeys.privateField {
+                try SSHKeys.adopt(early.value, into: &record)
+            }
             try approveChange(
                 requester: requester, operation: "setSecret", action: "set '\(name)' of \(record.ref)",
                 details: details + Self.sourceDetails([request.secret]), records: [record.ref], origin: origin)
             return try store(early.value, cleanup: early.cleanup, field: name, in: record, requester: requester)
         }
         let typed = try resolve(request.secret, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+        if record.kind == .sshKey, name == SSHKeys.privateField {
+            try SSHKeys.adopt(typed.value, into: &record)
+        }
         return try store(typed.value, cleanup: nil, field: name, in: record, requester: requester)
     }
 
@@ -237,6 +260,9 @@ extension Daemon {
                 current.setField(field)
             }
             current.kind = record.kind
+            // Resolving can close a record to programs (a key generated
+            // here). It never opens one.
+            current.allowEnvironment = current.allowEnvironment && record.allowEnvironment
             let sealed = try vault.seal(value, recordID: current.id, field: name)
             current.setField(Field(name: name, value: .secret(sealed)))
             current.updatedAt = Date()
@@ -545,22 +571,30 @@ extension Daemon {
 
     func sshInfo(_ request: SSHInfo) throws -> SSHInfo.Reply {
         let record = try visibleRecord(request.ref)
+        guard record.kind == .server || record.kind == .sshKey else {
+            throw KasaError.invalid("\(record.ref) is not a server or an SSH key")
+        }
         guard let agent = sshAgent else {
-            throw KasaError.unavailable("the ssh agent is not running")
+            throw KasaError.unavailable("the SSH agent is not running")
         }
         // A server record points at its key with a `key` field holding a
-        // ref. A key record can also be used directly, if it names a host.
+        // ref. A key record can be used on its own; the caller then says
+        // where to connect.
         var keyRecord: Record? = record.kind == .sshKey ? record : nil
-        if let pointer = record.field("key")?.plainValue, let ref = try? SecretPointer(pointer).ref {
+        if let pointer = record.field("key")?.plainValue {
+            guard let ref = try? SecretPointer(pointer).ref else {
+                throw KasaError.invalid("the 'key' field of \(record.ref) does not name a record")
+            }
             keyRecord = try visibleRecord(ref)
         }
-        guard let host = record.field("host")?.plainValue, !host.isEmpty else {
+        let host = record.field("host")?.plainValue ?? ""
+        guard !host.isEmpty || record.kind == .sshKey else {
             throw KasaError.invalid("record \(record.ref) has no 'host' field")
         }
         return SSHInfo.Reply(
             host: host, port: record.field("port")?.plainValue.flatMap { Int($0) },
             user: record.field("user")?.plainValue, agentSocket: agent.socketPath,
-            publicKey: keyRecord?.field("publicKey")?.plainValue, keyRef: keyRecord?.ref)
+            publicKey: keyRecord.flatMap { SSHKeys.publicKey(of: $0)?.authorizedKey }, keyRef: keyRecord?.ref)
     }
 
     static func nonEmpty(_ text: String?) -> String? {

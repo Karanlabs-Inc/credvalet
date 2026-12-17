@@ -1,24 +1,9 @@
 import Foundation
 import KasaCore
 
-// Placeholders for the two services that plug into the daemon: the SSH
-// agent (KasaSSH) and the intercepting proxy (KasaProxy). They let the rest
-// of the daemon be written against their final shape. Until the modules are
-// wired in, both report themselves unavailable and the daemon runs without
-// them.
-
-/// Serves SSH keys from the vault over the ssh-agent protocol.
-final class SSHAgentService {
-    let socketPath: String
-
-    init(daemon: Daemon) throws {
-        socketPath = daemon.paths.sshAgentSocket.path
-        throw KasaError.unavailable("the ssh agent is not part of this build yet")
-    }
-
-    func start() throws {}
-    func stop() {}
-}
+// Placeholder for the intercepting proxy (KasaProxy). It lets the rest of
+// the daemon be written against the proxy's final shape. Until the module
+// is wired in, it reports itself unavailable and the daemon runs without it.
 
 /// A secret that a proxied command refers to by placeholder.
 struct ProxyBinding {
@@ -61,18 +46,5 @@ final class ProxyService {
     static func makePlaceholder(for record: Record) -> String {
         let prefix = record.service.flatMap { ServiceCatalog.definition(id: $0)?.placeholderPrefix } ?? ""
         return prefix + "kasa-placeholder-" + Data.random(count: 18).base64URLString
-    }
-}
-
-/// SSH key generation, provided by KasaSSH once it is wired in.
-enum SSHKeys {
-    struct Generated {
-        var privateKey: String
-        var authorizedKey: String
-        var fingerprint: String
-    }
-
-    static func generate(comment: String) throws -> Generated {
-        throw KasaError.unavailable("ssh key generation is not part of this build yet")
     }
 }

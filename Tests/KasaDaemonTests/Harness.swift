@@ -62,7 +62,8 @@ final class Harness {
 
     /// - Parameter present: what the daemon is told when it checks that
     ///   the person is there. Nobody is ever asked for a fingerprint.
-    init(present: Bool = true) throws {
+    /// - Parameter sshAgent: whether the daemon serves SSH keys.
+    init(present: Bool = true, sshAgent: Bool = false) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
         home = URL(fileURLWithPath: "/tmp/kasa-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
@@ -71,7 +72,7 @@ final class Harness {
         daemon = try Daemon(configuration: DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
             presence: FixedPresence(present: present),
-            trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: false))
+            trampolineExecutable: Self.trampoline, enableSSHAgent: sshAgent, enableProxy: false))
         try daemon.start()
     }
 
