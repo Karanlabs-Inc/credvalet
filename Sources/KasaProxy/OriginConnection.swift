@@ -227,13 +227,10 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
         eventLoop: EventLoop,
         completion: @escaping (Result<OriginHandler, OriginFailure>) -> Void
     ) {
-        var bootstrap = ClientBootstrap(group: eventLoop)
+        let bootstrap = ClientBootstrap(group: eventLoop)
             .channelOption(.socketOption(.so_keepalive), value: 1)
             .channelOption(.tcpOption(.tcp_nodelay), value: 1)
-        if runtime.configuration.connectTimeout > 0 {
-            bootstrap = bootstrap.connectTimeout(TimeAmount(seconds: runtime.configuration.connectTimeout))
-        }
-        bootstrap = bootstrap
+            .connectTimeout(runtime.configuration.bootstrapConnectTimeout)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
@@ -279,6 +276,18 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 }
             }
         }
+    }
+}
+
+extension ProxyConfiguration {
+    /// The limit for establishing an outgoing TCP connection.
+    ///
+    /// With ``connectTimeout`` turned off this is an hour, which never comes
+    /// before the operating system gives up on its own. Leaving the setting
+    /// out would not turn the limit off: the bootstrap has a default of ten
+    /// seconds.
+    var bootstrapConnectTimeout: TimeAmount {
+        self.connectTimeout > 0 ? TimeAmount(seconds: self.connectTimeout) : .hours(1)
     }
 }
 

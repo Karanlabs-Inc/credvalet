@@ -261,7 +261,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
             .channelOption(.socketOption(.so_keepalive), value: 1)
             .channelOption(.tcpOption(.tcp_nodelay), value: 1)
             .channelOption(.allowRemoteHalfClosure, value: true)
-            .connectTimeout(TimeAmount(seconds: runtime.configuration.connectTimeout > 0 ? runtime.configuration.connectTimeout : 60))
+            .connectTimeout(runtime.configuration.bootstrapConnectTimeout)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(TunnelHandler())
