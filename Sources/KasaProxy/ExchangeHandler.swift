@@ -410,15 +410,22 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
 
         guard let context = self.context else { return }
         self.state = .evaluating
-        let policy = self.runtime.policy
+        let runtime = self.runtime
         let connection = exchange.connection
         let id = exchange.id
         let eventLoop = context.eventLoop
         let handler = NIOLoopBound(self, eventLoop: eventLoop)
         exchange.evaluation = Task {
-            let verdict = await policy.evaluate(policyHead, connection: connection)
-            eventLoop.execute {
+            let verdict = await runtime.policy.evaluate(policyHead, connection: connection)
+            let delivered = runtime.run(on: eventLoop) {
                 handler.value.receive(verdict, for: id, head: policyHead, connection: connection)
+            }
+            if !delivered {
+                // The proxy was stopped while the policy was deciding, and
+                // this connection went with it. The policy was asked, so it
+                // is told how it ended.
+                runtime.policy.completed(policyHead, status: nil, connection: connection)
+                runtime.emit(.request(host: policyHead.host, port: policyHead.port, status: nil))
             }
         }
     }

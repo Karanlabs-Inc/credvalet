@@ -128,13 +128,19 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
         let connection = ProxyConnection(sessionToken: ProxyAuthorization.sessionToken(in: head.headers))
 
         self.state = .deciding
-        let policy = self.runtime.policy
+        let runtime = self.runtime
         let eventLoop = context.eventLoop
         let handler = NIOLoopBound(self, eventLoop: eventLoop)
         let boundContext = NIOLoopBound(context, eventLoop: eventLoop)
         self.decision = Task {
-            let decision = await policy.decideConnect(host: target.host.name, port: target.port, connection: connection)
-            eventLoop.execute {
+            let decision = await runtime.policy.decideConnect(
+                host: target.host.name,
+                port: target.port,
+                connection: connection
+            )
+            // Nothing is left to do with a decision that arrives after the
+            // proxy has been stopped: the connection is gone.
+            _ = runtime.run(on: eventLoop) {
                 handler.value.receive(decision, target: target, connection: connection, context: boundContext.value)
             }
         }

@@ -173,8 +173,11 @@ is incomplete.
 `ProxyConfiguration` has three, in seconds, and zero turns each one off:
 `connectTimeout` (15), `originIdleTimeout` (600) and `clientIdleTimeout`
 (300). There is deliberately no limit on how long the policy may take: a
-decision can wait for a person. If the client goes away meanwhile, the task
-running `evaluate` or `decideConnect` is cancelled.
+decision can wait for a person. If the client goes away meanwhile, or the
+proxy is stopped, the task running `evaluate` or `decideConnect` is
+cancelled. `stop()` does not wait for it: a verdict that comes later is not
+carried out, and `completed` is called with a nil status all the same, since
+the policy was asked.
 
 ## Limits
 

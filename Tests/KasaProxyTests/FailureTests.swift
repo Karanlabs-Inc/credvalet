@@ -62,6 +62,35 @@ final class FailureTests: ProxyTestCase {
         XCTAssertEqual(self.origin.requests.count, 0, "a verdict for a client that is gone is not carried out")
     }
 
+    func testAVerdictThatComesAfterTheProxyStoppedIsStillReported() async throws {
+        // A policy that does not react to cancellation, like one that is
+        // waiting for a person to answer.
+        let asked = Flag()
+        let answer = Gate()
+        self.policy.onRequest { head, _ in
+            asked.set()
+            await answer.wait()
+            return .forward(head, redact: [])
+        }
+        let plain = try TestOrigin(group: self.group, tls: nil)
+        defer { plain.stop() }
+
+        let authority = "localhost:\(plain.port)"
+        let client = try RawClient(port: self.proxyPort)
+        client.send("GET http://\(authority)/hello HTTP/1.1\r\nHost: \(authority)\r\n\r\n")
+        XCTAssertTrue(eventually { asked.isSet })
+
+        try await self.proxy.stop()
+        XCTAssertEqual(client.readToEnd(), "", "the connection is closed without an answer")
+        answer.open()
+
+        // The proxy's threads are gone by now. The policy hears about its
+        // request all the same.
+        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
+        XCTAssertNil(self.policy.completions.first?.status)
+        XCTAssertEqual(plain.requests.count, 0, "a verdict for a stopped proxy is not carried out")
+    }
+
     func testAClientThatLeavesWhileTheOriginWorksReleasesTheOriginConnection() throws {
         let result = try self.curl(["--max-time", "0.5", self.originURL("/stall")])
         XCTAssertEqual(result.exitCode, 28, "curl was meant to give up")
@@ -98,6 +127,32 @@ final class FailureTests: ProxyTestCase {
         ])
         XCTAssertEqual(result.exitCode, 0, result.errors)
         XCTAssertEqual(result.text, "hello from the origin\n200\nhello from the origin\n200\n")
+    }
+}
+
+/// Something to wait for that takes no notice of cancellation.
+final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let openAlready = self.lock.withLock { () -> Bool in
+                if !self.isOpen { self.waiting.append(continuation) }
+                return self.isOpen
+            }
+            if openAlready { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let waiting = self.lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            self.isOpen = true
+            defer { self.waiting = [] }
+            return self.waiting
+        }
+        for continuation in waiting { continuation.resume() }
     }
 }
 

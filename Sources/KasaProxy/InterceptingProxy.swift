@@ -19,7 +19,7 @@ public final class InterceptingProxy: @unchecked Sendable {
     private enum State {
         case initial
         case starting
-        case running(group: MultiThreadedEventLoopGroup, server: Channel)
+        case running(group: MultiThreadedEventLoopGroup, server: Channel, runtime: ProxyRuntime)
         case stopped
     }
 
@@ -42,7 +42,8 @@ public final class InterceptingProxy: @unchecked Sendable {
     deinit {
         // A proxy that is dropped while running would leave its threads and
         // its listener behind.
-        if case .running(let group, _) = self.state {
+        if case .running(let group, _, let runtime) = self.state {
+            runtime.stop()
             group.shutdownGracefully { _ in }
         }
     }
@@ -95,12 +96,11 @@ public final class InterceptingProxy: @unchecked Sendable {
             }
             let stoppedMeanwhile = self.lock.withLock { () -> Bool in
                 guard case .starting = self.state else { return true }
-                self.state = .running(group: group, server: server)
+                self.state = .running(group: group, server: server, runtime: runtime)
                 return false
             }
             if stoppedMeanwhile {
                 try? await server.close()
-                try? await group.shutdownGracefully()
                 throw CancellationError()
             }
             return port
@@ -108,6 +108,7 @@ public final class InterceptingProxy: @unchecked Sendable {
             self.lock.withLock {
                 if case .starting = self.state { self.state = .stopped }
             }
+            runtime.stop()
             try? await group.shutdownGracefully()
             throw error
         }
@@ -115,14 +116,21 @@ public final class InterceptingProxy: @unchecked Sendable {
 
     /// Stops listening and closes every connection, including requests in
     /// flight. Does nothing if the proxy is not running.
+    ///
+    /// A call of the policy that is running at this moment is cancelled, not
+    /// awaited. If `evaluate` returns later, its verdict is not carried out
+    /// and ``ProxyPolicy/completed(_:status:connection:)`` is called with a
+    /// nil status.
     public func stop() async throws {
-        let running = self.lock.withLock { () -> (MultiThreadedEventLoopGroup, Channel)? in
+        let running = self.lock.withLock { () -> (MultiThreadedEventLoopGroup, Channel, ProxyRuntime)? in
             defer { self.state = .stopped }
-            guard case .running(let group, let server) = self.state else { return nil }
-            return (group, server)
+            guard case .running(let group, let server, let runtime) = self.state else { return nil }
+            return (group, server, runtime)
         }
-        guard let (group, server) = running else { return }
+        guard let (group, server, runtime) = running else { return }
         try? await server.close()
+        // From here on no answer of the policy is handed to a loop.
+        runtime.stop()
         // Shutting the loops down closes all remaining channels.
         try await group.shutdownGracefully()
     }
@@ -165,11 +173,13 @@ public final class InterceptingProxy: @unchecked Sendable {
 }
 
 /// What every connection of a running proxy shares.
-final class ProxyRuntime: Sendable {
+final class ProxyRuntime: @unchecked Sendable {
     let authority: CertificateAuthority
     let policy: any ProxyPolicy
     let configuration: ProxyConfiguration
     let originTLS: NIOSSLContext
+    private let lock = NSLock()
+    private var stopped = false
 
     init(
         authority: CertificateAuthority,
@@ -185,5 +195,27 @@ final class ProxyRuntime: Sendable {
 
     func emit(_ event: ProxyEvent) {
         self.configuration.eventHandler?(event)
+    }
+
+    /// Hands `work` to the event loop of a connection, from a thread that
+    /// is not one of the proxy's own. Returns false, and does nothing, once
+    /// the proxy has been stopped.
+    ///
+    /// The policy answers on a thread of its own and at a time of its own,
+    /// possibly long after `stop()`. An event loop that has shut down cannot
+    /// take work any more, so the question whether the proxy still runs and
+    /// the handing over are one step here: `stop()` waits for it, and a loop
+    /// runs everything it was given before it began to shut down.
+    func run(on eventLoop: EventLoop, _ work: @escaping @Sendable () -> Void) -> Bool {
+        self.lock.withLock {
+            guard !self.stopped else { return false }
+            eventLoop.execute(work)
+            return true
+        }
+    }
+
+    /// Called before the event loops are shut down.
+    func stop() {
+        self.lock.withLock { self.stopped = true }
     }
 }

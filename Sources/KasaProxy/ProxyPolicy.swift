@@ -113,5 +113,8 @@ public protocol ProxyPolicy: Sendable {
     /// request, a `Host` header for another host) are not reported here.
     ///
     /// Called on an I/O thread: it must return quickly and must not block.
+    /// The one exception is a verdict that `evaluate` returns after the
+    /// proxy has been stopped: that request is completed, with a nil status,
+    /// on the thread `evaluate` returned on.
     func completed(_ head: ProxyRequestHead, status: Int?, connection: ProxyConnection)
 }
