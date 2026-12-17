@@ -57,11 +57,15 @@ public struct Grant: Codable, Sendable, Equatable, Identifiable {
     /// Grants made together by `kasa session start` share this.
     public var session: String?
     public var uses: Int
+    /// Whether the approval included handing the secret to a program. An
+    /// approval given for a request the daemon makes itself says nothing
+    /// about that, and does not cover it.
+    public var handsOver: Bool
 
     public init(
         id: String = Grant.makeID(), recordID: UUID, ref: Ref, requesterScope: String,
         requesterLabel: String, createdAt: Date = Date(), expiresAt: Date,
-        session: String? = nil, uses: Int = 0
+        session: String? = nil, uses: Int = 0, handsOver: Bool = false
     ) {
         self.id = id
         self.recordID = recordID
@@ -72,7 +76,11 @@ public struct Grant: Codable, Sendable, Equatable, Identifiable {
         self.expiresAt = expiresAt
         self.session = session
         self.uses = uses
+        self.handsOver = handsOver
     }
+
+    /// Whether this approval is enough for the given kind of use.
+    public func covers(_ use: SecretUse) -> Bool { handsOver || !use.handsOver }
 
     public static func makeID() -> String {
         String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()
@@ -91,6 +99,10 @@ public enum SecretUse: String, Codable, Sendable {
     case environment
     /// It signs an SSH authentication challenge or a git commit.
     case ssh
+
+    /// Whether the secret leaves the daemon. In every other use the daemon
+    /// keeps it and does the work itself.
+    public var handsOver: Bool { self == .environment }
 }
 
 /// The shape of an HTTP request, as far as policy cares.

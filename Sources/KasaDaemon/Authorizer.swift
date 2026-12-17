@@ -30,7 +30,7 @@ extension Daemon {
         for use in uses {
             let decision = Policy.decide(
                 record: use.record, use: use.use, request: use.request,
-                hasGrant: state.hasGrant(recordID: use.record.id, scope: requester.scope),
+                hasGrant: state.hasGrant(recordID: use.record.id, scope: requester.scope, use: use.use),
                 globalRules: settings.rules,
                 overLimit: { key, limit in
                     limitKeys.append(key)
@@ -59,13 +59,18 @@ extension Daemon {
             let decision = ask(ApprovalRequest(
                 kind: .use, requester: requester, action: action, details: details,
                 records: toAsk.map(\.use.record.ref), rememberable: rememberable,
-                duration: settings.grantDuration))
+                duration: settings.grantDuration, handsOver: toAsk.contains { $0.use.use.handsOver }))
             switch decision {
             case .approved(let remember):
                 outcome = .approved
                 if remember, rememberable {
                     for item in toAsk {
-                        state.addGrant(record: item.use.record, requester: requester, duration: settings.grantDuration)
+                        // The approval covers what was asked for and no
+                        // more: saying yes to a request the daemon sends
+                        // is not saying yes to handing the secret out.
+                        state.addGrant(
+                            record: item.use.record, requester: requester, duration: settings.grantDuration,
+                            handsOver: item.use.use.handsOver)
                     }
                 }
             case .denied(let reason):

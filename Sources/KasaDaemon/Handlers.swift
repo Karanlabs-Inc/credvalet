@@ -457,7 +457,8 @@ extension Daemon {
         let decision = ask(ApprovalRequest(
             kind: .session, requester: requester,
             action: "use \(records.count) record\(records.count == 1 ? "" : "s") for \(TerminalApprover.describe(request.duration)) without asking again",
-            records: records.map(\.ref), rememberable: false, duration: request.duration))
+            details: ["This covers requests made through \(Brand.name) and handing the secrets to programs it starts."],
+            records: records.map(\.ref), rememberable: false, duration: request.duration, handsOver: true))
         if case .denied(let reason) = decision {
             state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "startSession",
@@ -465,7 +466,7 @@ extension Daemon {
             throw KasaError.denied("not approved: \(reason)")
         }
         let grants = records.map {
-            state.addGrant(record: $0, requester: requester, duration: request.duration, session: session)
+            state.addGrant(record: $0, requester: requester, duration: request.duration, session: session, handsOver: true)
         }
         state.record(AuditEntry(
             requester: requester.summary, processID: requester.processID, operation: "startSession",
@@ -525,7 +526,7 @@ extension Daemon {
         }
         let decision = Policy.decide(
             record: record, use: request.use, request: shape,
-            hasGrant: state.hasGrant(recordID: record.id, scope: requester.scope),
+            hasGrant: state.hasGrant(recordID: record.id, scope: requester.scope, use: request.use),
             globalRules: state.read { $0.contents.settings.rules },
             overLimit: { self.state.isOverLimit($0, limit: $1) })
         switch decision {

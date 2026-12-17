@@ -25,10 +25,14 @@ public struct ApprovalRequest: Sendable, Identifiable {
     public var rememberable: Bool
     /// How long "a while" is, in seconds.
     public var duration: TimeInterval
+    /// Whether saying yes hands a secret to a program the requester
+    /// starts, which can then read it and pass it on. Otherwise the daemon
+    /// keeps the secret and does the work itself.
+    public var handsOver: Bool
 
     public init(
         id: UUID = UUID(), kind: Kind, requester: Requester, action: String, details: [String] = [],
-        records: [Ref], rememberable: Bool, duration: TimeInterval
+        records: [Ref], rememberable: Bool, duration: TimeInterval, handsOver: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -38,6 +42,7 @@ public struct ApprovalRequest: Sendable, Identifiable {
         self.records = records
         self.rememberable = rememberable
         self.duration = duration
+        self.handsOver = handsOver
     }
 }
 
@@ -151,7 +156,8 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
             text += "  using: \(request.records.map(\.path).joined(separator: ", "))\n"
         }
         if request.rememberable {
-            text += "Allow? [y]es once, [a]lways for \(Self.describe(request.duration)), [n]o: "
+            let scope = request.handsOver ? "for any program it starts" : "for requests made through \(Brand.name)"
+            text += "Allow? [y]es once, [a]lways for \(Self.describe(request.duration)) \(scope), [n]o: "
         } else {
             text += "Allow? [y]es, [n]o: "
         }

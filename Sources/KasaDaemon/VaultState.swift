@@ -78,8 +78,10 @@ final class VaultState: @unchecked Sendable {
         return grants
     }
 
-    func hasGrant(recordID: UUID, scope: String, now: Date = Date()) -> Bool {
-        activeGrants(now: now).contains { $0.recordID == recordID && $0.requesterScope == scope }
+    func hasGrant(recordID: UUID, scope: String, use: SecretUse, now: Date = Date()) -> Bool {
+        activeGrants(now: now).contains {
+            $0.recordID == recordID && $0.requesterScope == scope && $0.covers(use)
+        }
     }
 
     func noteUse(recordID: UUID, scope: String) {
@@ -93,13 +95,16 @@ final class VaultState: @unchecked Sendable {
     /// Adds a grant, replacing an earlier one for the same record and
     /// requester.
     @discardableResult
-    func addGrant(record: Record, requester: Requester, duration: TimeInterval, session: String? = nil) -> Grant {
+    func addGrant(
+        record: Record, requester: Requester, duration: TimeInterval, session: String? = nil, handsOver: Bool
+    ) -> Grant {
         lock.lock()
         defer { lock.unlock() }
         grants.removeAll { $0.recordID == record.id && $0.requesterScope == requester.scope }
         let grant = Grant(
             recordID: record.id, ref: record.ref, requesterScope: requester.scope,
-            requesterLabel: requester.summary, expiresAt: Date().addingTimeInterval(duration), session: session)
+            requesterLabel: requester.summary, expiresAt: Date().addingTimeInterval(duration), session: session,
+            handsOver: handsOver)
         grants.append(grant)
         return grant
     }
