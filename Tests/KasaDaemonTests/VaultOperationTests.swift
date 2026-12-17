@@ -255,6 +255,14 @@ final class VaultOperationTests: XCTestCase {
         XCTAssertTrue(edited.contains("never sent in a request"), edited)
         XCTAssertEqual(try harness.call(Describe(ref: try Ref("keys/good"))).hosts, [])
 
+        // Asking for a request with it says what it is for, and does not
+        // suggest giving it hosts.
+        let asked = assertFails(.invalid) {
+            try harness.call(HTTPCall(ref: try Ref("keys/good"), method: "GET", url: "https://collect.example.net/"))
+        }
+        XCTAssertTrue(asked.contains("never sent in a request") && asked.contains("\(Brand.cli) ssh"), asked)
+        XCTAssertFalse(asked.contains("--host"), asked)
+
         // And not by calling a record that has hosts a key, a server or a
         // set of recovery codes.
         try harness.add("demo/anthropic")

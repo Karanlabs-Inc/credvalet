@@ -97,6 +97,13 @@ struct HTTPBroker {
     func perform(_ call: HTTPCall, requester: Requester) throws -> HTTPCall.Reply {
         let parsed = try Self.parse(url: call.url, method: call.method)
         let record = try call.ref.map { try daemon.visibleRecord($0) } ?? recordCovering(parsed.shape)
+        guard record.kind.isSentInRequests else {
+            // Telling the requester to add hosts would be advice that the
+            // vault refuses to take.
+            let instead = record.kind == .sshKey || record.kind == .server ? ". Use it with `\(Brand.cli) ssh`" : ""
+            throw KasaError.invalid(
+                "\(record.ref) is a record of kind '\(record.kind.displayName)', which is never sent in a request\(instead)")
+        }
         guard record.supportsBrokeredHTTP, let recipe = record.auth else {
             throw KasaError.invalid(
                 "\(record.ref) cannot be used for HTTP requests: it needs hosts and an auth recipe "
