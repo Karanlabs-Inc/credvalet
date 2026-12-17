@@ -47,6 +47,14 @@ final class RunBroker {
         guard request.arguments.allSatisfy({ !$0.utf8.contains(0) }) else {
             throw KasaError.invalid("an argument contains a NUL byte")
         }
+        // The daemon starts programs so that it can hand them something
+        // from the vault. With nothing asked for, nobody would be asked
+        // either, and any local program could have commands started
+        // outside its own sandbox. The command line tool runs such a
+        // command itself.
+        guard !request.bindings.isEmpty else {
+            throw KasaError.invalid("nothing from the vault was asked for, so run the command directly")
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: request.directory, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw KasaError.invalid("working directory \(request.directory) does not exist")

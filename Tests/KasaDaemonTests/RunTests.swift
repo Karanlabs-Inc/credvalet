@@ -44,6 +44,16 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(result.output, "203.0.113.7\n")
     }
 
+    func testACommandThatAsksForNothingIsNotStarted() throws {
+        // Nobody would be asked about it, and the daemon is not a way to
+        // start programs from somewhere else.
+        let marker = harness.home.appendingPathComponent("ran").path
+        harness.approver.forget()
+        assertFails(.invalid) { try harness.run(["/usr/bin/touch", marker]) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+    }
+
     func testExitStatusesAreThoseOfAShell() throws {
         XCTAssertEqual(try harness.run(["/usr/bin/true"], bindings: ["K": "demo/key"]).exitCode, 0)
         XCTAssertEqual(try harness.run(["/bin/sh", "-c", "kill -TERM $$"], bindings: ["K": "demo/key"]).exitCode, 128 + SIGTERM)
