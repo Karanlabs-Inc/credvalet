@@ -417,7 +417,9 @@ what each intercepted request becomes. Whatever the policy says, the proxy:
 
 ## Conventions
 
-- Swift 6 toolchain, language mode 5, macOS 14 or later.
+- Swift language mode 5 and a deployment target of macOS 14, in a package
+  manifest written for Swift tools 6.0. The [README](../README.md#install)
+  says which toolchain kasa is built and tested with.
 - No force unwraps or `try!` on anything derived from input.
 - Never log, print or put in an error message a value that came from a
   secret field.

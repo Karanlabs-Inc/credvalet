@@ -14,7 +14,8 @@ approach.
 
 ## Building and testing
 
-You need macOS 14 or later and a Swift 6 toolchain (Xcode 16 or later).
+You need Xcode 27 (Swift 6.4), the toolchain kasa is built and tested
+with. The [README](README.md#install) says what else may work.
 
 ```sh
 swift build

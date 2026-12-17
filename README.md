@@ -58,12 +58,18 @@ written to an audit log.
 
 ## Install
 
-You need macOS 14 or later and a Swift 6 toolchain (Xcode 16 or later).
+You need a Mac with Xcode 27 (Swift 6.4). kasa is built and tested with
+Xcode 27.2 on macOS 27, and with nothing else so far. Xcode 26 may work,
+but has not been tried. Older versions will not build it as it is: the
+packages pinned in `Package.resolved` need Swift 6.2. The programs are
+built for macOS 14 and later, but have not been run on anything before
+macOS 27.
+
 There is no signed release yet, so you build it yourself. See
 [what that means](SECURITY.md#known-limits) for the master key.
 
 ```sh
-git clone <this repository> kasa && cd kasa
+git clone https://github.com/yusufkaran/kasa.git && cd kasa
 ```
 
 ### The app
