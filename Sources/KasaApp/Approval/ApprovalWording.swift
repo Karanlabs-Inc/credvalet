@@ -86,6 +86,15 @@ enum ApprovalWording {
         }
     }
 
+    /// What the system's dialog says is being confirmed when a value was
+    /// entered at a prompt. It says where the value came from, so a click
+    /// on the wrong button shows up as the wrong sentence.
+    static func presenceReason(for prompt: SecretPrompt, fromClipboard: Bool) -> String {
+        let field = Shown.line(prompt.field, limit: 40)
+        let source = fromClipboard ? "what is on the clipboard" : "the value you typed"
+        return "store \(source) as '\(field)' of \(prompt.ref.path)"
+    }
+
     /// `a/b`, `a/b, c/d`, `a/b, c/d and 3 more`.
     static func recordList(_ refs: [Ref], limit: Int = 2) -> String {
         guard !refs.isEmpty else { return "" }
@@ -103,12 +112,16 @@ enum ApprovalWording {
     }
 
     /// Shown when the fingerprint or password was not given.
-    static func presenceFailure(_ message: String) -> String {
+    ///
+    /// - Parameter storing: the answer was a value to store, not a yes.
+    static func presenceFailure(_ message: String, storing: Bool = false) -> String {
         // The system's own messages end in a full stop. This sentence
         // brings its own.
         var reason = Shown.line(message, limit: 200)
         while reason.hasSuffix(".") { reason.removeLast() }
-        return "Nothing was approved: \(reason). You can try again or deny."
+        return storing
+            ? "Nothing was stored: \(reason). You can try again or cancel."
+            : "Nothing was approved: \(reason). You can try again or deny."
     }
 }
 

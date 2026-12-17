@@ -63,7 +63,7 @@ final class AppApproverTests: XCTestCase {
         XCTAssertNil(ApprovalWording.rememberTitle(for: request), "a change is approved once or not at all")
         XCTAssertTrue(vault.owner.records().isEmpty, "nothing is stored before the answer")
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         let record = try await adding.value
 
         XCTAssertEqual(record.ref.path, "myapp/stripe")
@@ -85,7 +85,7 @@ final class AppApproverTests: XCTestCase {
 
         let adding = addStripe(vault)
         await eventually { center.current != nil }
-        center.deny()
+        center.denyShown()
 
         do {
             _ = try await adding.value
@@ -104,13 +104,13 @@ final class AppApproverTests: XCTestCase {
 
         let adding = addStripe(vault)
         await eventually { center.current != nil }
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         await eventually("the check fails") { center.notice != nil }
 
         XCTAssertTrue(vault.owner.records().isEmpty, "allowed in the panel, but the person was not confirmed")
         XCTAssertNotNil(center.current, "the client is still waiting")
 
-        center.deny()
+        center.denyShown()
         do {
             _ = try await adding.value
             XCTFail("the change must fail")
@@ -207,7 +207,7 @@ final class AppApproverTests: XCTestCase {
         XCTAssertEqual(ApprovalWording.rememberTitle(for: request), "Allow for 4 hours")
         XCTAssertEqual(ApprovalWording.rememberScope(for: request), "for any program it starts")
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         let status = try await running.value
         XCTAssertEqual(status, 0)
 
@@ -231,7 +231,7 @@ final class AppApproverTests: XCTestCase {
 
         let running = inBackground { try vault.run(["/usr/bin/true"], binding: "KEY", to: "myapp/stripe") }
         await eventually { center.current != nil }
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         let status = try await running.value
 
         XCTAssertEqual(status, 0)
@@ -240,7 +240,7 @@ final class AppApproverTests: XCTestCase {
         // So the next use asks again.
         let next = inBackground { try vault.run(["/usr/bin/true"], binding: "KEY", to: "myapp/stripe") }
         await eventually("the second use asks too") { center.current != nil }
-        center.deny()
+        center.denyShown()
         do {
             _ = try await next.value
             XCTFail("a denied run must fail")
@@ -264,7 +264,7 @@ final class AppApproverTests: XCTestCase {
         XCTAssertNil(ApprovalWording.rememberTitle(for: request))
 
         // Even if something asked the center to remember, it would not.
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         let status = try await running.value
         XCTAssertEqual(status, 0)
         XCTAssertTrue(vault.owner.grants().isEmpty)
@@ -290,7 +290,7 @@ final class AppApproverTests: XCTestCase {
         XCTAssertEqual(prompt.field, "key")
         XCTAssertTrue(prompt.details.contains("its secret may be sent to: api.openai.com"), "\(prompt.details)")
 
-        center.submitSecret(Data(typed.utf8))
+        center.submitShown(Data(typed.utf8))
         let record = try await adding.value
 
         XCTAssertEqual(record.fields.filter(\.secret).map(\.name), ["key"])
@@ -312,7 +312,7 @@ final class AppApproverTests: XCTestCase {
             try vault.call(Add(record: RecordDraft(ref: try Ref("myapp/openai")), secrets: [SecretInput(source: .prompt)]))
         }
         await eventually { center.current != nil }
-        center.deny()
+        center.denyShown()
 
         do {
             _ = try await adding.value

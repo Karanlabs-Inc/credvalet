@@ -227,6 +227,24 @@ final class ScriptedPresence: PresenceChecker, @unchecked Sendable {
     }
 }
 
+extension ApprovalCenter {
+    // The panel answers for the request its buttons were drawn for. These
+    // answer for whatever is on screen at the moment they are called,
+    // which is the same thing in a test that has just looked.
+
+    func denyShown() {
+        if let id = current?.id { deny(id) }
+    }
+
+    func allowShown(remember: Bool) {
+        if let id = current?.id { allow(id, remember: remember) }
+    }
+
+    func submitShown(_ value: Data, fromClipboard: Bool = false, then handedOver: (@MainActor () -> Void)? = nil) {
+        if let id = current?.id { submitSecret(value, for: id, fromClipboard: fromClipboard, then: handedOver) }
+    }
+}
+
 /// Keeps a value a background task produced.
 final class Box<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()

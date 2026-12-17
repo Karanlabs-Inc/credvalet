@@ -14,8 +14,10 @@ enum ApprovalLayout {
     static let height: CGFloat = 460
     /// The most detail lines drawn. The daemon sends fewer.
     static let maximumDetails = 60
-    /// How long the allow buttons stay off after a request appears, so a
-    /// click meant for whatever was under the pointer does not land on one.
+    /// How long the buttons that say yes stay off after a request appears,
+    /// so a click meant for whatever was under the pointer does not land
+    /// on one. That goes for a prompt for a value as well: its buttons
+    /// store something.
     static let armingDelay: Duration = .milliseconds(700)
 }
 
@@ -33,11 +35,14 @@ struct ApprovalRootView: View {
         ZStack {
             if let pending = center.current {
                 switch pending.content {
+                // Each view is made for one request and answers for that
+                // one only. A new request gets a new view: nothing typed
+                // or armed for the last one carries over.
                 case .decision(let request):
-                    DecisionView(center: center, request: request, options: options)
+                    DecisionView(center: center, id: pending.id, request: request, options: options)
                         .id(pending.id)
                 case .secret(let prompt):
-                    SecretPromptView(center: center, prompt: prompt, options: options)
+                    SecretPromptView(center: center, id: pending.id, prompt: prompt, options: options)
                         .id(pending.id)
                 }
             }
@@ -85,6 +90,8 @@ private struct RequesterHeader: View {
 /// A request to say yes or no to.
 private struct DecisionView: View {
     let center: ApprovalCenter
+    /// The request this view answers for.
+    let id: UUID
     let request: ApprovalRequest
     let options: LaunchOptions
     /// False for a moment after the request appears.
@@ -160,16 +167,16 @@ private struct DecisionView: View {
             HStack(spacing: 10) {
                 // Escape denies. No button answers to Return: a yes takes
                 // a deliberate click and then a fingerprint.
-                Button("Deny") { center.deny() }
+                Button("Deny") { center.deny(id) }
                     .keyboardShortcut(.cancelAction)
                 if center.waitingCount > 0 {
                     Button("Deny All") { center.denyAll() }
                 }
                 Spacer(minLength: 0)
-                Button(ApprovalWording.allowTitle(for: request)) { center.allow(remember: false) }
+                Button(ApprovalWording.allowTitle(for: request)) { center.allow(id, remember: false) }
                     .disabled(!canAllow)
                 if let title = ApprovalWording.rememberTitle(for: request) {
-                    Button(title) { center.allow(remember: true) }
+                    Button(title) { center.allow(id, remember: true) }
                         .disabled(!canAllow)
                         .help(ApprovalWording.rememberScope(for: request) ?? "")
                 }
@@ -219,13 +226,23 @@ private struct StatusLines: View {
 
 /// A request to type a value, so that it reaches the vault without
 /// passing through the program that asked for it to be stored.
+///
+/// Entering a value here is a yes: it creates the record the requester
+/// described, or replaces a secret that was there. So this view is as
+/// careful as the one with the allow buttons. Its buttons stay off for a
+/// moment after it appears, and what they store is stored only after the
+/// person has confirmed that they are there.
 private struct SecretPromptView: View {
     let center: ApprovalCenter
+    /// The request this view answers for.
+    let id: UUID
     let prompt: SecretPrompt
     let options: LaunchOptions
     @State private var text = ""
     @State private var problem: String?
     @State private var clipboardHasText = false
+    /// False for a moment after the request appears.
+    @State private var armed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -255,6 +272,10 @@ private struct SecretPromptView: View {
             footer
         }
         .onAppear { clipboardHasText = NSPasteboard.general.availableType(from: [.string]) != nil }
+        .task {
+            try? await Task.sleep(for: ApprovalLayout.armingDelay)
+            armed = true
+        }
     }
 
     private func row(_ label: String, _ value: String) -> some View {
@@ -278,6 +299,7 @@ private struct SecretPromptView: View {
             SecureField("Click here, then type or paste the value", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(save)
+                .disabled(center.stage != .asking)
             Text("The value goes straight into the vault. The program that asked does not see it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -289,14 +311,14 @@ private struct SecretPromptView: View {
             }
             StatusLines(center: center)
             HStack(spacing: 10) {
-                Button("Cancel") { center.deny() }
+                Button("Cancel") { center.deny(id) }
                     .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 0)
                 Button("Use the Clipboard") { useClipboard() }
-                    .disabled(!clipboardHasText)
+                    .disabled(!canStore || !clipboardHasText)
                     .help("Store what is on the clipboard, for a value with several lines such as a private key. It is not shown, and the clipboard is cleared afterwards.")
                 Button("Save") { save() }
-                    .disabled(SecretEntry.bytes(typed: text) == nil)
+                    .disabled(!canStore || SecretEntry.bytes(typed: text) == nil)
             }
             .controlSize(.large)
         }
@@ -304,21 +326,33 @@ private struct SecretPromptView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var canStore: Bool { armed && center.stage == .asking }
+
     private func save() {
-        guard let bytes = SecretEntry.bytes(typed: text) else { return }
-        text = ""
-        center.submitSecret(bytes)
+        guard canStore, let bytes = SecretEntry.bytes(typed: text) else { return }
+        problem = nil
+        // The field keeps what was typed until the request is answered: a
+        // fingerprint that is not read the first time must not cost the
+        // person the value. The view, and the field with it, goes away
+        // with the request.
+        center.submitSecret(bytes, for: id)
     }
 
     private func useClipboard() {
+        guard canStore else { return }
+        // Read now, so that what is confirmed is what was on the clipboard
+        // when the button was clicked, and not what a program put there
+        // while the system's dialog was up.
         let content = Clipboard.readString()
         guard let bytes = SecretEntry.bytes(clipboard: content) else {
             problem = "The clipboard is empty or does not hold text."
             return
         }
-        center.submitSecret(bytes)
-        // The value now lives in the vault. A copy left on the clipboard
-        // would stay readable by every program.
-        if let content { Clipboard.clear(ifStillContains: content) }
+        problem = nil
+        center.submitSecret(bytes, for: id, fromClipboard: true) {
+            // The value is on its way into the vault. A copy left on the
+            // clipboard would stay readable by every program.
+            if let content { Clipboard.clear(ifStillContains: content) }
+        }
     }
 }

@@ -11,8 +11,11 @@ import Observation
 ///
 /// - Requests are answered in the order they arrived, one on screen at a
 ///   time.
-/// - Nothing is approved until the presence check has passed. A click is
-///   not enough: a program can click.
+/// - Nothing is approved and no value is stored until the presence check
+///   has passed. A click is not enough, and neither is typing: a program
+///   can do both.
+/// - An answer names the request it is for, and counts only while that
+///   request is the one on screen.
 /// - Every request gets exactly one answer. One that is not answered in
 ///   time is refused, shortly before the daemon would give up on it.
 @MainActor
@@ -42,8 +45,9 @@ final class ApprovalCenter {
     enum Stage: Equatable {
         /// The buttons are live.
         case asking
-        /// Allow was chosen. The system is asking for a fingerprint or the
-        /// password, and nothing is approved until it has one.
+        /// An answer was chosen that needs a person behind it. The system
+        /// is asking for a fingerprint or the password, and nothing is
+        /// approved or stored until it has one.
         case confirming
     }
 
@@ -121,11 +125,18 @@ final class ApprovalCenter {
 
     // MARK: What the person answers
 
-    /// Refuses the request on screen. Always possible, also while the
-    /// system is asking for a fingerprint.
-    func deny() {
-        guard let current else { return }
-        resolve(current.id, .refused(ApprovalWording.declined))
+    // Every answer names the request it is for. The panel passes the one
+    // its buttons were drawn for. A request can leave the screen at any
+    // moment: it times out, and the next one takes its place while the
+    // pointer is already on its way down. An answer that arrives for a
+    // request that is no longer on screen is dropped. It must never land
+    // on the one that took its place, which the person has not read.
+
+    /// Refuses a request. Always possible, also while the system is asking
+    /// for a fingerprint.
+    func deny(_ id: UUID) {
+        guard current?.id == id else { return }
+        resolve(id, .refused(ApprovalWording.declined))
     }
 
     /// Refuses the request on screen and every request behind it.
@@ -134,23 +145,54 @@ final class ApprovalCenter {
         for id in all { resolve(id, .refused(ApprovalWording.declined)) }
     }
 
-    /// Approves the request on screen, once the person has shown they are
-    /// there.
+    /// Approves a request, once the person has shown they are there.
     ///
     /// - Parameter remember: also allow later uses for a while. Ignored
     ///   unless the request offers it.
-    func allow(remember: Bool) {
-        guard let pending = current, stage == .asking, case .decision(let request) = pending.content else { return }
+    func allow(_ id: UUID, remember: Bool) {
+        guard let pending = current, pending.id == id, stage == .asking,
+              case .decision(let request) = pending.content else { return }
+        let remember = remember && request.rememberable
+        confirm(
+            pending, reason: ApprovalWording.presenceReason(for: request, remember: remember),
+            then: .approved(remember: remember))
+    }
+
+    /// Stores what the person entered for a prompt, once they have shown
+    /// they are there.
+    ///
+    /// A value entered here is the consent to a change: it creates the
+    /// record the requester described, or replaces a secret that was
+    /// there. It is confirmed like any other yes.
+    ///
+    /// - Parameters:
+    ///   - fromClipboard: the value was taken from the clipboard and not
+    ///     typed. The system's dialog says which.
+    ///   - handedOver: runs once the value is on its way into the vault.
+    ///     Not run if the person does not confirm.
+    func submitSecret(
+        _ value: Data, for id: UUID, fromClipboard: Bool = false, then handedOver: (@MainActor () -> Void)? = nil
+    ) {
+        guard let pending = current, pending.id == id, stage == .asking,
+              case .secret(let prompt) = pending.content, !value.isEmpty else { return }
+        confirm(
+            pending, reason: ApprovalWording.presenceReason(for: prompt, fromClipboard: fromClipboard),
+            then: .value(value), afterwards: handedOver)
+    }
+
+    /// Asks the person to show they are there, and gives `pending` the
+    /// answer `outcome` if they do.
+    private func confirm(
+        _ pending: Pending, reason: String, then outcome: Outcome, afterwards: (@MainActor () -> Void)? = nil
+    ) {
         stage = .confirming
         notice = nil
         onChange?()
 
-        let remember = remember && request.rememberable
-        let reason = ApprovalWording.presenceReason(for: request, remember: remember)
         let presence = self.presence
         // One system dialog at a time. A check started for a request that
-        // has since timed out can still be on screen; its result counts
-        // for nothing, and this one waits its turn.
+        // has since been answered may still be on its way out; its result
+        // counts for nothing, and this one waits its turn.
         let earlier = presenceCheck
         presenceCheck = Task { [weak self] in
             await earlier?.value
@@ -161,14 +203,12 @@ final class ApprovalCenter {
                 self.presenceFailed(for: pending.id, message: KasaError.wrap(error).message)
                 return
             }
-            self.presencePassed(for: pending.id, remember: remember)
+            // Refused or timed out while the system's dialog was up: the
+            // confirmation arrives for a request that no longer exists.
+            guard self.isConfirming(pending.id) else { return }
+            self.resolve(pending.id, outcome)
+            afterwards?()
         }
-    }
-
-    /// Stores what the person typed for the prompt on screen.
-    func submitSecret(_ value: Data) {
-        guard let pending = current, case .secret = pending.content, !value.isEmpty else { return }
-        resolve(pending.id, .value(value))
     }
 
     /// Refuses everything, now and from here on. Called when the app quits,
@@ -211,17 +251,12 @@ final class ApprovalCenter {
         current?.id == id && stage == .confirming
     }
 
-    private func presencePassed(for id: UUID, remember: Bool) {
-        // Refused or timed out while the system dialog was up: the
-        // confirmation arrives for a request that no longer exists.
-        guard isConfirming(id) else { return }
-        resolve(id, .approved(remember: remember))
-    }
-
     private func presenceFailed(for id: UUID, message: String) {
-        guard isConfirming(id) else { return }
+        guard isConfirming(id), let current else { return }
+        var storing = false
+        if case .secret = current.content { storing = true }
         stage = .asking
-        notice = ApprovalWording.presenceFailure(message)
+        notice = ApprovalWording.presenceFailure(message, storing: storing)
         onChange?()
     }
 
@@ -246,6 +281,13 @@ final class ApprovalCenter {
         }
 
         if current?.id == id {
+            if stage == .confirming {
+                // Answered while the system was still asking, by a timeout
+                // or a refusal. Its dialog now decides nothing: take it
+                // down. When the check itself brought the answer, this
+                // cancels a task that is about to end anyway.
+                presenceCheck?.cancel()
+            }
             current = nil
             stage = .asking
             notice = nil

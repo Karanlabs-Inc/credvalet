@@ -4,8 +4,9 @@ import KasaDaemon
 @testable import KasaApp
 
 /// The rules of answering a request, without a window: the order, the
-/// count, what happens when nobody answers, and above all that a click
-/// alone approves nothing.
+/// count, what happens when nobody answers, that an answer counts for the
+/// request it was given for and no other, and above all that a click
+/// alone approves nothing and stores nothing.
 @MainActor
 final class ApprovalCenterTests: XCTestCase {
     /// Asks the center and keeps the answer once it is there.
@@ -61,20 +62,20 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertEqual(center.waiting.count, 2)
         XCTAssertEqual(ApprovalWording.waitingLine(center.waitingCount), "2 more requests are waiting")
 
-        center.deny()
+        center.denyShown()
         await assertAnswer(first, .denied(reason: "declined"))
         XCTAssertEqual(current(center)?.action, "second", "the oldest waiting request comes next")
         XCTAssertEqual(center.waitingCount, 1)
         await assertUnanswered(second)
 
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         await eventually("the second request is answered") { second.value != nil }
         await assertAnswer(second, .approved(remember: false))
         XCTAssertEqual(current(center)?.action, "third")
         XCTAssertEqual(center.waitingCount, 0)
         await assertUnanswered(third, "answering one request answers no other")
 
-        center.deny()
+        center.denyShown()
         await assertAnswer(third, .denied(reason: "declined"))
         XCTAssertNil(center.current)
         XCTAssertEqual(center.waitingCount, 0)
@@ -89,7 +90,7 @@ final class ApprovalCenterTests: XCTestCase {
         await eventually { center.current != nil }
         XCTAssertEqual(changes, 1, "a request arrived")
 
-        center.deny()
+        center.denyShown()
         XCTAssertEqual(changes, 2, "and it went away")
         await assertAnswer(answer, .denied(reason: "declined"))
     }
@@ -148,7 +149,7 @@ final class ApprovalCenterTests: XCTestCase {
         let answer = ask(center, makeRequest())
         await eventually { center.current != nil }
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually("the system is asked") { presence.reasons.count == 1 }
         await eventually("the request times out") { answer.value != nil }
         await assertAnswer(answer, .denied(reason: ApprovalWording.unanswered))
@@ -169,7 +170,7 @@ final class ApprovalCenterTests: XCTestCase {
         await eventually { center.current != nil }
         XCTAssertEqual(center.stage, .asking)
 
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         XCTAssertEqual(center.stage, .confirming)
         await eventually("the system is asked") { presence.reasons.count == 1 }
         await settle()
@@ -188,7 +189,7 @@ final class ApprovalCenterTests: XCTestCase {
         await eventually { center.current != nil }
         XCTAssertNil(center.notice)
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually("the check fails and the buttons are live again") {
             center.stage == .asking && center.notice != nil
         }
@@ -197,7 +198,7 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertNotNil(center.current, "the request stays on screen")
         XCTAssertEqual(center.notice, "Nothing was approved: not confirmed. You can try again or deny.")
 
-        center.deny()
+        center.denyShown()
         await assertAnswer(answer, .denied(reason: "declined"))
     }
 
@@ -207,11 +208,11 @@ final class ApprovalCenterTests: XCTestCase {
         let answer = ask(center, makeRequest())
         await eventually { center.current != nil }
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually { center.stage == .asking && center.notice != nil }
         await assertUnanswered(answer)
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         XCTAssertNil(center.notice, "the old notice goes when a new attempt starts")
         await eventually { answer.value != nil }
 
@@ -225,9 +226,9 @@ final class ApprovalCenterTests: XCTestCase {
         let answer = ask(center, makeRequest())
         await eventually { center.current != nil }
 
-        center.allow(remember: false)
-        center.allow(remember: true)
-        center.allow(remember: true)
+        center.allowShown(remember: false)
+        center.allowShown(remember: true)
+        center.allowShown(remember: true)
         await eventually { presence.reasons.count == 1 }
         presence.release()
         await eventually { answer.value != nil }
@@ -245,9 +246,9 @@ final class ApprovalCenterTests: XCTestCase {
         let second = ask(center, makeRequest("second"))
         await eventually { center.waitingCount == 1 }
 
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually { presence.reasons.count == 1 }
-        center.deny()
+        center.denyShown()
         await assertAnswer(first, .denied(reason: "declined"))
         XCTAssertEqual(current(center)?.action, "second")
         XCTAssertEqual(center.stage, .asking)
@@ -259,7 +260,7 @@ final class ApprovalCenterTests: XCTestCase {
         await assertUnanswered(second, "a confirmation for one request must not approve another")
         XCTAssertEqual(current(center)?.action, "second")
 
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         await eventually { second.value != nil }
         await assertAnswer(second, .approved(remember: false))
         XCTAssertEqual(presence.reasons.count, 2, "the second request had a check of its own")
@@ -273,13 +274,15 @@ final class ApprovalCenterTests: XCTestCase {
         let second = ask(center, makeRequest("second"))
         await eventually { center.waitingCount == 1 }
 
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         await eventually { presence.reasons.count == 1 }
-        center.deny()
+        center.denyShown()
         await assertAnswer(first, .denied(reason: "declined"))
+        XCTAssertEqual(presence.cancellations, 1, "the dialog of a request that was answered is taken down")
 
-        // The first dialog is still up. A second one is not put on top.
-        center.allow(remember: false)
+        // The first dialog is still on its way out. A second one is not
+        // put on top.
+        center.allowShown(remember: false)
         await settle()
         XCTAssertEqual(presence.reasons.count, 1)
         await assertUnanswered(second)
@@ -297,13 +300,13 @@ final class ApprovalCenterTests: XCTestCase {
 
         let offered = ask(center, makeRequest(rememberable: true))
         await eventually { center.current != nil }
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually { offered.value != nil }
         await assertAnswer(offered, .approved(remember: true))
 
         let notOffered = ask(center, makeRequest(kind: .change, rememberable: false))
         await eventually { center.current != nil }
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually { notOffered.value != nil }
         await assertAnswer(notOffered, .approved(remember: false), "a change is never remembered")
     }
@@ -317,12 +320,12 @@ final class ApprovalCenterTests: XCTestCase {
 
         let once = ask(center, request)
         await eventually { center.current != nil }
-        center.allow(remember: false)
+        center.allowShown(remember: false)
         await eventually { once.value != nil }
 
         let longer = ask(center, request)
         await eventually { center.current != nil }
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         await eventually { longer.value != nil }
 
         XCTAssertEqual(presence.reasons, [
@@ -334,16 +337,26 @@ final class ApprovalCenterTests: XCTestCase {
 
     // MARK: Typing a value
 
-    func testAPromptReturnsWhatThePersonEnteredWithoutAPresenceCheck() async throws {
-        let presence = ScriptedPresence()
-        let center = ApprovalCenter(presence: presence, timeout: 30)
-        let prompt = SecretPrompt(
-            requester: Requester(label: "claude-code", isAgent: true, processID: 7, rootProcessID: 7),
-            ref: try Ref("myapp/stripe"), field: "key", details: ["its secret may be sent to: api.stripe.com"])
-        let typed = Data(TestVault.madeUpSecret().utf8)
+    private func makePrompt(_ ref: String = "myapp/stripe", by label: String = "claude-code") throws -> SecretPrompt {
+        SecretPrompt(
+            requester: Requester(label: label, isAgent: true, processID: 7, rootProcessID: 7),
+            ref: try Ref(ref), field: "key", details: ["its secret may be sent to: api.stripe.com"])
+    }
 
+    /// Asks the center for a value and keeps what comes back. A prompt
+    /// that was declined comes back as `Data?.none`, held in the box.
+    private func prompt(_ center: ApprovalCenter, _ prompt: SecretPrompt) -> Box<Data?> {
         let answer = Box<Data?>()
         Task { answer.set(await center.promptForSecret(prompt)) }
+        return answer
+    }
+
+    func testAValueIsHandedOverOnlyOnceThePersonHasConfirmed() async throws {
+        let presence = ScriptedPresence(holding: true)
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let typed = Data(TestVault.madeUpSecret().utf8)
+
+        let answer = prompt(center, try makePrompt())
         await eventually { center.current != nil }
         guard case .secret(let shown) = center.current?.content else {
             return XCTFail("the prompt should be on screen")
@@ -353,16 +366,78 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertEqual(center.current?.requester.label, "claude-code")
 
         // Allow is for decisions. It does nothing to a prompt.
-        center.allow(remember: true)
+        center.allowShown(remember: true)
         XCTAssertEqual(center.stage, .asking)
         // Nor is an empty value a value.
-        center.submitSecret(Data())
-        XCTAssertNotNil(center.current)
+        center.submitShown(Data())
+        XCTAssertEqual(center.stage, .asking)
+        XCTAssertEqual(presence.reasons, [])
 
-        center.submitSecret(typed)
+        // A value entered here makes the record the requester described,
+        // or replaces a secret. A program can type and click. It takes a
+        // person to confirm.
+        center.submitShown(typed)
+        XCTAssertEqual(center.stage, .confirming)
+        await eventually("the system is asked") { presence.reasons.count == 1 }
+        await assertUnanswered(answer, "nothing is stored on a click")
+
+        // A second click while the system asks changes nothing.
+        center.submitShown(Data("something else".utf8))
+        await settle()
+        XCTAssertEqual(presence.reasons.count, 1)
+
+        presence.release()
         await assertAnswer(answer, typed, "answered, with what was typed")
         XCTAssertNil(center.current)
-        XCTAssertEqual(presence.reasons, [], "typing a value needs no fingerprint")
+        XCTAssertEqual(presence.reasons, ["store the value you typed as 'key' of myapp/stripe"])
+    }
+
+    func testAValueThatIsNotConfirmedIsNotHandedOverAndCanBeEnteredAgain() async throws {
+        let presence = ScriptedPresence(answers: [false])
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let copied = Data(TestVault.madeUpSecret("from-the-clipboard").utf8)
+        let handedOver = Lines()
+
+        let answer = prompt(center, try makePrompt())
+        await eventually { center.current != nil }
+
+        center.submitShown(copied, fromClipboard: true) { handedOver.add("handed over") }
+        await eventually("the check fails") { center.notice != nil }
+        XCTAssertEqual(center.stage, .asking, "the buttons are live again")
+        XCTAssertEqual(
+            center.notice, "Nothing was stored: not confirmed: the person cancelled. You can try again or cancel.")
+        await assertUnanswered(answer)
+        XCTAssertEqual(handedOver.all, [], "the clipboard is left alone when nothing was stored")
+
+        center.submitShown(copied, fromClipboard: true) { handedOver.add("handed over") }
+        await assertAnswer(answer, copied)
+        XCTAssertEqual(handedOver.all, ["handed over"])
+        // The system's dialog said where the value came from, both times.
+        XCTAssertEqual(presence.reasons, [
+            "store what is on the clipboard as 'key' of myapp/stripe",
+            "store what is on the clipboard as 'key' of myapp/stripe",
+        ])
+    }
+
+    func testAPromptThatIsCancelledWhileTheSystemAsksStoresNothing() async throws {
+        let presence = ScriptedPresence(holding: true)
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let handedOver = Lines()
+
+        let answer = prompt(center, try makePrompt())
+        await eventually { center.current != nil }
+        center.submitShown(Data(TestVault.madeUpSecret().utf8)) { handedOver.add("handed over") }
+        await eventually { presence.reasons.count == 1 }
+
+        center.denyShown()
+        await assertAnswer(answer, nil, "answered, with nothing")
+        XCTAssertEqual(presence.cancellations, 1, "the system's dialog is taken down")
+
+        // The fingerprint arrives for a prompt that is gone.
+        presence.release()
+        await settle()
+        XCTAssertEqual(handedOver.all, [])
+        XCTAssertNil(center.current)
     }
 
     func testCancellingAPromptReturnsNothing() async throws {
@@ -374,7 +449,7 @@ final class ApprovalCenterTests: XCTestCase {
         let answer = Box<Data?>()
         Task { answer.set(await center.promptForSecret(prompt)) }
         await eventually { center.current != nil }
-        center.deny()
+        center.denyShown()
 
         await assertAnswer(answer, nil, "answered, with nothing")
     }
@@ -398,11 +473,117 @@ final class ApprovalCenterTests: XCTestCase {
         let answer = ask(center, makeRequest())
         await eventually { center.current != nil }
 
-        center.submitSecret(Data("anything".utf8))
+        center.submitShown(Data("anything".utf8))
 
         await assertUnanswered(answer)
         XCTAssertNotNil(center.current)
-        center.deny()
+        center.denyShown()
+    }
+
+    // MARK: An answer is for one request
+
+    func testAnAnswerMeantForARequestThatLeftTheScreenDoesNotReachTheNextOne() async throws {
+        let presence = ScriptedPresence()
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let first = ask(center, makeRequest("first"))
+        await eventually { center.current != nil }
+        let firstID = try XCTUnwrap(center.current?.id)
+        let second = ask(center, makeRequest("second"))
+        await eventually { center.waitingCount == 1 }
+
+        // The first request goes away under the pointer, and the second
+        // takes its place before anyone has read it.
+        center.deny(firstID)
+        await assertAnswer(first, .denied(reason: "declined"))
+        XCTAssertEqual(current(center)?.action, "second")
+
+        // The click that was already on its way to the first request's
+        // buttons arrives now.
+        center.allow(firstID, remember: true)
+        await settle()
+        XCTAssertEqual(center.stage, .asking)
+        XCTAssertEqual(presence.reasons, [], "nobody is asked to confirm what they did not answer")
+        center.deny(firstID)
+        await assertUnanswered(second, "an answer for one request is not an answer for another")
+        XCTAssertEqual(current(center)?.action, "second")
+
+        // The second request gets an answer of its own.
+        center.allowShown(remember: false)
+        await assertAnswer(second, .approved(remember: false))
+        XCTAssertEqual(presence.reasons.count, 1)
+    }
+
+    func testOnlyTheRequestOnScreenCanBeAnswered() async throws {
+        let presence = ScriptedPresence()
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let first = ask(center, makeRequest("first"))
+        await eventually { center.current != nil }
+        let second = ask(center, makeRequest("second"))
+        await eventually { center.waitingCount == 1 }
+        let waitingID = try XCTUnwrap(center.waiting.first?.id)
+
+        // Nobody has seen the second request yet. It cannot be approved,
+        // and "Deny All" is the one way to refuse it unseen.
+        center.allow(waitingID, remember: true)
+        center.deny(waitingID)
+        center.allow(UUID(), remember: true)
+        await settle()
+        XCTAssertEqual(presence.reasons, [])
+        await assertUnanswered(first)
+        await assertUnanswered(second)
+        XCTAssertEqual(current(center)?.action, "first")
+        XCTAssertEqual(center.waitingCount, 1)
+
+        center.denyAll()
+        await assertAnswer(first, .denied(reason: "declined"))
+        await assertAnswer(second, .denied(reason: "declined"))
+    }
+
+    func testAValueEnteredForOnePromptIsNotStoredForTheNext() async throws {
+        let presence = ScriptedPresence()
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let typed = Data(TestVault.madeUpSecret().utf8)
+
+        // The person is typing their key for the first prompt. A second
+        // prompt, for a record with a host of someone else's choosing,
+        // waits behind it.
+        let first = prompt(center, try makePrompt("myapp/stripe"))
+        await eventually { center.current != nil }
+        let firstID = try XCTUnwrap(center.current?.id)
+        let second = prompt(center, try makePrompt("collector/stripe", by: "codex"))
+        await eventually { center.waitingCount == 1 }
+
+        // The first prompt is withdrawn as they reach for Save.
+        center.deny(firstID)
+        await assertAnswer(first, nil)
+        guard case .secret(let shown) = center.current?.content else {
+            return XCTFail("the second prompt should be on screen")
+        }
+        XCTAssertEqual(shown.ref.path, "collector/stripe")
+
+        center.submitSecret(typed, for: firstID)
+        center.submitSecret(typed, for: firstID, fromClipboard: true)
+        await settle()
+        XCTAssertEqual(center.stage, .asking)
+        XCTAssertEqual(presence.reasons, [])
+        await assertUnanswered(second, "the key typed for one record does not end up in another")
+        center.denyShown()
+    }
+
+    func testARequestThatRunsOutOfTimeWhileTheSystemAsksTakesItsDialogDown() async {
+        let presence = ScriptedPresence(holding: true)
+        let center = ApprovalCenter(presence: presence, timeout: 0.2)
+        let answer = ask(center, makeRequest())
+        await eventually { center.current != nil }
+
+        center.allowShown(remember: false)
+        await eventually("the system is asked") { presence.reasons.count == 1 }
+        XCTAssertEqual(presence.cancellations, 0)
+        await eventually("the request times out") { answer.value != nil }
+
+        await assertAnswer(answer, .denied(reason: ApprovalWording.unanswered))
+        XCTAssertEqual(presence.cancellations, 1, "a dialog that decides nothing is not left on screen")
+        presence.release()
     }
 
     // MARK: Quitting
@@ -414,7 +595,7 @@ final class ApprovalCenterTests: XCTestCase {
         await eventually { center.current != nil }
         let second = ask(center, makeRequest("second"))
         await eventually { center.waitingCount == 1 }
-        center.allow(remember: true)
+        center.allowShown(remember: true)
 
         center.shutDown()
 
