@@ -146,7 +146,7 @@ final class RecordListModelTests: XCTestCase {
         let tokens = RecordListModel.listing(all: records, query: "", kinds: [.token], search: vault.owner.search)
         XCTAssertNil(RecordListModel.selection(keeping: stripe, in: tokens), "filtered out, so not selected")
 
-        try vault.owner.remove(stripe)
+        try vault.settled { try await $0.remove(stripe) }
         let after = RecordListModel.listing(all: records, query: "", kinds: [], search: vault.owner.search)
         XCTAssertNil(RecordListModel.selection(keeping: stripe, in: after), "deleted, so not selected")
     }
@@ -215,7 +215,7 @@ final class RecordListModelTests: XCTestCase {
     func testNoRunLineForASecretThatMayNotBeHandedToPrograms() throws {
         var changes = RecordChanges()
         changes.allowEnvironment = false
-        let stripe = try vault.owner.edit(try Ref("myapp/stripe"), changes)
+        let stripe = try vault.settled { [changes] in try await $0.edit(try Ref("myapp/stripe"), changes) }
 
         let commands = UsageHints.hints(for: stripe).map(\.command)
         XCTAssertFalse(commands.contains { $0.hasPrefix("kasa run") }, "\(commands)")

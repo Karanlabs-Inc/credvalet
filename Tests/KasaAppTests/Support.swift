@@ -9,11 +9,13 @@ import KasaDaemon
 /// Nothing here touches the keychain, the clipboard or a person's own
 /// vault, and nobody is asked for a fingerprint: the key is in a file, the
 /// directory is made for the test and removed after it, and the presence
-/// check is a fixed answer.
+/// check is a stand-in that a test steers.
 final class TestVault: @unchecked Sendable {
     let home: URL
     let paths: KasaPaths
     let daemon: Daemon
+    /// What the daemon asks when it checks that the person is there.
+    let presence: ScriptedPresence
 
     var owner: OwnerAccess { daemon.owner }
 
@@ -28,11 +30,36 @@ final class TestVault: @unchecked Sendable {
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = KasaPaths(home: home)
+        presence = ScriptedPresence(always: present)
         daemon = try Daemon(configuration: DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
-            presence: FixedPresence(present: present),
+            presence: presence,
             trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: false))
         try daemon.start()
+    }
+
+    /// Makes one of the owner's changes and waits here until it is made.
+    ///
+    /// A change is asynchronous because it waits for a person. Here the
+    /// person is a stand-in that answers at once, and most tests set up
+    /// their records from plain code. Not for a stand-in that holds its
+    /// answer back: this would wait with it.
+    @discardableResult
+    func settled<Value: Sendable>(_ change: @escaping @Sendable (OwnerAccess) async throws -> Value) throws -> Value {
+        let owner = self.owner
+        let done = DispatchSemaphore(value: 0)
+        let outcome = Box<Result<Value, Error>>()
+        Task.detached {
+            do {
+                outcome.set(.success(try await change(owner)))
+            } catch {
+                outcome.set(.failure(error))
+            }
+            done.signal()
+        }
+        done.wait()
+        guard let result = outcome.value else { throw KasaError.failed("the change gave no result") }
+        return try result.get()
     }
 
     func stop() {
@@ -61,11 +88,10 @@ final class TestVault: @unchecked Sendable {
         envName: String? = nil, level: SecurityLevel? = nil, fields: [String: String]? = nil,
         writeOnce: Bool? = nil
     ) throws -> RecordInfo {
-        try owner.add(
-            RecordDraft(
-                ref: try Ref(ref), kind: kind, title: title, service: service, fields: fields, hosts: hosts,
-                auth: auth, envName: envName, level: level, writeOnce: writeOnce),
-            secrets: [SecretInput(value: Data(secret.utf8))])
+        let draft = RecordDraft(
+            ref: try Ref(ref), kind: kind, title: title, service: service, fields: fields, hosts: hosts,
+            auth: auth, envName: envName, level: level, writeOnce: writeOnce)
+        return try settled { try await $0.add(draft, secrets: [SecretInput(value: Data(secret.utf8))]) }
     }
 
     /// Something shaped like a key, put together at run time so that no
@@ -136,24 +162,42 @@ final class ScriptedPresence: PresenceChecker, @unchecked Sendable {
     let asksPerson: Bool
     private let lock = NSLock()
     private var answers: [Bool]
+    private var fallback: Bool
     private var holding: Bool
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var seenReasons: [String] = []
+    private var cancelled = 0
 
     /// - Parameters:
     ///   - answers: what each check in turn says. Once they run out the
-    ///     answer is yes.
+    ///     answer is `always`.
+    ///   - always: what a check says when no answer is scripted for it.
     ///   - holding: if true, a check does not answer until `release()`.
     ///   - asksPerson: what the check says of itself. A test's stand-in
     ///     asks nobody, and says so unless the test is about the other
     ///     case.
-    init(answers: [Bool] = [], holding: Bool = false, asksPerson: Bool = false) {
+    init(answers: [Bool] = [], always: Bool = true, holding: Bool = false, asksPerson: Bool = false) {
         self.answers = answers
+        self.fallback = always
         self.holding = holding
         self.asksPerson = asksPerson
     }
 
     var reasons: [String] { lock.withLock { seenReasons } }
+
+    /// How many checks were called off while they waited: the system's
+    /// dialog would have been taken down.
+    var cancellations: Int { lock.withLock { cancelled } }
+
+    /// What a check says from now on, once the scripted answers run out.
+    func answer(always present: Bool) {
+        lock.withLock { fallback = present }
+    }
+
+    /// Makes every check from now on wait for `release()`.
+    func hold() {
+        lock.withLock { holding = true }
+    }
 
     /// Lets every held check answer, and later ones answer at once.
     func release() {
@@ -166,15 +210,19 @@ final class ScriptedPresence: PresenceChecker, @unchecked Sendable {
     }
 
     func confirm(reason: String) async throws {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let held = lock.withLock { () -> Bool in
-                seenReasons.append(reason)
-                if holding { waiters.append(continuation) }
-                return holding
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let held = lock.withLock { () -> Bool in
+                    seenReasons.append(reason)
+                    if holding { waiters.append(continuation) }
+                    return holding
+                }
+                if !held { continuation.resume() }
             }
-            if !held { continuation.resume() }
+        } onCancel: {
+            lock.withLock { cancelled += 1 }
         }
-        let answer = lock.withLock { answers.isEmpty ? true : answers.removeFirst() }
+        let answer = lock.withLock { answers.isEmpty ? fallback : answers.removeFirst() }
         guard answer else { throw KasaError.denied("not confirmed: the person cancelled") }
     }
 }
@@ -205,6 +253,25 @@ extension XCTestCase {
                 return
             }
             try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Asserts that `body` throws a `KasaError` with the given code and
+    /// returns its message. For work that waits.
+    @discardableResult
+    func assertFailsAsync<T>(
+        _ code: KasaError.Code, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> T
+    ) async -> String {
+        do {
+            _ = try await body()
+            XCTFail("expected a '\(code)' error", file: file, line: line)
+            return ""
+        } catch let error as KasaError {
+            XCTAssertEqual(error.code, code, error.message, file: file, line: line)
+            return error.message
+        } catch {
+            XCTFail("unexpected error: \(error)", file: file, line: line)
+            return ""
         }
     }
 

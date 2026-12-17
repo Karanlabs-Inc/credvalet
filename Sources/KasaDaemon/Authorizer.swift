@@ -106,21 +106,37 @@ extension Daemon {
     /// Asks a person to approve a change to the vault. Changes are never
     /// remembered: each one is its own decision.
     ///
-    /// A change the person makes in the app is not asked about: the one
-    /// who would answer is the one making it.
+    /// A change made in the app is not put to the approver: the one who
+    /// would answer is the one making it. It is not taken on trust either.
+    /// A window can be clicked and typed into by a program, so the person
+    /// confirms that they are there, and the system's dialog names the
+    /// change. Without that, the app would be a way to give a record a
+    /// new host or a lower level that the socket does not offer.
     func approveChange(
         requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref],
         origin: ChangeOrigin = .client
     ) throws {
-        guard origin == .client else { return }
-        let decision = ask(ApprovalRequest(
-            kind: .change, requester: requester, action: action, details: details,
-            records: records, rememberable: false, duration: 0))
-        if case .denied(let reason) = decision {
+        func refused(_ reason: String) {
             state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: operation,
                 records: records.map(\.path), target: action, outcome: .denied, detail: reason))
-            throw KasaError.denied("not approved: \(reason)")
+        }
+        switch origin {
+        case .client:
+            let decision = ask(ApprovalRequest(
+                kind: .change, requester: requester, action: action, details: details,
+                records: records, rememberable: false, duration: 0))
+            if case .denied(let reason) = decision {
+                refused(reason)
+                throw KasaError.denied("not approved: \(reason)")
+            }
+        case .owner:
+            do {
+                try confirmPresence(reason: action)
+            } catch {
+                refused("presence not confirmed")
+                throw error
+            }
         }
     }
 

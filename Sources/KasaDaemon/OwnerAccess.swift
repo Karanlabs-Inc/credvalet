@@ -5,7 +5,8 @@ import KasaCore
 enum ChangeOrigin {
     /// A client on the socket. A person is asked before anything changes.
     case client
-    /// The person, working in the app.
+    /// The app's windows. Nobody is asked, and the person confirms that
+    /// they are there before anything changes.
     case owner
 }
 
@@ -23,10 +24,16 @@ extension Daemon {
 /// Nothing here can be reached from the socket, and that is the point of
 /// keeping it apart. This is the one place where
 ///
-/// - a secret's value leaves the daemon as itself (`reveal`, `copy`), after
-///   the person has shown they are there, and
+/// - a secret's value leaves the daemon as itself (`reveal`, `copy`), and
 /// - the vault changes without an approval prompt, because the person
 ///   making the change is the one who would be asked.
+///
+/// Both happen only after the person has shown that they are there. The
+/// app's windows are not proof of that: a program that is allowed to
+/// control the screen can click a button and fill in a form. So a value
+/// is not shown, and a record does not get another host, a lower level or
+/// a different secret, until a fingerprint or the password says a person
+/// wants it. Taking approvals away is the one thing that needs neither.
 ///
 /// Records that are off limits to agents are visible here like any other.
 /// Everything done here is written to the audit log.
@@ -49,39 +56,65 @@ public struct OwnerAccess: Sendable {
         RecordInfo(try daemon.visibleRecord(ref, origin: .owner))
     }
 
+    // Every change waits for the person to confirm that they are there,
+    // which can take as long as a person takes. So each one is `async` and
+    // does its waiting on a thread of its own, never on the caller's: the
+    // caller is usually the main thread of the app.
+
     /// Creates a record. Values are passed along, taken from the clipboard,
     /// or generated; asking for them at a prompt makes no sense here.
     @discardableResult
-    public func add(_ draft: RecordDraft, secrets: [SecretInput] = []) throws -> RecordInfo {
+    public func add(_ draft: RecordDraft, secrets: [SecretInput] = []) async throws -> RecordInfo {
         try Self.refuseTyped(secrets)
-        return try daemon.add(Add(record: draft, secrets: secrets), requester: Self.requester, origin: .owner)
+        return try await change { daemon in
+            try daemon.add(Add(record: draft, secrets: secrets), requester: Self.requester, origin: .owner)
+        }
     }
 
     /// Sets or replaces one secret field.
     @discardableResult
-    public func setSecret(_ ref: Ref, _ secret: SecretInput) throws -> RecordInfo {
+    public func setSecret(_ ref: Ref, _ secret: SecretInput) async throws -> RecordInfo {
         try Self.refuseTyped([secret])
-        return try daemon.setSecret(SetSecret(ref: ref, secret: secret), requester: Self.requester, origin: .owner)
+        return try await change { daemon in
+            try daemon.setSecret(SetSecret(ref: ref, secret: secret), requester: Self.requester, origin: .owner)
+        }
     }
 
     @discardableResult
-    public func edit(_ ref: Ref, _ changes: RecordChanges) throws -> RecordInfo {
-        try daemon.edit(Edit(ref: ref, changes: changes), requester: Self.requester, origin: .owner)
+    public func edit(_ ref: Ref, _ changes: RecordChanges) async throws -> RecordInfo {
+        try await change { daemon in
+            try daemon.edit(Edit(ref: ref, changes: changes), requester: Self.requester, origin: .owner)
+        }
     }
 
-    public func remove(_ ref: Ref) throws {
-        _ = try daemon.remove(Remove(ref: ref), requester: Self.requester, origin: .owner)
+    public func remove(_ ref: Ref) async throws {
+        try await change { daemon in
+            _ = try daemon.remove(Remove(ref: ref), requester: Self.requester, origin: .owner)
+        }
     }
 
     /// Creates many records at once, as from an environment file.
-    public func importRecords(_ items: [Add], overwrite: Bool = false) throws -> ImportRecords.Reply {
-        try daemon.importRecords(
-            ImportRecords(items: items, overwrite: overwrite), requester: Self.requester, origin: .owner)
+    public func importRecords(_ items: [Add], overwrite: Bool = false) async throws -> ImportRecords.Reply {
+        try await change { daemon in
+            try daemon.importRecords(
+                ImportRecords(items: items, overwrite: overwrite), requester: Self.requester, origin: .owner)
+        }
     }
 
     private static func refuseTyped(_ secrets: [SecretInput]) throws {
         if secrets.contains(where: \.isTyped) {
             throw KasaError.invalid("the app passes a value itself; it does not ask for one at a prompt")
+        }
+    }
+
+    /// Runs a change away from the caller's thread and hands back what it
+    /// gives.
+    private func change<Value: Sendable>(_ work: @escaping @Sendable (Daemon) throws -> Value) async throws -> Value {
+        let daemon = self.daemon
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try work(daemon) })
+            }
         }
     }
 
@@ -141,6 +174,9 @@ public struct OwnerAccess: Sendable {
     }
 
     /// Ends approvals early: one by grant or session id, or all of them.
+    ///
+    /// The one change that does not wait for a fingerprint. It only takes
+    /// access away, and that should never be the slow thing to do.
     @discardableResult
     public func revokeGrants(id: String? = nil) -> Int {
         let count = daemon.state.revokeGrants(id: id)
@@ -156,13 +192,17 @@ public struct OwnerAccess: Sendable {
     }
 
     @discardableResult
-    public func addRule(host: String, rule: AccessRule) throws -> [GlobalRule] {
-        try daemon.addRule(AddRule(host: host, rule: rule), requester: Self.requester, origin: .owner).rules
+    public func addRule(host: String, rule: AccessRule) async throws -> [GlobalRule] {
+        try await change { daemon in
+            try daemon.addRule(AddRule(host: host, rule: rule), requester: Self.requester, origin: .owner).rules
+        }
     }
 
     @discardableResult
-    public func removeRule(id: String) throws -> [GlobalRule] {
-        try daemon.removeRule(RemoveRule(id: id), requester: Self.requester, origin: .owner).rules
+    public func removeRule(id: String) async throws -> [GlobalRule] {
+        try await change { daemon in
+            try daemon.removeRule(RemoveRule(id: id), requester: Self.requester, origin: .owner).rules
+        }
     }
 
     /// How long "allow for a while" lasts, in seconds.
@@ -170,14 +210,21 @@ public struct OwnerAccess: Sendable {
         daemon.state.read { $0.contents.settings.grantDuration }
     }
 
-    public func setGrantDuration(_ seconds: TimeInterval) throws {
+    public func setGrantDuration(_ seconds: TimeInterval) async throws {
         guard seconds >= 60, seconds <= 24 * 60 * 60 else {
             throw KasaError.invalid("an approval lasts between one minute and 24 hours")
         }
-        try daemon.state.write { $0.updateSettings { $0.grantDuration = seconds } }
-        daemon.recordChange(
-            requester: Self.requester, operation: "settings", records: [],
-            detail: "approvals last \(Int(seconds)) s")
+        try await change { daemon in
+            let minutes = Int((seconds / 60).rounded())
+            try daemon.approveChange(
+                requester: Self.requester, operation: "settings",
+                action: "make approvals last \(minutes) minute\(minutes == 1 ? "" : "s")", records: [],
+                origin: .owner)
+            try daemon.state.write { $0.updateSettings { $0.grantDuration = seconds } }
+            daemon.recordChange(
+                requester: Self.requester, operation: "settings", records: [],
+                detail: "approvals last \(Int(seconds)) s")
+        }
     }
 
     // MARK: Audit log

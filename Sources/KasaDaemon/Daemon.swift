@@ -7,7 +7,9 @@ public struct DaemonConfiguration: Sendable {
     public var keyProvider: any MasterKeyProvider
     public var approver: any Approver
     /// How the daemon makes sure the person is there before it shows or
-    /// copies a value in the app. Not used for anything on the socket.
+    /// copies a value in the app, and before it changes the vault for
+    /// them. Not used for anything on the socket: there the approver
+    /// answers.
     public var presence: any PresenceChecker
     /// The program the daemon re-executes to start commands for `run`. It
     /// must call `Trampoline.runIfRequested()` first thing. Both `kasad` and
@@ -247,6 +249,39 @@ public final class Daemon: @unchecked Sendable {
         let result = Mailbox<Data?>()
         Task.detached { result.put(await approver.promptForSecret(prompt)) }
         return result.take(timeout: Self.approvalTimeout) ?? nil
+    }
+
+    /// Waits for the person to show they are there, from a plain thread.
+    /// Throws `KasaError.denied` if they did not.
+    ///
+    /// Never call this on the main thread of an app: it waits for as long
+    /// as a person takes to reach the sensor.
+    func confirmPresence(reason: String) throws {
+        enum Outcome: Sendable {
+            case confirmed
+            case failed(String)
+        }
+        let presence = configuration.presence
+        let reason = Printable.clean(reason, limit: 200)
+        let result = Mailbox<Outcome>()
+        let check = Task.detached {
+            do {
+                try await presence.confirm(reason: reason)
+                result.put(.confirmed)
+            } catch {
+                result.put(.failed(KasaError.wrap(error).message))
+            }
+        }
+        switch result.take(timeout: Self.approvalTimeout) {
+        case .confirmed:
+            return
+        case .failed(let message):
+            throw KasaError.denied(message)
+        case nil:
+            // Takes the system's dialog down with it.
+            check.cancel()
+            throw KasaError.denied("nobody confirmed that they are here")
+        }
     }
 }
 

@@ -37,7 +37,7 @@ final class AppStoreTests: XCTestCase {
 
     // MARK: Following the daemon
 
-    func testBeforeTheDaemonIsThereNothingIsShownAndNothingCanBeChanged() throws {
+    func testBeforeTheDaemonIsThereNothingIsShownAndNothingCanBeChanged() async throws {
         XCTAssertEqual(store.phase, .starting)
         XCTAssertTrue(store.records.isEmpty)
         XCTAssertNil(store.owner)
@@ -48,7 +48,8 @@ final class AppStoreTests: XCTestCase {
         form.nameChanged()
         form.value = TestVault.madeUpSecret()
         let submission = try form.submission(existing: [])
-        XCTAssertEqual(assertFails(.unavailable) { try store.add(submission) }, "the vault is not open")
+        let refusal = await assertFailsAsync(.unavailable) { try await store.add(submission) }
+        XCTAssertEqual(refusal, "the vault is not open")
     }
 
     func testAFailedStartKeepsTheDaemonsOwnWords() {
@@ -111,7 +112,7 @@ final class AppStoreTests: XCTestCase {
         store.attach(vault.daemon)
         let secret = TestVault.madeUpSecret("added-in-the-app")
 
-        let added = try store.add(try submission("myapp/stripe", value: secret))
+        let added = try await store.add(try submission("myapp/stripe", value: secret))
         XCTAssertEqual(added.ref.path, "myapp/stripe")
         XCTAssertEqual(store.records.map(\.ref.path), ["myapp/stripe"])
         XCTAssertEqual(added.hosts, ["api.stripe.com", "files.stripe.com"])
@@ -125,23 +126,80 @@ final class AppStoreTests: XCTestCase {
         var draft = RecordEditDraft(added)
         draft.title = "Stripe, test mode"
         draft.level = .strict
-        let edited = try store.edit(added.ref, try draft.changes(from: added))
+        let edited = try await store.edit(added.ref, try draft.changes(from: added))
         XCTAssertEqual(edited.title, "Stripe, test mode")
         XCTAssertEqual(store.record(added.ref)?.level, .strict)
 
         let replacement = TestVault.madeUpSecret("replaced-in-the-app")
-        try store.setSecret(added.ref, SecretInput(value: Data(replacement.utf8)))
+        try await store.setSecret(added.ref, SecretInput(value: Data(replacement.utf8)))
         let replaced = try await store.reveal(added.ref, field: "key")
         XCTAssertEqual(String(decoding: replaced, as: UTF8.self), replacement)
 
-        try store.remove(added.ref)
+        try await store.remove(added.ref)
         XCTAssertTrue(store.records.isEmpty)
-        XCTAssertEqual(assertFails(.notFound) { try store.remove(added.ref) }.isEmpty, false)
+        let gone = await assertFailsAsync(.notFound) { try await store.remove(added.ref) }
+        XCTAssertFalse(gone.isEmpty)
     }
 
-    func testChangingARecordToAKindThatIsNeverSentTakesItsHostsAway() throws {
+    func testAChangeWaitsForThePersonToConfirmIt() async throws {
         store.attach(vault.daemon)
-        let added = try store.add(try submission("myapp/stripe"))
+        let entered = try submission("myapp/stripe")
+        vault.presence.hold()
+
+        let adding = Task { try await store.add(entered) }
+        await eventually("the person is asked") { vault.presence.reasons.count == 1 }
+        XCTAssertTrue(store.isChanging, "the forms keep their buttons off meanwhile")
+        XCTAssertTrue(store.records.isEmpty, "nothing is stored on a click")
+
+        // One change, one fingerprint. A second change is turned away
+        // while the first waits, and no second dialog queues up behind it.
+        var rename = RecordChanges()
+        rename.title = "Something else"
+        let busy = await assertFailsAsync(.unavailable) { try await store.edit(entered.draft.ref, rename) }
+        XCTAssertEqual(busy, "another change is waiting for you to confirm it")
+        XCTAssertEqual(vault.presence.reasons.count, 1)
+
+        vault.presence.release()
+        let added = try await adding.value
+        XCTAssertFalse(store.isChanging)
+        XCTAssertEqual(store.records.map(\.ref), [added.ref])
+        XCTAssertEqual(vault.presence.reasons, ["add the record myapp/stripe"])
+    }
+
+    func testAChangeNobodyConfirmsLeavesTheVaultAsItWas() async throws {
+        store.attach(vault.daemon)
+        let added = try await store.add(try submission("myapp/stripe"))
+        try await store.addRule(RuleForm(host: "api.stripe.com", text: "deny DELETE"))
+        let rule = try XCTUnwrap(store.rules.first)
+
+        // The window is used, and nobody is at the sensor: what a program
+        // that can click would have.
+        vault.presence.answer(always: false)
+        var draft = RecordEditDraft(added)
+        draft.level = .open
+        let changes = try draft.changes(from: added)
+        let refused = await assertFailsAsync(.denied) { try await store.edit(added.ref, changes) }
+        XCTAssertTrue(refused.contains("not confirmed"), refused)
+        await assertFailsAsync(.denied) { try await store.removeRule(id: rule.id) }
+        await assertFailsAsync(.denied) { try await store.setSecret(added.ref, SecretInput(value: Data("another-FAKE".utf8))) }
+        await assertFailsAsync(.denied) { try await store.setGrantDuration(24 * 60 * 60) }
+        await assertFailsAsync(.denied) { try await store.remove(added.ref) }
+        let other = try submission("myapp/openai")
+        await assertFailsAsync(.denied) { try await store.add(other) }
+
+        XCTAssertFalse(store.isChanging)
+        XCTAssertEqual(store.records, [added])
+        XCTAssertEqual(store.rules, [rule])
+        XCTAssertEqual(store.grantDuration, VaultSettings.defaultGrantDuration)
+
+        // Ending an approval takes access away, and waits for nobody.
+        store.revokeAllGrants()
+        XCTAssertEqual(store.flash?.kind, .done)
+    }
+
+    func testChangingARecordToAKindThatIsNeverSentTakesItsHostsAway() async throws {
+        store.attach(vault.daemon)
+        let added = try await store.add(try submission("myapp/stripe"))
         XCTAssertFalse(added.hosts.isEmpty)
         XCTAssertNotNil(added.auth)
 
@@ -154,7 +212,7 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(changes.hosts, [])
         XCTAssertEqual(changes.clearAuth, true)
 
-        let edited = try store.edit(added.ref, changes)
+        let edited = try await store.edit(added.ref, changes)
         XCTAssertEqual(edited.kind, .recoveryCodes)
         XCTAssertEqual(edited.hosts, [])
         XCTAssertNil(edited.auth)
@@ -163,20 +221,20 @@ final class AppStoreTests: XCTestCase {
         XCTAssertTrue(try RecordEditDraft(edited).changes(from: edited).isEmpty)
     }
 
-    func testRulesPastedWithWindowsLineEndsAreReadAsSeveralRules() throws {
+    func testRulesPastedWithWindowsLineEndsAreReadAsSeveralRules() async throws {
         store.attach(vault.daemon)
-        let added = try store.add(try submission("myapp/stripe"))
+        let added = try await store.add(try submission("myapp/stripe"))
 
         var draft = RecordEditDraft(added)
         draft.rules = "deny DELETE\r\nlimit * /** 120/min\r\n"
-        let edited = try store.edit(added.ref, try draft.changes(from: added))
+        let edited = try await store.edit(added.ref, try draft.changes(from: added))
         XCTAssertEqual(edited.rules.map(\.summary), ["deny DELETE /**", "limit * /** 120/min"])
         XCTAssertTrue(try RecordEditDraft(edited).changes(from: edited).isEmpty, "what was saved reads back the same")
     }
 
-    func testAnErrorFromTheDaemonArrivesAsItsMessage() throws {
+    func testAnErrorFromTheDaemonArrivesAsItsMessage() async throws {
         store.attach(vault.daemon)
-        try store.add(try submission("myapp/stripe"))
+        try await store.add(try submission("myapp/stripe"))
 
         // The form would have caught this. The daemon catches it too.
         var form = AddRecordForm()
@@ -184,7 +242,8 @@ final class AppStoreTests: XCTestCase {
         form.nameChanged()
         form.value = TestVault.madeUpSecret()
         let again = try form.submission(existing: [])
-        XCTAssertEqual(assertFails(.exists) { try store.add(again) }, "a record named myapp/stripe already exists")
+        let exists = await assertFailsAsync(.exists) { try await store.add(again) }
+        XCTAssertEqual(exists, "a record named myapp/stripe already exists")
     }
 
     // MARK: Approvals, rules, settings
@@ -218,30 +277,31 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.flash?.text, "Ended 0 approvals.")
     }
 
-    func testRulesForAllRecords() throws {
+    func testRulesForAllRecords() async throws {
         store.attach(vault.daemon)
 
-        try store.addRule(RuleForm(host: "api.stripe.com", text: "deny DELETE"))
-        try store.addRule(RuleForm(host: "", text: "ask POST /v1/charges"))
+        try await store.addRule(RuleForm(host: "api.stripe.com", text: "deny DELETE"))
+        try await store.addRule(RuleForm(host: "", text: "ask POST /v1/charges"))
         XCTAssertEqual(store.rules.map(\.summary), ["deny DELETE /** on api.stripe.com", "ask POST /v1/charges on *"])
 
-        XCTAssertTrue(assertFails(.invalid) { try store.addRule(RuleForm(host: "*", text: "allow GET")) }
-            .contains("can only deny, ask or limit"))
+        let notARule = await assertFailsAsync(.invalid) { try await store.addRule(RuleForm(host: "*", text: "allow GET")) }
+        XCTAssertTrue(notARule.contains("can only deny, ask or limit"), notARule)
         XCTAssertEqual(store.rules.count, 2, "a refused rule is not added")
 
-        try store.removeRule(id: try XCTUnwrap(store.rules.first).id)
+        let first = try XCTUnwrap(store.rules.first).id
+        try await store.removeRule(id: first)
         XCTAssertEqual(store.rules.map(\.summary), ["ask POST /v1/charges on *"])
     }
 
-    func testHowLongAWhileIs() throws {
+    func testHowLongAWhileIs() async throws {
         store.attach(vault.daemon)
         XCTAssertEqual(store.grantDuration, VaultSettings.defaultGrantDuration)
 
-        try store.setGrantDuration(30 * 60)
+        try await store.setGrantDuration(30 * 60)
         XCTAssertEqual(store.grantDuration, 1800)
         XCTAssertEqual(vault.owner.grantDuration, 1800)
 
-        assertFails(.invalid) { try store.setGrantDuration(5) }
+        await assertFailsAsync(.invalid) { try await store.setGrantDuration(5) }
         XCTAssertEqual(store.grantDuration, 1800)
     }
 
@@ -347,7 +407,7 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(model.selection?.path, "a/two", "only a listed record can be selected")
     }
 
-    func testTheSelectionFollowsItsRecordWhenTheVaultChanges() throws {
+    func testTheSelectionFollowsItsRecordWhenTheVaultChanges() async throws {
         try vault.add("a/one")
         try vault.add("a/two")
         store.attach(vault.daemon)
@@ -356,17 +416,17 @@ final class AppStoreTests: XCTestCase {
         model.moveSelection(by: 1)
         XCTAssertEqual(model.selection?.path, "a/two")
 
-        try store.add(try submission("a/alpha"))
+        try await store.add(try submission("a/alpha"))
         model.recordsChanged()
         XCTAssertEqual(model.results.map(\.ref.path), ["a/alpha", "a/one", "a/two"])
         XCTAssertEqual(model.selection?.path, "a/two", "the selection stays on its record, not on its row")
 
-        try store.remove(try Ref("a/two"))
+        try await store.remove(try Ref("a/two"))
         model.recordsChanged()
         XCTAssertEqual(model.selection?.path, "a/alpha", "its record is gone, so the first one is selected")
 
-        try store.remove(try Ref("a/alpha"))
-        try store.remove(try Ref("a/one"))
+        try await store.remove(try Ref("a/alpha"))
+        try await store.remove(try Ref("a/one"))
         model.recordsChanged()
         XCTAssertNil(model.selection)
         model.moveSelection(by: 1)

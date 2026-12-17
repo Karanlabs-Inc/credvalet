@@ -457,8 +457,8 @@ final class AddRecordFormTests: XCTestCase {
 
         var form = form("myapp/anthropic", value: secret)
         form.level = .strict
-        let record = try vault.owner.add(
-            try form.submission(existing: []).draft, secrets: try form.submission(existing: []).secrets)
+        let submission = try form.submission(existing: [])
+        let record = try vault.settled { try await $0.add(submission.draft, secrets: submission.secrets) }
 
         XCTAssertEqual(record.ref.path, "myapp/anthropic")
         XCTAssertEqual(record.service, "anthropic")
@@ -484,7 +484,7 @@ final class AddRecordFormTests: XCTestCase {
         var form = form("myapp/stripe")
         form.choose(serviceID: nil)
         let submission = try form.submission(existing: [])
-        let record = try vault.owner.add(submission.draft, secrets: submission.secrets)
+        let record = try vault.settled { try await $0.add(submission.draft, secrets: submission.secrets) }
 
         XCTAssertEqual(record.hosts, [])
         XCTAssertNil(record.auth)
@@ -503,7 +503,7 @@ final class AddRecordFormTests: XCTestCase {
         var form = form("myapp/stripe")
         form.choose(kind: .recoveryCodes)
         let submission = try form.submission(existing: [])
-        let record = try vault.owner.add(submission.draft, secrets: submission.secrets)
+        let record = try vault.settled { try await $0.add(submission.draft, secrets: submission.secrets) }
 
         XCTAssertEqual(record.kind, .recoveryCodes)
         XCTAssertEqual(record.service, "stripe")
@@ -520,7 +520,7 @@ final class AddRecordFormTests: XCTestCase {
         var form = form("myapp/twilio")
         form.fields[0].value = "AC" + String(repeating: "1", count: 8)
         let submission = try form.submission(existing: [])
-        let record = try vault.owner.add(submission.draft, secrets: submission.secrets)
+        let record = try vault.settled { try await $0.add(submission.draft, secrets: submission.secrets) }
 
         XCTAssertEqual(record.kind, .token)
         XCTAssertEqual(record.fields.first { $0.name == "accountSid" }?.value, "AC11111111")
@@ -537,7 +537,7 @@ final class AddRecordFormTests: XCTestCase {
         let submission = try form.submission(existing: [])
 
         do {
-            let record = try vault.owner.add(submission.draft, secrets: submission.secrets)
+            let record = try vault.settled { try await $0.add(submission.draft, secrets: submission.secrets) }
             // A build with key generation: the key is there, with the
             // parts of it that are not secret.
             XCTAssertEqual(record.kind, .sshKey)

@@ -139,28 +139,43 @@ final class AppStore {
 
     // MARK: Changing records
 
-    @discardableResult
-    func add(_ submission: AddRecordForm.Submission) throws -> RecordInfo {
-        let record = try requireOwner().add(submission.draft, secrets: submission.secrets)
-        refresh()
-        return record
+    // The daemon asks the person to confirm they are there before it makes
+    // any of these changes, so each one can take as long as a person does.
+    // `isChanging` is true meanwhile, and the forms keep their buttons off:
+    // one change, one fingerprint.
+
+    /// True while a change waits for the person or is being made.
+    private(set) var isChanging = false
+
+    private func change<Value>(_ work: (OwnerAccess) async throws -> Value) async throws -> Value {
+        let owner = try requireOwner()
+        guard !isChanging else {
+            throw KasaError.unavailable("another change is waiting for you to confirm it")
+        }
+        isChanging = true
+        defer {
+            isChanging = false
+            refresh()
+        }
+        return try await work(owner)
     }
 
     @discardableResult
-    func edit(_ ref: Ref, _ changes: RecordChanges) throws -> RecordInfo {
-        let record = try requireOwner().edit(ref, changes)
-        refresh()
-        return record
+    func add(_ submission: AddRecordForm.Submission) async throws -> RecordInfo {
+        try await change { try await $0.add(submission.draft, secrets: submission.secrets) }
     }
 
-    func remove(_ ref: Ref) throws {
-        try requireOwner().remove(ref)
-        refresh()
+    @discardableResult
+    func edit(_ ref: Ref, _ changes: RecordChanges) async throws -> RecordInfo {
+        try await change { try await $0.edit(ref, changes) }
     }
 
-    func setSecret(_ ref: Ref, _ secret: SecretInput) throws {
-        try requireOwner().setSecret(ref, secret)
-        refresh()
+    func remove(_ ref: Ref) async throws {
+        try await change { try await $0.remove(ref) }
+    }
+
+    func setSecret(_ ref: Ref, _ secret: SecretInput) async throws {
+        try await change { _ = try await $0.setSecret(ref, secret) }
     }
 
     // MARK: Values
@@ -208,20 +223,17 @@ final class AppStore {
         refresh()
     }
 
-    func addRule(_ form: RuleForm) throws {
+    func addRule(_ form: RuleForm) async throws {
         let (host, rule) = try form.rule()
-        try requireOwner().addRule(host: host, rule: rule)
-        refresh()
+        try await change { _ = try await $0.addRule(host: host, rule: rule) }
     }
 
-    func removeRule(id: String) throws {
-        try requireOwner().removeRule(id: id)
-        refresh()
+    func removeRule(id: String) async throws {
+        try await change { _ = try await $0.removeRule(id: id) }
     }
 
-    func setGrantDuration(_ seconds: TimeInterval) throws {
-        try requireOwner().setGrantDuration(seconds)
-        refresh()
+    func setGrantDuration(_ seconds: TimeInterval) async throws {
+        try await change { try await $0.setGrantDuration(seconds) }
     }
 
     // MARK: Feedback

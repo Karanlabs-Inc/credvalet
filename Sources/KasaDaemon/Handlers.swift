@@ -327,7 +327,7 @@ extension Daemon {
         let count = planned.count + replacements.count
         try approveChange(
             requester: requester, operation: "import",
-            action: "import \(count) record\(count == 1 ? "" : "s") with values it sent",
+            action: "import \(count) record\(count == 1 ? "" : "s")" + (origin == .client ? " with values it sent" : ""),
             details: details, records: planned.map(\.record.ref) + replacements.map(\.record.ref), origin: origin)
 
         var replaced: [Ref] = []
