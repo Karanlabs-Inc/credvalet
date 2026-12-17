@@ -112,8 +112,15 @@ final class Harness {
         try daemon.start()
     }
 
+    /// Stops the daemon and removes its folder.
+    ///
+    /// A request that a test lets go of in its last line is still being
+    /// answered at this point, on a thread of the daemon's. Its entry in
+    /// the log, written while the folder is being removed, would put the
+    /// file back and leave the folder behind. So the daemon is given a
+    /// moment to finish first.
     func stop() {
-        daemon.stop()
+        daemon.stop(grace: 2)
         try? FileManager.default.removeItem(at: home)
     }
 
