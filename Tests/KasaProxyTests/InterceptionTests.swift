@@ -372,6 +372,15 @@ final class InterceptionTests: ProxyTestCase {
         XCTAssertEqual(result.exitCode, 0, result.errors)
         XCTAssertTrue(result.text.hasSuffix("\r\n\r\nbody that ends with the connection\n"), result.text)
         XCTAssertTrue(result.text.contains("Connection: close\r\n"))
+        // In chunks, so that the client can tell this body from one that
+        // was cut short.
+        XCTAssertTrue(result.text.contains("Transfer-Encoding: chunked\r\n"), result.text)
+
+        // A client that cannot read chunks gets it as it came.
+        let old = try self.curl(["--http1.0", "--include", self.originURL("/until-close")])
+        XCTAssertEqual(old.exitCode, 0, old.errors)
+        XCTAssertTrue(old.text.hasSuffix("\r\n\r\nbody that ends with the connection\n"), old.text)
+        XCTAssertFalse(old.text.lowercased().contains("transfer-encoding"), old.text)
     }
 
     func testServerSentEventsAreNotHeldBack() throws {

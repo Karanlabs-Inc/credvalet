@@ -705,6 +705,14 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 return self.switchProtocols(head, for: exchange, context: context)
             }
             guard exchange.responseStarted else { return }
+            if let failure = origin.failure {
+                // A body that nothing but the end of the connection delimits
+                // ends, for the parser, whenever the connection does. This
+                // one ended because the connection broke, timed out or was
+                // cut without the closing message of TLS, so the body is
+                // not known to be complete.
+                return self.originFailed(failure)
+            }
             self.endResponse(trailers: trailers, for: exchange, context: context)
         }
     }
@@ -785,20 +793,32 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 framing = .identity
                 close = true
             }
-        } else if !codings.isEmpty {
-            if codings.last == "chunked", clientIsHTTP11 {
+        } else if codings.last == "chunked" {
+            if clientIsHTTP11 {
                 framing = .chunked
             } else {
-                // Not chunked, or a client that cannot read chunks: the body
-                // ends with the connection.
-                if codings.last == "chunked" { head.headers.remove(name: "transfer-encoding") }
+                // A client that cannot read chunks: the body ends with the
+                // connection.
+                head.headers.remove(name: "transfer-encoding")
                 framing = .identity
                 close = true
             }
-        } else if origin.headers.contains(name: "content-length") {
+        } else if codings.isEmpty, origin.headers.contains(name: "content-length") {
             framing = .identity
         } else {
-            framing = .identity
+            // Nothing but the end of the origin's connection says where this
+            // body ends. Passed on like that, a body that was cut short
+            // would look complete to the client: the proxy closes its own
+            // connection in good order either way. So an HTTP/1.1 client
+            // gets the body in chunks, and the last-chunk only if the origin
+            // closed in good order. HTTP/1.0 has no way of saying it.
+            if clientIsHTTP11 {
+                head.headers.remove(name: "content-length")
+                head.headers.add(name: "Transfer-Encoding", value: "chunked")
+                framing = .chunked
+            } else {
+                framing = .identity
+            }
             close = true
         }
 

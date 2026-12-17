@@ -40,6 +40,7 @@ final class TestOrigin: @unchecked Sendable {
                 channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
                     if let tls {
+                        try pipeline.addHandler(Guillotine())
                         try pipeline.addHandler(NIOSSLServerHandler(context: tls))
                     }
                     let decoder = ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes))
@@ -180,6 +181,17 @@ final class TestOrigin: @unchecked Sendable {
             }
         }
 
+        /// Ends the connection the way a crash or someone on the path
+        /// does: at once, and under TLS without the closing message that
+        /// tells the peer the end was meant.
+        private func cut(context: ChannelHandlerContext) {
+            if let blade = try? context.pipeline.syncOperations.handler(type: Guillotine.self) {
+                blade.cut()
+            } else {
+                context.close(promise: nil)
+            }
+        }
+
         private static func chunk(_ text: String) -> String {
             "\(String(text.utf8.count, radix: 16))\r\n\(text)\r\n"
         }
@@ -192,6 +204,12 @@ final class TestOrigin: @unchecked Sendable {
 
             switch path {
             case "/hello":
+                if query == "cut-if-reused", self.served > 1 {
+                    // The same moment, on a connection under TLS that the
+                    // server ends without the closing message.
+                    self.cut(context: context)
+                    return
+                }
                 if query == "reset-if-reused", self.served > 1 {
                     // A server that gave up a kept connection in the moment
                     // the next request was on its way: the request is met by
@@ -260,6 +278,13 @@ final class TestOrigin: @unchecked Sendable {
                 self.write("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 22\r\n\r\n", context: context)
 
             case "/until-close":
+                if query == "cut" {
+                    // Nothing but the end of the connection says where this
+                    // body ends, and the connection ends too early.
+                    self.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nonly the first half of", context: context)
+                    self.cut(context: context)
+                    return
+                }
                 self.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbody that ends with the connection\n", context: context)
                 context.close(promise: nil)
 
@@ -351,6 +376,26 @@ final class TestOrigin: @unchecked Sendable {
 
 /// What a test origin turns into after a protocol upgrade: it sends back
 /// what it receives, and hangs up after a piece that says "bye".
+/// Sits between the socket and the TLS handler. A close from here does not
+/// pass through TLS, so no closing message is sent.
+private final class Guillotine: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+
+    private var context: ChannelHandlerContext?
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.context = nil
+    }
+
+    func cut() {
+        self.context?.close(promise: nil)
+    }
+}
+
 private final class RawEcho: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer

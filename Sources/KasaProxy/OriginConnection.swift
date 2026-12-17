@@ -54,6 +54,10 @@ enum OriginFailure: Error, Equatable {
             self = .malformedResponse
         } else if case .some(.connectTimeout) = error as? ChannelError {
             self = .connectTimeout
+        } else if case .some(.uncleanShutdown) = error as? NIOSSLError {
+            // The connection ended without the closing message of TLS. Many
+            // servers end idle connections that way.
+            self = .closed
         } else if error is NIOSSLError || error is BoringSSLError || error is NIOSSLExtraError {
             // BoringSSL names the failed check in its error stack.
             let description = String(describing: error)
@@ -83,7 +87,10 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
 
     private var context: ChannelHandlerContext?
     private var readPending = false
-    private var failure: OriginFailure?
+    /// What went wrong on this connection, if anything did: an error, a
+    /// timeout, an end without the closing message of TLS. Nil for a
+    /// connection that is healthy or that the origin closed in good order.
+    private(set) var failure: OriginFailure?
 
     init(target: ProxyTarget, usesTLS: Bool) {
         self.target = target

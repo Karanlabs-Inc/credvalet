@@ -41,6 +41,36 @@ final class FailureTests: ProxyTestCase {
         XCTAssertEqual(self.policy.completions.map(\.status), [200, 200], "the status had arrived")
     }
 
+    func testABodyThatOnlyTheConnectionDelimitsIsNotPassedOffAsCompleteWhenItIsCut() throws {
+        // The origin's connection ends without the TLS closing message, in
+        // the middle of a body that has no length and no chunks. A client
+        // talking to the origin directly would notice the missing message.
+        // Behind the proxy it must not get what looks like a whole response.
+        let result = try self.curl([self.originURL("/until-close?cut")])
+        // 18: the transfer ended before the announced end.
+        XCTAssertEqual(result.exitCode, 18, "curl took a body that was cut short for a complete one")
+        XCTAssertEqual(result.text, "only the first half of")
+
+        // The same response from an origin that closes properly is complete.
+        let whole = try self.curl([self.originURL("/until-close")])
+        XCTAssertEqual(whole.exitCode, 0, whole.errors)
+        XCTAssertEqual(whole.text, "body that ends with the connection\n")
+    }
+
+    func testAKeptOriginConnectionCutWithoutTheTLSClosingMessageLetsTheClientRetry() throws {
+        // Many servers end idle connections without the closing message. If
+        // that happens as the next request arrives, the client is shown a
+        // kept connection that died and repeats the request, as it would
+        // without a proxy.
+        let result = try self.curl([
+            "--write-out", "%{http_code} %{num_connects}\n", self.originURL("/hello"), "--next",
+            "--write-out", "%{http_code} %{num_connects}\n", self.originURL("/hello?cut-if-reused"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(result.text, "hello from the origin\n200 1\nhello from the origin\n200 1\n")
+        XCTAssertEqual(self.origin.requests.map(\.connection), [1, 1, 2], "the request that met the cut was sent again")
+    }
+
     func testAClientThatLeavesWhileThePolicyDecidesCancelsTheDecision() throws {
         let cancelled = Flag()
         self.policy.onRequest { head, _ in

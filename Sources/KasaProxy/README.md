@@ -168,9 +168,17 @@ Once a response has started to reach the client and the origin fails, the
 client connection is cut: that is the only way left to say that the response
 is incomplete.
 
+A response body that nothing but the end of the origin's connection
+delimits (no `Content-Length`, not chunked) is passed on in chunks to an
+HTTP/1.1 client, and the last-chunk is sent only if the origin closed in
+good order: for `https`, with the closing message of TLS. If the connection
+broke or was cut instead, the client connection is cut too. Without this a
+body that someone on the path cut short would reach the client looking
+complete. An HTTP/1.0 client cannot be told the difference.
+
 The client connection is also cut, without an answer, when a kept origin
-connection turns out to be dead (closed or reset) before anything of a
-response has arrived. The client's own connection is a kept one too, so it
+connection turns out to be dead (closed, reset, or ended without the
+closing message of TLS) before anything of a response has arrived. The client's own connection is a kept one too, so it
 sees what it would see without a proxy and repeats the request if that is
 safe. The proxy never repeats a request itself.
 
