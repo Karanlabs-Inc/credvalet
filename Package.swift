@@ -78,6 +78,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "KasaDaemonTests", dependencies: ["KasaDaemon", "KasaCore", "kasa", "kasad"]),
+        .testTarget(name: "KasaAppTests", dependencies: ["KasaApp", "KasaCore", "KasaDaemon", "kasad"]),
         // The MCP tests talk to a real daemon, and `run` needs `kasad` as
         // the program that starts commands.
         .testTarget(name: "KasaMCPTests", dependencies: ["KasaMCP", "KasaCore", "KasaDaemon", "kasa", "kasad"]),
