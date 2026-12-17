@@ -332,7 +332,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         let defaultPort: Int
         switch self.mode {
         case .intercepted(let fixed, let connection):
-            guard head.uri.hasPrefix("/") || (head.uri == "*" && head.method == .OPTIONS) else {
+            guard head.uri.utf8.first == UInt8(ascii: "/") || (head.uri == "*" && head.method == .OPTIONS) else {
                 return self.answer(status: 400, reason: "kasa proxy: the request target must be a path")
             }
             target = fixed
@@ -362,7 +362,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             return self.answer(status: 400, reason: "kasa proxy: more than one Host header")
         }
         if let line = hostLines.first {
-            let value = line.trimmingCharacters(in: .whitespaces)
+            let value = line.trimmingASCIIWhitespace()
             guard let named = ProxyTarget(authority: value, defaultPort: defaultPort), named == target else {
                 return self.answer(
                     status: 400,
@@ -431,7 +431,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     private static func isProxyHeader(_ name: String) -> Bool {
-        let lowered = name.lowercased()
+        let lowered = name.asciiLowercased()
         return lowered == "proxy-authorization" || lowered == "proxy-connection"
     }
 
@@ -479,8 +479,9 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         redact: [Data],
         for exchange: Exchange
     ) -> HTTPRequestHead? {
-        guard HTTPSyntax.isToken(rewritten.method), rewritten.method.uppercased() != "CONNECT",
-            HTTPSyntax.isRequestTarget(rewritten.path), rewritten.path.hasPrefix("/") || rewritten.path == "*"
+        guard HTTPSyntax.isToken(rewritten.method), rewritten.method.asciiLowercased() != "connect",
+            HTTPSyntax.isRequestTarget(rewritten.path),
+            rewritten.path.utf8.first == UInt8(ascii: "/") || rewritten.path == "*"
         else { return nil }
 
         let redactor = StreamRedactor(needles: redact)
@@ -498,14 +499,12 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         // sees over a connection the policy believes it is watching.
         var offersUpgrade = false
         if exchange.asksForUpgrade, redactor == nil, case .none = exchange.framing {
-            let protocols = rewritten.headers.filter { $0.name.lowercased() == "upgrade" }.map(\.value)
+            let protocols = rewritten.headers.filter { $0.name.asciiLowercased() == "upgrade" }.map(\.value)
             offersUpgrade =
                 Self.isWebSocket(protocols)
                 && rewritten.headers.contains { field in
-                    field.name.lowercased() == "connection"
-                        && field.value.split(separator: ",").contains {
-                            $0.trimmingCharacters(in: .whitespaces).lowercased() == "upgrade"
-                        }
+                    field.name.asciiLowercased() == "connection"
+                        && HTTPSyntax.listMembers(field.value).contains { $0.asciiLowercased() == "upgrade" }
                 }
         }
         exchange.upgradeOffered = offersUpgrade
@@ -514,21 +513,20 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         headers.add(name: "Host", value: exchange.hostHeader)
         for (name, value) in rewritten.headers {
             guard HTTPSyntax.isToken(name), HTTPSyntax.isFieldValue(value) else { return nil }
-            switch name.lowercased() {
+            switch name.asciiLowercased() {
             case "host", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection":
                 continue
             case "upgrade":
                 if offersUpgrade { headers.add(name: name, value: value) }
             case "connection":
-                let kept = value.split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { token in
-                        switch token.lowercased() {
-                        case "upgrade": return offersUpgrade
-                        case "te": return redactor == nil
-                        default: return true
-                        }
+                let kept = HTTPSyntax.listMembers(value).filter { token in
+                    switch token.asciiLowercased() {
+                    case "": return false
+                    case "upgrade": return offersUpgrade
+                    case "te": return redactor == nil
+                    default: return true
                     }
+                }
                 if !kept.isEmpty { headers.add(name: name, value: kept.joined(separator: ", ")) }
             case "accept-encoding", "te", "range", "if-range":
                 // A compressed body cannot be searched, and a value can be
@@ -786,8 +784,8 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             // possible if it arrives as plain bytes, so anything else is
             // refused instead of being passed on unsearched.
             let encodings = origin.headers["content-encoding"]
-                .flatMap { $0.split(separator: ",") }
-                .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                .flatMap { HTTPSyntax.listMembers($0) }
+                .map { $0.asciiLowercased() }
             guard encodings.allSatisfy({ $0.isEmpty || $0 == "identity" }), codings.isEmpty || codings == ["chunked"]
             else {
                 return self.originFailed(.unredactable)
@@ -884,7 +882,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
     /// Whether the values of the `Upgrade` header name WebSocket and nothing
     /// else.
     private static func isWebSocket(_ values: [String]) -> Bool {
-        values.count == 1 && values[0].trimmingCharacters(in: .whitespaces).lowercased() == "websocket"
+        values.count == 1 && values[0].trimmingASCIIWhitespace().asciiLowercased() == "websocket"
     }
 
     /// Carries out an upgrade the origin has agreed to. Its answer goes to
@@ -1129,21 +1127,35 @@ struct AbsoluteHTTPTarget {
     /// Origin-form: path and query, never empty.
     let path: String
 
+    /// The target is taken apart byte by byte, like everything else that is
+    /// read off the wire: see `asciiLowercased()`.
     init?(_ uri: String) {
-        let scheme = "http://"
-        guard uri.utf8.count > scheme.utf8.count, uri.prefix(scheme.count).lowercased() == scheme else { return nil }
-        let rest = uri.dropFirst(scheme.count)
-        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
-        guard let target = ProxyTarget(authority: String(rest[..<authorityEnd]), defaultPort: 80) else { return nil }
+        let scheme = Array("http://".utf8)
+        let bytes = Array(uri.utf8)
+        guard bytes.count > scheme.count,
+            zip(bytes, scheme).allSatisfy({ byte, expected in
+                (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z") ? byte | 0x20 : byte) == expected
+            })
+        else { return nil }
+        let rest = bytes[scheme.count...]
+        let authorityEnd =
+            rest.firstIndex(where: { $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") })
+            ?? rest.endIndex
+        guard
+            let target = ProxyTarget(
+                authority: String(decoding: rest[..<authorityEnd], as: UTF8.self),
+                defaultPort: 80
+            )
+        else { return nil }
 
         var path = rest[authorityEnd...]
-        if let fragment = path.firstIndex(of: "#") { path = path[..<fragment] }
+        if let fragment = path.firstIndex(of: UInt8(ascii: "#")) { path = path[..<fragment] }
         if path.isEmpty {
             self.path = "/"
-        } else if path.hasPrefix("?") {
-            self.path = "/" + path
+        } else if path.first == UInt8(ascii: "?") {
+            self.path = "/" + String(decoding: path, as: UTF8.self)
         } else {
-            self.path = String(path)
+            self.path = String(decoding: path, as: UTF8.self)
         }
         self.target = target
     }
@@ -1155,13 +1167,14 @@ enum ProxyAuthorization {
     /// if the header is missing, is not Basic, or carries an empty password.
     static func sessionToken(in headers: HTTPHeaders) -> String? {
         guard let value = headers.first(name: "proxy-authorization") else { return nil }
-        let parts = value.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count == 2, parts[0].lowercased() == "basic",
-            let decoded = Data(base64Encoded: String(parts[1])),
+        let parts = value.utf8.split(separator: UInt8(ascii: " "), omittingEmptySubsequences: true)
+            .map { String(decoding: $0, as: UTF8.self) }
+        guard parts.count == 2, parts[0].asciiLowercased() == "basic",
+            let decoded = Data(base64Encoded: parts[1]),
             let credentials = String(data: decoded, encoding: .utf8),
-            let colon = credentials.firstIndex(of: ":")
+            let colon = credentials.utf8.firstIndex(of: UInt8(ascii: ":"))
         else { return nil }
-        let password = credentials[credentials.index(after: colon)...]
-        return password.isEmpty ? nil : String(password)
+        let password = credentials.utf8[credentials.utf8.index(after: colon)...]
+        return password.isEmpty ? nil : String(decoding: password, as: UTF8.self)
     }
 }

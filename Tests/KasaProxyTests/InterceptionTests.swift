@@ -239,7 +239,13 @@ final class InterceptionTests: ProxyTestCase {
     func testATransferCodingListThatParsersReadDifferentlyIsNotPassedOn() throws {
         // For each of these the proxy's parser, the proxy and a client can
         // disagree about where the body ends. None of it reaches the client.
-        for value in ["chunked,", ",chunked", "chunked%20,%20", "chunked,%20chunked", "chunked,%20gzip", "chunked;x=1"] {
+        // The last two say `chunked` only to software that folds or trims by
+        // Unicode rules: the Kelvin sign lowercases to `k`, and a no-break
+        // space is white space there.
+        for value in [
+            "chunked,", ",chunked", "chunked%20,%20", "chunked,%20chunked", "chunked,%20gzip", "chunked;x=1",
+            "chun%E2%84%AAed", "chunked%C2%A0",
+        ] {
             let result = try self.curl([
                 "--include", "--max-time", "5", "--write-out", "%{http_code}", self.originURL("/odd-coding?\(value)"),
             ])

@@ -74,6 +74,9 @@ final class PlainHTTPTests: ProxyTestCase {
             "GET http://localhost:\(self.plain.port)/hello HTTP/1.1\r\nHost: other.example\r\n\r\n",
             "POST http://localhost:\(self.plain.port)/upload HTTP/1.1\r\nHost: localhost:\(self.plain.port)\r\n"
                 + "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+            // `chunked` only to software that lowercases by Unicode rules.
+            "POST http://localhost:\(self.plain.port)/upload HTTP/1.1\r\nHost: localhost:\(self.plain.port)\r\n"
+                + "Transfer-Encoding: chun\u{212A}ed\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
         ] {
             let reply = try RawClient.exchange(port: self.proxyPort, send: request)
             XCTAssertTrue(reply.hasPrefix("HTTP/1.1 400 "), "\(request.debugDescription): \(reply.debugDescription)")

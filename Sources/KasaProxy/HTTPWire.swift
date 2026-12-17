@@ -55,15 +55,27 @@ enum HTTPSyntax {
         !text.isEmpty && text.utf8.allSatisfy { $0 > 0x20 && $0 != 0x7F }
     }
 
-    /// The transfer codings of a message in the order they were applied,
-    /// lowercased, across all `Transfer-Encoding` lines. An empty element
-    /// stands for an empty list member such as a trailing comma.
-    static func transferCodings(_ headers: HTTPHeaders) -> [String] {
-        headers["transfer-encoding"].flatMap { line in
-            line.split(separator: ",", omittingEmptySubsequences: false).map {
-                $0.trimmingASCIIWhitespace().lowercased()
-            }
+    /// The members of a comma-separated header value, without the spaces
+    /// and tabs around them. An empty element stands for an empty member
+    /// such as a trailing comma.
+    ///
+    /// The value is cut and trimmed byte by byte, as HTTP parsers do it.
+    /// Working on characters would differ from them: a comma followed by a
+    /// combining mark is one character and not a comma, and Unicode has more
+    /// kinds of white space than HTTP.
+    static func listMembers(_ value: String) -> [String] {
+        value.utf8.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false).map { member in
+            var bytes = member
+            while let first = bytes.first, first == 0x20 || first == 0x09 { bytes = bytes.dropFirst() }
+            while let last = bytes.last, last == 0x20 || last == 0x09 { bytes = bytes.dropLast() }
+            return String(decoding: bytes, as: UTF8.self)
         }
+    }
+
+    /// The transfer codings of a message in the order they were applied,
+    /// across all `Transfer-Encoding` lines, with A to Z lowercased.
+    static func transferCodings(_ headers: HTTPHeaders) -> [String] {
+        headers["transfer-encoding"].flatMap { self.listMembers($0).map { $0.asciiLowercased() } }
     }
 
     /// The value of `Content-Length`: nil if absent, `.failure` if it is not
@@ -86,20 +98,34 @@ enum HTTPSyntax {
 
     struct MalformedHeader: Error {}
 
-    /// Whether a comma-separated header (such as `Connection`) lists `token`.
+    /// Whether a comma-separated header (such as `Connection`) lists `token`,
+    /// which is given in lowercase.
     static func listContains(_ headers: HTTPHeaders, name: String, token: String) -> Bool {
         headers[name].contains { line in
-            line.split(separator: ",").contains { $0.trimmingASCIIWhitespace().lowercased() == token }
+            self.listMembers(line).contains { $0.asciiLowercased() == token }
         }
     }
 }
 
 extension StringProtocol {
-    fileprivate func trimmingASCIIWhitespace() -> String {
-        var view = Substring(self)
-        while let first = view.first, first == " " || first == "\t" { view = view.dropFirst() }
-        while let last = view.last, last == " " || last == "\t" { view = view.dropLast() }
-        return String(view)
+    /// The text with A to Z lowercased and everything else as it is.
+    ///
+    /// `lowercased()` follows Unicode, and Unicode maps a few characters
+    /// outside ASCII to ASCII letters: the Kelvin sign becomes `k`. A header
+    /// compared after `lowercased()` could therefore read `chunked` here
+    /// while its bytes say something else to every HTTP parser. Names and
+    /// values of the protocol are compared with this function only.
+    func asciiLowercased() -> String {
+        String(decoding: self.utf8.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 }, as: UTF8.self)
+    }
+
+    /// The text without the spaces and tabs around it. Other white space,
+    /// which HTTP does not know, stays.
+    func trimmingASCIIWhitespace() -> String {
+        var bytes = Substring(self).utf8
+        while let first = bytes.first, first == 0x20 || first == 0x09 { bytes = bytes.dropFirst() }
+        while let last = bytes.last, last == 0x20 || last == 0x09 { bytes = bytes.dropLast() }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 

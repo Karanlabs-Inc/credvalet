@@ -110,12 +110,14 @@ final class UpgradeTests: ProxyTestCase {
 
     func testOnlyWebSocketIsOffered() throws {
         // An upgrade to another HTTP version would carry requests the
-        // policy never sees.
-        for other in ["h2c", "websocket, h2c", "TLS/1.3"] {
+        // policy never sees. The last name is `websocket` only after
+        // lowercasing by Unicode rules, which turn the Kelvin sign into `k`.
+        let others = ["h2c", "websocket, h2c", "TLS/1.3", "websoc\u{212A}et"]
+        for other in others {
             let reply = try RawClient.exchange(port: self.proxyPort, send: self.upgradeRequest(to: other))
             XCTAssertTrue(reply.hasPrefix("HTTP/1.1 426 Upgrade Required\r\n"), "\(other): \(reply)")
         }
-        XCTAssertEqual(self.plain.requests.count, 3)
+        XCTAssertEqual(self.plain.requests.count, others.count)
         XCTAssertEqual(self.plain.requests.flatMap { $0.values(of: "upgrade") }, [])
         XCTAssertEqual(self.plain.requests.flatMap { $0.values(of: "connection") }, [])
     }
