@@ -24,6 +24,39 @@ enum ClientResponsePart {
     case end(HTTPHeaders?)
 }
 
+/// Holds a body to the length that was announced for it.
+///
+/// The parsers in front of the proxy delimit bodies by the same header the
+/// proxy passes on, so the two counts agree. This makes sure of it where the
+/// bytes are relayed: a body that came out longer or shorter than its
+/// `Content-Length` would leave the peer reading the rest, or the next
+/// message, as something it is not.
+struct BodyMeter {
+    /// Nil if no length was announced: then there is nothing to hold the
+    /// body to, and its end is marked some other way.
+    private let announced: Int?
+    private var relayed = 0
+
+    init(announced: Int?) {
+        self.announced = announced
+    }
+
+    /// Counts `count` more bytes. False if the body is now longer than
+    /// announced: the bytes must not be relayed.
+    mutating func take(_ count: Int) -> Bool {
+        guard let announced = self.announced else { return true }
+        guard count >= 0, count <= announced - self.relayed else { return false }
+        self.relayed += count
+        return true
+    }
+
+    /// Whether the body may end here.
+    var isComplete: Bool {
+        guard let announced = self.announced else { return true }
+        return self.relayed == announced
+    }
+}
+
 /// Syntax checks and header helpers shared by both directions.
 enum HTTPSyntax {
     /// RFC 9110 `token`: what a method or a header name may be.

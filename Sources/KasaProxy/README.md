@@ -96,7 +96,9 @@ pointed at `certificatePEM` accepts the proxy's certificates.
   if its `Transfer-Encoding` is a plain list with `chunked` at most once and
   last, and its `Content-Length` one plain number. The length goes out as
   the number the proxy read (`010` as `10`) and never next to a
-  `Transfer-Encoding`.
+  `Transfer-Encoding`. A body that was announced with a length, in either
+  direction, is counted as it is relayed: if it comes out longer or shorter,
+  the connections are cut instead.
 - **Nothing is buffered or logged.** Bodies are relayed chunk by chunk with
   back-pressure. There is no log statement in the module. The optional
   `ProxyConfiguration.eventHandler` receives a host, a port and an outcome

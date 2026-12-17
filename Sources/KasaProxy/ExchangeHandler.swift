@@ -56,6 +56,9 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         var policyHead: ProxyRequestHead?
         var hostHeader = ""
         var framing: RequestFraming = .none
+        /// Hold the two bodies to the lengths announced for them.
+        var requestMeter = BodyMeter(announced: nil)
+        var responseMeter = BodyMeter(announced: nil)
         /// The request parser stops after this request (a `CONNECT`, or one
         /// that asks for a protocol upgrade), so the connection cannot carry
         /// another one.
@@ -276,8 +279,12 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             case .head:
                 self.abort()
             case .body(let buffer):
+                // More than the origin was told to expect would be read
+                // there as the next request, one no policy has seen.
+                guard exchange.requestMeter.take(buffer.readableBytes) else { return self.abort() }
                 origin.send(.body(.byteBuffer(buffer)))
             case .end:
+                guard exchange.requestMeter.isComplete else { return self.abort() }
                 // Trailers are left out: the policy never saw them, so it
                 // could not have agreed to them.
                 exchange.requestEnded = true
@@ -388,6 +395,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 return self.answer(status: 400, reason: "kasa proxy: malformed Content-Length")
             }
             exchange.framing = .contentLength(value)
+            exchange.requestMeter = BodyMeter(announced: value)
         }
 
         var fields: [(name: String, value: String)] = []
@@ -689,6 +697,11 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
 
         case .body(let buffer):
             guard exchange.responseStarted, !exchange.discardsResponseBody else { return }
+            // More than the client was told to expect would be read there
+            // as the start of the next response.
+            guard exchange.responseMeter.take(buffer.readableBytes) else {
+                return self.originFailed(.malformedResponse)
+            }
             if exchange.redactor != nil {
                 let output = exchange.redactor?.process(buffer, allocator: context.channel.allocator)
                 if let output, output.readableBytes > 0 {
@@ -703,6 +716,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 return self.switchProtocols(head, for: exchange, context: context)
             }
             guard exchange.responseStarted else { return }
+            guard exchange.responseMeter.isComplete else { return self.originFailed(.malformedResponse) }
             if let failure = origin.failure {
                 // A body that nothing but the end of the connection delimits
                 // ends, for the parser, whenever the connection does. This
@@ -829,8 +843,9 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 framing = .identity
                 close = true
             }
-        } else if codings.isEmpty, length != nil {
+        } else if codings.isEmpty, case .success(let value)? = length {
             framing = .identity
+            exchange.responseMeter = BodyMeter(announced: value)
         } else {
             // Nothing but the end of the origin's connection says where this
             // body ends. Passed on like that, a body that was cut short

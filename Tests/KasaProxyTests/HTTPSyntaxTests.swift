@@ -164,3 +164,36 @@ final class HTTPSyntaxTests: XCTestCase {
         }
     }
 }
+
+final class BodyMeterTests: XCTestCase {
+    func testABodyIsHeldToItsAnnouncedLength() {
+        var exact = BodyMeter(announced: 10)
+        XCTAssertFalse(exact.isComplete)
+        XCTAssertTrue(exact.take(4))
+        XCTAssertTrue(exact.take(0))
+        XCTAssertFalse(exact.isComplete, "six bytes are still owed")
+        XCTAssertFalse(exact.take(7), "one byte more than announced")
+        XCTAssertTrue(exact.take(6), "a refused part is not counted")
+        XCTAssertTrue(exact.isComplete)
+        XCTAssertTrue(exact.take(0))
+        XCTAssertFalse(exact.take(1))
+        XCTAssertTrue(exact.isComplete)
+
+        var empty = BodyMeter(announced: 0)
+        XCTAssertTrue(empty.isComplete)
+        XCTAssertFalse(empty.take(1))
+        XCTAssertTrue(empty.isComplete)
+
+        var huge = BodyMeter(announced: Int.max)
+        XCTAssertTrue(huge.take(Int.max - 1))
+        XCTAssertFalse(huge.take(2))
+        XCTAssertTrue(huge.take(1))
+        XCTAssertTrue(huge.isComplete)
+
+        // No length announced: the body ends where its framing says.
+        var open = BodyMeter(announced: nil)
+        XCTAssertTrue(open.isComplete)
+        XCTAssertTrue(open.take(1 << 40))
+        XCTAssertTrue(open.isComplete)
+    }
+}
