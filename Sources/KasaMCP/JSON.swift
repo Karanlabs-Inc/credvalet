@@ -71,6 +71,17 @@ enum JSON: Equatable, Sendable {
 
     var isNull: Bool { self == .null }
 
+    /// Every piece of text anywhere inside the value: strings, the items of
+    /// lists, and the names and values of members, however deep.
+    var allStrings: [String] {
+        switch self {
+        case .null, .bool, .number: return []
+        case .string(let value): return [value]
+        case .array(let values): return values.flatMap(\.allStrings)
+        case .object(let members): return members.flatMap { [$0.key] + $0.value.allStrings }
+        }
+    }
+
     /// What kind of value this is, for error messages.
     var typeName: String {
         switch self {

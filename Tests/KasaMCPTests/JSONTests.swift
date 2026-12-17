@@ -184,4 +184,11 @@ final class JSONTests: XCTestCase {
         XCTAssertEqual(value["a"]?.typeName, "an array")
         XCTAssertEqual(value["n"]?.typeName, "null")
     }
+
+    func testAllTheTextInsideAValue() throws {
+        let value = try parse(#"{"a":"one","b":["two",3,["three"]],"c":{"d":{"e":"four"}},"f":null,"g":true}"#)
+        XCTAssertEqual(value.allStrings, ["a", "one", "b", "two", "three", "c", "d", "e", "four", "f", "g"])
+        XCTAssertEqual(try parse("12").allStrings, [])
+        XCTAssertEqual(try parse(#""alone""#).allStrings, ["alone"])
+    }
 }

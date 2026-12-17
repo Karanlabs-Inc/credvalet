@@ -343,8 +343,13 @@ struct KasaTools {
         for member in arguments.json.members ?? [] {
             let name = member.key.lowercased().filter { $0 != "_" && $0 != "-" }
             if !saveArguments.contains(member.key), valueArguments.contains(name) { throw ToolFailure(noInlineValue) }
-            // A secret in the wrong argument is still a secret in an argument.
-            if let text = member.value.string, !SecretDetector.scan(text, limit: 1).isEmpty { throw ToolFailure(noInlineValue) }
+        }
+        // A secret in the wrong argument is still a secret in an argument,
+        // whether it is the argument, an item of a list such as `tags`, or
+        // something further inside. Without this it would be stored as a
+        // label and shown whenever the record is.
+        for text in arguments.json.allStrings where !SecretDetector.scan(text, limit: 1).isEmpty {
+            throw ToolFailure(noInlineValue)
         }
         try arguments.allow(saveArguments)
     }

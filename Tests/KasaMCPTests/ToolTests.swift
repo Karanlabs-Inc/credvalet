@@ -776,6 +776,12 @@ final class ToolTests: XCTestCase {
             ["ref": "acme/sneaky", "source": "prompt", "title": .string(token)],
             ["ref": "acme/sneaky", "source": "prompt", "service": .string("the key is \(token)")],
             ["ref": "acme/sneaky", "source": .string(token)],
+            // In a list, or further inside: it would be stored as a label
+            // and shown whenever the record is.
+            ["ref": "acme/sneaky", "source": "prompt", "tags": ["billing", .string(token)]],
+            ["ref": "acme/sneaky", "source": "prompt", "hosts": [.string(token)]],
+            ["ref": "acme/sneaky", "source": "prompt", "tags": [["nested": [.string(token)]]]],
+            ["ref": "acme/sneaky", "source": "prompt", "tags": [.object([JSON.Member(token, "as a name")])]],
         ]
         for arguments in attempts {
             let reply = session.call("kasa_save", arguments)
@@ -987,6 +993,10 @@ final class ToolTableTests: XCTestCase {
             ["ref": "a/b", "source": "prompt", "PASSWORD": "x"],
             ["ref": "a/b", "source": "prompt", "api-key": "x"],
             ["ref": "a/b", "source": "prompt", "notes": .string(Fixture.gitHubToken)],
+            ["ref": "a/b", "source": "prompt", "tags": ["x", .string(Fixture.gitHubToken)]],
+            ["ref": "a/b", "source": "prompt", "hosts": ["api.example.com", .string(Fixture.gitHubToken)]],
+            ["ref": "a/b", "source": "prompt", "extra": ["deep": [["deeper": .string(Fixture.gitHubToken)]]]],
+            ["ref": "a/b", "source": "prompt", "extra": .object([JSON.Member(Fixture.gitHubToken, 1)])],
         ] {
             XCTAssertThrowsError(try KasaTools.checkSave(arguments(wrong)), wrong.serialized()) { error in
                 XCTAssertEqual((error as? ToolFailure)?.message, KasaTools.noInlineValue)
