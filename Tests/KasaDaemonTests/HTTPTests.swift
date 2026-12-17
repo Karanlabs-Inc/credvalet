@@ -124,6 +124,32 @@ final class HTTPTests: XCTestCase {
         XCTAssertEqual(server.received.count, before)
     }
 
+    func testAnEchoCannotBeHiddenInAnotherFormOfTheResponse() throws {
+        // A compressed answer is read after it has been unpacked.
+        let reply = try call("GET", "/encoded/gzip")
+        XCTAssertEqual(reply.status, 200)
+        let text = String(decoding: reply.body, as: UTF8.self)
+        XCTAssertTrue(text.contains("Bearer [redacted by kasa]"), text)
+        XCTAssertFalse(text.contains(secret))
+        XCTAssertEqual(server.received.last?.headers["accept-encoding"], "gzip, deflate")
+
+        // One in a coding that was not asked for is not passed on at all.
+        let message = assertFails(.failed) { try call("GET", "/encoded/x-odd") }
+        XCTAssertTrue(message.contains("cannot check for the credential"), message)
+        XCTAssertEqual(try harness.call(ReadAudit(limit: 1)).entries.last?.outcome, .failed)
+
+        // And the client cannot ask for the response compressed, in
+        // another character set, or in pieces.
+        for name in ["Accept-Encoding", "Accept-Charset", "Range", "If-Range"] {
+            let before = server.received.count
+            let message = assertFails(.invalid) {
+                try call("GET", "/v1/x", headers: [HeaderField(name: name, value: "bytes=0-9")])
+            }
+            XCTAssertTrue(message.contains("whole and readable"), message)
+            XCTAssertEqual(server.received.count, before)
+        }
+    }
+
     func testRedirectsAreReturnedNotFollowed() throws {
         let reply = try call("GET", "/redirect")
         XCTAssertEqual(reply.status, 302)

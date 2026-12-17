@@ -128,6 +128,20 @@ struct HTTPBroker {
             throw KasaError.failed("the request failed: \(reason)")
         }
 
+        // A body that arrives in a coding nobody asked for has not been
+        // decoded, so an echo of the credential in it would not be found.
+        let codings = outcome.headers.filter { $0.0.lowercased() == "content-encoding" }
+            .flatMap { $0.1.lowercased().split(separator: ",") }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "identity" }
+        guard outcome.body.isEmpty || (codings.count <= 1 && codings.allSatisfy(Self.decodedCodings.contains)) else {
+            let reason = "the response is encoded in a way \(Brand.name) cannot check for the credential, so it is not passed on"
+            daemon.state.record(AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: "http",
+                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason))
+            throw KasaError.failed(reason)
+        }
+
         var headers: [HeaderField] = []
         for (name, value) in outcome.headers {
             let lower = name.lowercased()
@@ -152,6 +166,15 @@ struct HTTPBroker {
 
     /// Headers a client may not set.
     static var forbiddenHeaders: Set<String> { AuthRecipe.forbiddenHeaders }
+
+    /// Headers that choose the form a response arrives in: compressed, in
+    /// another character set, or in pieces. A client may not set them,
+    /// because an echo of the credential has to reach the redactor whole
+    /// and readable.
+    static let representationHeaders: Set<String> = ["accept-encoding", "accept-charset", "range", "if-range"]
+
+    /// The content codings that are asked for, and that arrive decoded.
+    static let decodedCodings: Set<String> = ["gzip", "x-gzip", "deflate"]
 
     func prepare(_ call: HTTPCall, parsed: ParsedURL, record: Record, recipe: AuthRecipe) throws -> Prepared {
         // Values that must not come back to the client: every secret field
@@ -199,6 +222,8 @@ struct HTTPBroker {
         request.httpMethod = parsed.shape.method
         request.httpBody = call.body
         request.setValue("\(Brand.name)/\(Brand.version)", forHTTPHeaderField: "User-Agent")
+        // Only codings that are undone before the response is searched.
+        request.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
 
         let reserved = recipe.reservedHeaderNames
         for header in call.headers {
@@ -215,6 +240,11 @@ struct HTTPBroker {
             guard !reserved.contains(lower) else {
                 throw KasaError.invalid(
                     "the '\(header.name)' header carries the credential of \(record.ref) and is set by \(Brand.name)")
+            }
+            guard !Self.representationHeaders.contains(lower) else {
+                throw KasaError.invalid(
+                    "the '\(header.name)' header cannot be set: the response has to arrive whole and readable, "
+                    + "so that the credential can be removed from it")
             }
             request.addValue(header.value, forHTTPHeaderField: header.name)
         }

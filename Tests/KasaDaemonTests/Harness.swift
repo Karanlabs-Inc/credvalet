@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import XCTest
 import KasaCore
@@ -330,21 +331,51 @@ final class EchoServer: @unchecked Sendable {
         let request = Received(method: requestLine[0], target: requestLine[1], headers: headers, body: body)
         lock.withLock { seen.append(request) }
 
-        var response: String
+        var answer: String
+        var payload = Data()
         if request.target.hasPrefix("/redirect") {
             // Somewhere the credential must not follow.
-            response = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            answer = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         } else {
-            let payload: [String: Any] = [
+            let echo: [String: Any] = [
                 "method": request.method, "target": request.target, "headers": headers,
                 "body": String(decoding: body, as: UTF8.self),
             ]
-            let json = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
-            response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\n"
-            response += "X-Echo-Auth: \(headers["authorization"] ?? "")\r\nConnection: close\r\n\r\n"
-            response += String(decoding: json, as: UTF8.self)
+            payload = (try? JSONSerialization.data(withJSONObject: echo, options: [.sortedKeys])) ?? Data()
+            answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            // `/encoded/<name>` answers in that content coding, asked for or
+            // not. Only gzip is really applied.
+            if request.target.hasPrefix("/encoded/") {
+                let coding = String(request.target.dropFirst("/encoded/".count).prefix { $0 != "?" })
+                if coding == "gzip" { payload = Self.gzip(payload) }
+                answer += "Content-Encoding: \(coding)\r\n"
+            }
+            answer += "Content-Length: \(payload.count)\r\n"
+            answer += "X-Echo-Auth: \(headers["authorization"] ?? "")\r\nConnection: close\r\n\r\n"
         }
-        try? Wire.writeAll(Data(response.utf8), to: client)
+        try? Wire.writeAll(Data(answer.utf8) + payload, to: client)
+    }
+
+    /// A gzip member holding `data`.
+    static func gzip(_ data: Data) -> Data {
+        var deflated = [UInt8](repeating: 0, count: data.count + 1024)
+        let count = data.withUnsafeBytes { source in
+            compression_encode_buffer(
+                &deflated, deflated.count, source.bindMemory(to: UInt8.self).baseAddress!, data.count, nil,
+                COMPRESSION_ZLIB)
+        }
+        var crc = UInt32(0xffff_ffff)
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc >> 1) ^ (crc & 1 == 1 ? 0xedb8_8320 : 0) }
+        }
+        crc = ~crc
+        var result = Data([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0x03])
+        result.append(contentsOf: deflated[0..<count])
+        for value in [crc, UInt32(truncatingIfNeeded: data.count)] {
+            result.append(contentsOf: (0..<4).map { UInt8(truncatingIfNeeded: value >> (8 * UInt32($0))) })
+        }
+        return result
     }
 }
 
