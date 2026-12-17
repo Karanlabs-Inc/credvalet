@@ -251,7 +251,7 @@ final class RunTests: XCTestCase {
         // This test process hosts the daemon, so it sees itself the way
         // the daemon sees a client that is its own descendant.
         let own = ProcessInspector.requester(for: getpid(), startedByDaemon: { _ in original })
-        XCTAssertEqual(own.label, "unknown")
+        XCTAssertEqual(own.label, "unattributed")
         // A child of ours, as a command would be.
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -264,7 +264,28 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(seen.scope, original.scope)
         XCTAssertEqual(seen.label, "some-agent")
         XCTAssertEqual(seen.processID, child.processIdentifier)
+        // A child nobody is on record for is not given the benefit of the
+        // doubt: it is taken for an agent and starts with no approvals.
         let unknown = ProcessInspector.requester(for: child.processIdentifier)
+        XCTAssertEqual(unknown.label, "unattributed")
+        XCTAssertTrue(unknown.isAgent)
+        XCTAssertEqual(unknown.rootProcessID, child.processIdentifier)
         XCTAssertNotEqual(unknown.scope, original.scope)
+    }
+
+    func testACommandIsOnRecordBeforeItRuns() throws {
+        // The first thing this command does is ask the daemon who it is.
+        // The answer must already be "whoever asked for the command".
+        let tool = Bundle(for: Harness.self).bundleURL.deletingLastPathComponent().appendingPathComponent("kasa").path
+        let outer = try harness.call(Status()).requester
+        for _ in 0..<5 {
+            let result = try harness.run(
+                [tool, "status", "--json"], bindings: ["K": "demo/key"],
+                environment: ["KASA_HOME": harness.home.path])
+            XCTAssertEqual(result.exitCode, 0, result.error)
+            let inner = try KasaJSON.decode(Status.Reply.self, from: Data(result.output.utf8)).requester
+            XCTAssertEqual(inner.scope, outer.scope)
+            XCTAssertEqual(inner.label, outer.label)
+        }
     }
 }

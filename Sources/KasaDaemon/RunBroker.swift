@@ -215,9 +215,12 @@ final class RunBroker {
             environment: environment, fileModeMask: request.fileModeMask,
             terminal: wantsTerminal, input: childInput, output: childOutput, error: childError)
         // Requests made by the command or its children count as the
-        // requester's own.
+        // requester's own. The command is created stopped and only let go
+        // once that is on record, so it cannot ask for anything before the
+        // daemon knows whose command it is.
         daemon.commands.add(pid, requester: requester)
         defer { daemon.commands.remove(pid) }
+        kill(pid, SIGCONT)
 
         // Close our copies of the child's ends now, so that the end of the
         // child's output shows up as end-of-file on the read ends.
@@ -320,6 +323,8 @@ final class RunBroker {
 
     // MARK: Spawning
 
+    /// Creates the command's process, stopped. It runs once it is sent
+    /// SIGCONT.
     private func spawn(
         program: String, arguments: [String], directory: String, environment: [String: String],
         fileModeMask: UInt16?, terminal: Bool, input: Int32, output: Int32, error: Int32
@@ -359,7 +364,9 @@ final class RunBroker {
         var noSignals = sigset_t()
         sigemptyset(&noSignals)
         posix_spawnattr_setsigmask(&attributes, &noSignals)
+        // The child starts stopped. The caller resumes it with SIGCONT.
         let flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+            | POSIX_SPAWN_START_SUSPENDED
         posix_spawnattr_setflags(&attributes, Int16(flags))
 
         let mask = fileModeMask.map { String($0 & 0o777, radix: 8) } ?? "-"

@@ -14,8 +14,9 @@ public struct Requester: Codable, Sendable, Hashable {
     public var isAgent: Bool
     /// The process that connected to the socket.
     public var processID: Int32
-    /// The agent process found among its ancestors, or the topmost ancestor
-    /// below launchd.
+    /// The process approvals are tied to: the agent found among the
+    /// caller's ancestors, or else the nearest shell above the caller, or
+    /// else the caller itself.
     public var rootProcessID: Int32
     /// When the root process started, to tell it from a later process that
     /// reuses its id.

@@ -120,7 +120,13 @@ enum ProcessInspector {
                     original.executable = chain.first?.path
                     return original
                 }
-                break
+                // A child of the daemon that nobody is on record for. It
+                // gets a name that says so, is taken for an agent, and has
+                // a scope of its own, so it starts with no approvals.
+                let client = chain.first
+                return Requester(
+                    label: "unattributed", isAgent: true, processID: pid,
+                    rootProcessID: pid, rootStartTime: client?.startTime, executable: client?.path)
             }
             guard let info = info(current) else { break }
             chain.append(info)
