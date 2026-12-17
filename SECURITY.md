@@ -155,6 +155,8 @@ not been proven yet.
   do not let an agent reach kasa's socket from a sandbox you rely on.
 - Records at the `open` level can be used without anyone being asked. That
   includes starting commands with them.
+- Masking a value in a command's output works for values of six
+  characters or more. Shorter ones would match by chance all the time.
 
 **The proxy**
 
@@ -187,6 +189,14 @@ not been proven yet.
 
 **The machine**
 
+- kasa protects what is stored. It cannot protect a secret while you are
+  typing it into something else. A program running as you can put its own
+  socket where kasa's is and receive what the command line tool sends, or
+  show a window that looks like Kasa's. The command line tool does not
+  verify the daemon yet. Enter new secrets in the app when that matters.
+- The terminal prompts of `kasad --approve terminal` are for development.
+  Another program running as you can write to that terminal and change
+  what the question appears to be.
 - An agent running as you can delete or damage the vault file and the
   audit log. kasa notices a damaged log, and it cannot stop the damage.
   Keep a backup of the vault directory.
