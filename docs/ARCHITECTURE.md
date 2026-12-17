@@ -373,6 +373,17 @@ from the master key, and the end of the chain is kept beside the log, so
 edits and removals are found by `kasa audit verify`. The log contains no
 secret values.
 
+The entry for a use is written before the use, in `Daemon.authorize`, and
+the use depends on it (`VaultState.recordBeforeUse`): when the log cannot
+be written, the request, command or signature is refused. A refusal and a
+change are recorded after the fact and stand without their entry. Entries
+that could not be written are counted, and a note of how many are missing
+goes into the log as soon as it takes one again. An entry is written
+whole, line and head, or taken back.
+
+An older copy of both files, put back before the daemon starts the next
+time, is not noticed. SECURITY.md lists it with the known limits.
+
 ## Module contracts
 
 ### KasaSSH

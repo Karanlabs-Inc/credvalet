@@ -156,7 +156,10 @@ can then only be used through `kasa http` and the proxy.
 - A way to read the master key or the decrypted vault from another process
   running as the same user, against a signed release build.
 - Secret values in logs, error messages, prompts or the audit log.
-- A change to the audit log that `kasa audit verify` does not notice.
+- A use of a secret that leaves no entry in the audit log.
+- A change to the audit log that `kasa audit verify` does not notice,
+  other than the one named under [Known limits](#known-limits): an older
+  copy of the whole log put back.
 
 ## What does not count
 
@@ -264,8 +267,19 @@ not been proven yet.
   is confirmed in the system's dialog, which names the records and not the
   details of the request. Use the app when that matters.
 - An agent running as you can delete or damage the vault file and the
-  audit log. kasa notices a damaged log, and it cannot stop the damage.
-  Keep a backup of the vault directory.
+  audit log. kasa cannot stop the damage. Keep a backup of the vault
+  directory.
+- What the audit log notices, and what it does not. An entry that was
+  changed or removed, and a log that was cut short, are found by
+  `kasa audit verify`. A use that cannot be written to the log is refused,
+  so putting the log out of reach for a while hides nothing that was used.
+  Refusals and changes from that time are missing, and the log says how
+  many as soon as it can be written again. That count is kept by the
+  running daemon and is lost with it. What nothing here notices is an
+  older copy of both log files, put back before kasa starts the next
+  time: everything since that copy is gone, and the chain still checks
+  out. Telling an old log from the latest one takes something kept out of
+  that program's reach, and kasa keeps nothing there yet.
 - The clipboard is shared. A value you copy in the app can be read by any
   program running as you, an agent included, until kasa clears it 30
   seconds later. A clipboard manager may keep it for longer. Copy a value

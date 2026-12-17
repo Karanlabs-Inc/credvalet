@@ -55,7 +55,12 @@ Roughly in this order.
    people actually use. This needs a decision, not only code.
 7. **Rules that see more.** Query parameters in rules and prompts. Body
    matching for JSON requests where it can be done without buffering.
-8. **HTTP/2** in the proxy.
+8. **An audit log that cannot be set back.** Keep the end of the chain
+   where another program cannot put an older one in its place: the
+   keychain of a signed build. Record a change before it is made, the way
+   a use is, and have `kasa audit verify` point out the notes about
+   missing entries.
+9. **HTTP/2** in the proxy.
 
 ## Later
 

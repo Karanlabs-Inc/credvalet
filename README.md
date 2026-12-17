@@ -516,6 +516,8 @@ Intact: 16 entries.
 
 The log holds no secret values. Each entry is chained to the one before
 it, so `kasa audit verify` notices an entry that was changed or removed.
+A use that cannot be written to the log does not happen.
+[SECURITY.md](SECURITY.md) says what the log does not notice.
 
 ## Commands
 
