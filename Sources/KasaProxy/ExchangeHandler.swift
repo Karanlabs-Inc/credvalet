@@ -578,8 +578,11 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
     private func obtainOrigin(for exchange: Exchange, request: HTTPRequestHead) {
         guard let context = self.context, let target = exchange.target else { return }
 
-        if let origin = self.origin, !self.originBusy, origin.isActive, origin.target == target,
-            origin.usesTLS == exchange.usesTLS
+        // A kept connection on which something went wrong is not used again,
+        // even while it still counts as open: closing a TLS connection waits
+        // for the other side to answer, and that can take a while.
+        if let origin = self.origin, !self.originBusy, origin.isActive, origin.failure == nil,
+            origin.target == target, origin.usesTLS == exchange.usesTLS
         {
             exchange.originWasReused = true
             self.send(request, to: origin, for: exchange)

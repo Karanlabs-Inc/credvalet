@@ -306,8 +306,8 @@ final class InterceptionTests: ProxyTestCase {
     }
 
     /// The URL of a response the origin sends exactly as given.
-    private func rawResponseURL(_ response: String) -> String {
-        self.originURL("/raw?" + response.utf8.map { String(format: "%%%02X", $0) }.joined())
+    private func rawResponseURL(_ response: String, route: String = "/raw") -> String {
+        self.originURL(route + "?" + response.utf8.map { String(format: "%%%02X", $0) }.joined())
     }
 
     func testAResponseThatCannotHaveABodyDoesNotAnnounceOne() throws {
@@ -356,6 +356,28 @@ final class InterceptionTests: ProxyTestCase {
         ])
         XCTAssertEqual(result.exitCode, 0, result.errors)
         XCTAssertEqual(result.text, "okhello from the origin\n")
+    }
+
+    func testAConnectionThatWentWrongIsNotUsedAgainWhileItCloses() throws {
+        // The same two responses, from an origin that then takes its time
+        // to agree that the connection is over. Until it does, the proxy's
+        // end is closing but still open, and the next request must not be
+        // put on it: it would be answered with that connection's failure.
+        let result = try self.curl([
+            "--max-time", "5",
+            self.rawResponseURL(
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    + "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nspoofed",
+                route: "/raw-then-deaf"
+            ),
+            "--next", "--max-time", "5", self.originURL("/hello"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(result.text, "okhello from the origin\n")
+
+        let requests = self.origin.requests
+        XCTAssertEqual(requests.map(\.uri).map { $0.hasPrefix("/raw-then-deaf") ? "/raw-then-deaf" : $0 }, ["/raw-then-deaf", "/hello"])
+        XCTAssertEqual(Set(requests.map(\.connection)).count, 2, "the second request should have had a connection of its own")
     }
 
     func testARequestThatCannotBeReadIsAnsweredWith400() throws {

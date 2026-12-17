@@ -321,6 +321,19 @@ final class TestOrigin: @unchecked Sendable {
                 // the query.
                 self.write(TestOrigin.percentDecoded(query), context: context)
 
+            case "/raw-then-deaf":
+                // As `/raw`, and then nothing more is read for a while:
+                // not another request, and not the message with which the
+                // other side ends a TLS connection. A server that is busy
+                // is like that for a moment, and until it answers, the
+                // other side's connection is closing but not yet closed.
+                self.write(TestOrigin.percentDecoded(query), context: context)
+                let channel = context.channel
+                try? channel.syncOptions?.setOption(.autoRead, value: false)
+                context.eventLoop.assumeIsolated().scheduleTask(in: .milliseconds(700)) {
+                    try? channel.syncOptions?.setOption(.autoRead, value: true)
+                }
+
             case "/odd-status":
                 // A status line with the code spelled as given.
                 let value = query.removingPercentEncoding ?? query

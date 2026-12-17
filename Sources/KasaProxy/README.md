@@ -57,8 +57,9 @@ pointed at `certificatePEM` accepts the proxy's certificates.
    4. `.deny`: the status and reason are sent. `.forward`: the head that goes
       to the origin is built from the returned head (see below).
    5. The origin connection of this client connection is opened, or reused
-      if it is still there (`OriginConnection`). For `https` it carries SNI
-      and the certificate is verified before a byte of the request leaves.
+      if it is still there and nothing has gone wrong on it
+      (`OriginConnection`). For `https` it carries SNI and the certificate
+      is verified before a byte of the request leaves.
    6. Request and response bodies are relayed as they arrive. Each side is
       read only while the other can take more.
    7. If the verdict carries byte strings to redact, they are removed from
