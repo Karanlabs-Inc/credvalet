@@ -1,0 +1,258 @@
+import AppKit
+import SwiftUI
+import XCTest
+import KasaCore
+import KasaDaemon
+@testable import KasaApp
+
+/// Draws the app's windows into PNG files, so that they can be looked at
+/// without clicking through the app: after a change to a view, for a pull
+/// request, or on a machine nobody sits at.
+///
+/// It tests nothing, and it runs only when it is asked to:
+///
+///     KASA_PICTURES=/tmp/kasa-pictures swift test --filter WindowPictures
+///
+/// The windows are filled from a throwaway vault with made-up records and
+/// are drawn off screen. Nothing appears on the display and nothing is
+/// captured from it.
+///
+/// What the system draws on glass does not come out, because glass is
+/// put together where windows meet the screen: the sidebar of the main
+/// window is there, with its five pages, and the picture shows it empty.
+/// Texts that only prompt for a value come out as dark as a value.
+@MainActor
+final class WindowPictures: XCTestCase {
+    func testDrawTheWindows() async throws {
+        guard let path = ProcessInfo.processInfo.environment["KASA_PICTURES"], !path.isEmpty else {
+            throw XCTSkip("set KASA_PICTURES to a folder to have the app's windows drawn into it")
+        }
+        let folder = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 600)
+        let vault = try TestVault(approver: AppApprover(center: center))
+        defer { vault.stop() }
+        try fill(vault)
+
+        let store = AppStore()
+        store.attach(vault.daemon)
+        defer { store.detach() }
+        // Its own defaults, so the picture does not depend on the machine
+        // and nothing is written to a person's settings. Never activated:
+        // no shortcut is registered.
+        let suite = "kasa-pictures-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hotkeys = HotkeyController(defaults: defaults)
+
+        // An agent asks to use a record: the approval panel. The request
+        // is written out here, because the daemon names a requester after
+        // the program it finds, and what it finds here is this test.
+        let requester = Requester(label: "claude-code", isAgent: true, processID: 4243, rootProcessID: 4242)
+        let asking = Task {
+            await center.decide(ApprovalRequest(
+                kind: .use, requester: requester, action: "run `npm run deploy`",
+                details: [
+                    "in /Users/sam/Projects/shop",
+                    "the program receives the value itself, as STRIPE_SECRET_KEY, and can read it and pass it on",
+                ],
+                records: [try Ref("myapp/stripe")], rememberable: true, duration: 4 * 3600, handsOver: true))
+        }
+        await eventually("the request reaches the panel") { center.current != nil }
+        for dark in [false, true] {
+            try await draw(
+                ApprovalRootView(center: center, options: store.options), size: Self.panel,
+                title: "Kasa: a request needs your answer", to: "approval-panel", dark: dark,
+                settle: Self.armed, in: folder)
+        }
+        center.denyShown()
+        _ = try await asking.value
+
+        // A real request, answered with "for a while", so that there is an
+        // approval in effect and a use in the log for the pages below.
+        let running = inBackground {
+            try vault.run(["/usr/bin/true"], binding: "STRIPE_SECRET_KEY", to: "myapp/stripe")
+        }
+        await eventually("the request reaches the panel") { center.current != nil }
+        center.allowShown(remember: true)
+        _ = try await running.value
+        store.refresh()
+
+        // A program asks the person to type a value.
+        let asked = SecretPrompt(
+            requester: requester, ref: try Ref("myapp/openai"), field: "key",
+            details: ["kind: API key, service: openai", "its secret may be sent to: api.openai.com"])
+        let prompting = Task { await center.promptForSecret(asked) }
+        await eventually("the prompt reaches the panel") { center.current != nil }
+        try await draw(
+            ApprovalRootView(center: center, options: store.options), size: Self.panel,
+            title: "Kasa: a request needs your answer", to: "secret-prompt", settle: Self.armed, in: folder)
+        center.denyShown()
+        _ = await prompting.value
+
+        // The main window, page by page.
+        for dark in [false, true] {
+            let navigation = MainNavigation()
+            navigation.show(try Ref("myapp/stripe"))
+            try await draw(
+                MainView(store: store, navigation: navigation, hotkeys: hotkeys), size: Self.main,
+                to: "records", dark: dark, mainWindow: true, in: folder)
+        }
+        for (section, name) in [
+            (MainSection.approvals, "approvals"), (.activity, "activity"), (.rules, "rules"), (.settings, "settings"),
+        ] {
+            let navigation = MainNavigation()
+            navigation.section = section
+            try await draw(
+                MainView(store: store, navigation: navigation, hotkeys: hotkeys), size: Self.main,
+                to: name, mainWindow: true, settle: .milliseconds(1500), in: folder)
+        }
+        for name in ["ops/web1", "keys/deploy", "blog/admin"] {
+            let navigation = MainNavigation()
+            navigation.show(try Ref(name))
+            try await draw(
+                MainView(store: store, navigation: navigation, hotkeys: hotkeys), size: Self.main,
+                to: "record-" + name.replacingOccurrences(of: "/", with: "-"), mainWindow: true, in: folder)
+        }
+        // An entry of the log read in full, as under the table when a row
+        // is picked.
+        try await draw(
+            ActivityDetail(row: ActivityRow(
+                id: "1", time: "Dec 17, 12:22:04", moment: "Dec 17, 2026 at 12:22:04", outcome: .denied,
+                operation: "http", who: "claude-code (pid 4242)", records: "myapp/stripe",
+                what: "DELETE https://api.stripe.com/v1/customers/cus_made_up_for_the_picture"
+                    + " — a rule for all records denies DELETE /** on api.stripe.com")),
+            size: NSSize(width: 870, height: 170), to: "activity-entry", in: folder)
+        let empty = MainNavigation()
+        try await draw(
+            MainView(store: store, navigation: empty, hotkeys: hotkeys), size: Self.main,
+            to: "records-nothing-selected", mainWindow: true, in: folder)
+
+        // The forms.
+        let stripe = try XCTUnwrap(store.record(try Ref("myapp/stripe")))
+        try await draw(
+            RecordEditorView(record: stripe) { _ in }.environment(store),
+            size: NSSize(width: 640, height: 1100), to: "edit-record", in: folder)
+        try await draw(
+            AddRecordSheet { _ in }.environment(store),
+            size: NSSize(width: 580, height: 660), to: "add-record", in: folder)
+
+        // Search and copy from the menu bar.
+        let quick = QuickAccessModel(search: { store.search($0) })
+        quick.opened()
+        for dark in [false, true] {
+            try await draw(
+                QuickAccessView(store: store, model: quick, onClose: {}, onOpenMain: { _ in }),
+                size: NSSize(width: QuickAccessView.width, height: 420), to: "quick-access", dark: dark, in: folder)
+        }
+        // The panel starts over each time it comes up, so the search is
+        // typed once it is there.
+        try await draw(
+            QuickAccessView(store: store, model: quick, onClose: {}, onOpenMain: { _ in }),
+            size: NSSize(width: QuickAccessView.width, height: 420), to: "quick-access-search",
+            then: { quick.query = "stripe" }, in: folder)
+
+        // What the development switches look like, and a failed start.
+        let unsafe = LaunchOptions(insecureFileKey: true, noPresence: true)
+        let unsafeStore = AppStore(options: unsafe)
+        unsafeStore.attach(vault.daemon)
+        defer { unsafeStore.detach() }
+        let navigation = MainNavigation()
+        navigation.show(try Ref("myapp/anthropic"))
+        try await draw(
+            MainView(store: unsafeStore, navigation: navigation, hotkeys: hotkeys), size: Self.main,
+            to: "records-development-mode", mainWindow: true, in: folder)
+        try await draw(
+            StartupFailureView(
+                message: "another kasa daemon is already serving \(vault.home.path)", home: vault.home.path,
+                options: LaunchOptions()),
+            size: NSSize(width: 540, height: 250), title: "Kasa", to: "startup-failure", in: folder)
+
+        let drawn = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") }
+        print("Drew \(drawn.count) pictures into \(folder.path)")
+    }
+
+    private static let main = NSSize(width: 1060, height: 700)
+    private static let panel = NSSize(width: ApprovalLayout.width, height: ApprovalLayout.height)
+    /// Long enough for the panel's buttons to have come on. For a moment
+    /// after a request appears they do nothing, and a picture taken then
+    /// shows a panel nobody could answer.
+    private static let armed = ApprovalLayout.armingDelay + .milliseconds(500)
+
+    // MARK: The vault the pictures show
+
+    /// Records of every kind, with made-up values.
+    private func fill(_ vault: TestVault) throws {
+        let stripe = try vault.add("myapp/stripe", title: "Stripe, test mode")
+        var changes = RecordChanges()
+        changes.environment = "dev"
+        changes.tags = ["billing"]
+        changes.notes = "Restricted key of the test account.\nRotated every quarter."
+        changes.rules = try ["ask POST /v1/charges", "allow GET"].map { try AccessRule(parsing: $0) }
+        try vault.settled { [changes] in try await $0.edit(stripe.ref, changes) }
+
+        try vault.add("myapp/anthropic", level: .strict)
+        try vault.add("shop/github", title: "CI token for the shop repository")
+        try vault.add(
+            "internal/metrics", hosts: ["metrics.internal.example.com"], auth: .header("X-Api-Key"))
+        try vault.add(
+            "blog/admin", kind: .login, level: .offLimits,
+            fields: ["username": "editor", "url": "https://blog.example.com/admin"])
+        try vault.settled {
+            try await $0.add(
+                RecordDraft(ref: try Ref("keys/deploy")),
+                secrets: [SecretInput(field: RecordKind.sshKey.primarySecretName, source: .generateSSHKey)])
+            try await $0.add(RecordDraft(
+                ref: try Ref("ops/web1"), kind: .server,
+                fields: ["host": "203.0.113.7", "user": "deploy", "key": "kasa://keys/deploy"]))
+
+            try await $0.addRule(host: "api.stripe.com", rule: try AccessRule(parsing: "deny DELETE"))
+            try await $0.addRule(host: "*", rule: try AccessRule(parsing: "limit * /** 120/min"))
+        }
+    }
+
+    // MARK: Drawing
+
+    /// Puts a view into a window that is never shown, lets it settle, and
+    /// writes what the window would look like to `<name>.png`.
+    private func draw<Content: View>(
+        _ view: Content, size: NSSize, title: String? = nil, to name: String, dark: Bool = false,
+        mainWindow: Bool = false, settle: Duration = .milliseconds(700), then act: (() -> Void)? = nil,
+        in folder: URL
+    ) async throws {
+        let host = NSHostingController(rootView: view)
+        var style: NSWindow.StyleMask = [.titled, .closable]
+        if mainWindow {
+            // As `AppController` makes the main window.
+            host.sceneBridgingOptions = [.toolbars, .title]
+            style.formUnion([.miniaturizable, .resizable, .fullSizeContentView])
+        }
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.title = title ?? Brand.displayName
+        if mainWindow { window.toolbarStyle = .unified }
+        window.contentViewController = host
+        window.setContentSize(size)
+        defer { window.close() }
+
+        // Views load what they show after they appear.
+        window.layoutIfNeeded()
+        try await Task.sleep(for: settle)
+        if let act {
+            // What a person would do next, once the view is there.
+            act()
+            try await Task.sleep(for: settle)
+        }
+        window.layoutIfNeeded()
+
+        // The frame view: the content with the title bar and the toolbar.
+        let whole = try XCTUnwrap(window.contentView?.superview ?? window.contentView)
+        let bitmap = try XCTUnwrap(whole.bitmapImageRepForCachingDisplay(in: whole.bounds))
+        whole.cacheDisplay(in: whole.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: folder.appendingPathComponent(name + (dark ? "-dark" : "") + ".png"))
+    }
+}
