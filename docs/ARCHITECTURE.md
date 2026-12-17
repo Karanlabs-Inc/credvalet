@@ -5,8 +5,9 @@ A person keeps API keys, tokens, SSH keys and server details in one place.
 An agent can ask kasa to *use* a credential on its behalf. It cannot ask kasa
 to *show* one.
 
-This document describes how the pieces fit together and which guarantees each
-piece gives. The security reasoning is in [SECURITY.md](../SECURITY.md).
+This document describes how the pieces fit together and where each decision
+is made in the code. What kasa defends against, and where it stops, is in
+[SECURITY.md](../SECURITY.md).
 
 ## The rule everything follows
 
@@ -14,27 +15,12 @@ piece gives. The security reasoning is in [SECURITY.md](../SECURITY.md).
 
 Clients are the `kasa` command, the MCP server, and anything else that
 connects to the daemon's socket. They can search metadata, ask for work to be
-done with a credential, and send new secrets in. The only way a stored value
-leaves the service is toward the destination it was stored for, or onto a
-person's screen after they authenticate in the app.
+done with a credential, and send new secrets in. A stored value leaves the
+service toward the destination it was stored for, or onto a person's screen
+after they authenticate in the app.
 
-A reviewer can check this rule by reading one file: the list of IPC
-operations in `Sources/KasaCore/IPC/Messages.swift`.
-
-## Who we defend against
-
-The adversary is an AI agent running as the same macOS user, with a shell,
-which may be following injected instructions. It can read any file the user
-can read, run any program, and connect to the daemon's socket.
-
-It cannot produce a fingerprint, cannot attach a debugger to a
-hardened-runtime process, and cannot read Keychain items whose access list
-names another program.
-
-We do not defend against root, against a compromised operating system, or
-against misuse of access that a person approved. An agent that may call an
-API with your key can do whatever that key allows. Scoping, approvals and the
-audit log exist to keep that visible and bounded.
+A reviewer can check this rule by reading one file: the list of operations in
+`Sources/KasaCore/IPC/Messages.swift`.
 
 ## Components
 
@@ -42,7 +28,7 @@ audit log exist to keep that visible and bounded.
             people                         agents
               │                               │
       ┌───────▼────────┐              ┌───────▼────────┐
-      │  Kasa.app (UI) │              │  kasa (CLI)    │
+      │  Kasa.app      │              │  kasa (CLI)    │
       │  menu bar,     │              │  kasa mcp      │
       │  approvals,    │              └───────┬────────┘
       │  Touch ID      │                      │ Unix socket
@@ -67,259 +53,246 @@ audit log exist to keep that visible and bounded.
 | `KasaDaemon` | The service. Owns the master key and the decrypted vault, serves the socket, runs the brokers, asks for approvals. |
 | `KasaSSH` | ssh-agent protocol server and OpenSSH key handling. No dependency on the rest. |
 | `KasaProxy` | Intercepting forward proxy built on SwiftNIO. No dependency on the rest. |
-| `KasaMCP` | MCP server over stdio. A client of the daemon like the CLI. |
+| `KasaMCP` | MCP server over stdio, agent setup, and the paste guard. A client of the daemon like the CLI. |
 | `kasa` | Command-line tool. |
-| `kasad` | Headless daemon for development, CI and servers. |
+| `kasad` | Headless daemon for development and tests. Also the program that starts commands for `kasa run`. |
 | `KasaApp` | Menu bar app. Hosts the daemon in its own process and provides the UI. |
 
 `KasaSSH` and `KasaProxy` know nothing about records or policy. The daemon
-plugs into them through a small protocol each, described below. This keeps
-the code that touches the network and the code that parses untrusted bytes
-small enough to review.
+plugs into each through one protocol (`SSHAgentBackend`, `ProxyPolicy`).
+This keeps the code that parses untrusted bytes small enough to review, and
+separate from the code that knows what a secret is.
 
 ## Data model
 
-A **record** is one credential plus what is needed to use it.
+A **record** is one credential plus what is needed to use it
+(`Sources/KasaCore/Model/Record.swift`).
 
 - `ref`: its address, a path such as `layerten/anthropic/prod`. Written
   `kasa://layerten/anthropic/prod` where a URL reads better.
 - `kind`: `apiKey`, `token`, `login`, `server`, `sshKey`, `privateKey`,
   `database`, `recoveryCodes` or `custom`.
 - `fields`: named values. A field is either plain (host name, user name,
-  port, notes) or secret (the key, the password). Clients can read plain
-  fields. They can learn that a secret field exists, never what it holds.
+  port, public key) or secret (the key, the password). Clients can read
+  plain fields. They can learn that a secret field exists, never what it
+  holds.
 - `service`, `environment`, `tags`: for finding it again.
 - `hosts`: where its secret may be sent, as host patterns.
-- `auth`: how the secret is attached to a request (header, query parameter,
-  path prefix, basic auth).
-- `level`: `open`, `standard`, `strict` or `offLimits` (see Approvals).
-- `rules`: optional per-request rules: method and path pattern mapped to
-  allow, ask, or deny.
-- `writeOnce`: if set, not even the app will display the value again.
+- `auth`: the recipe for attaching the secret to a request: headers, a
+  Basic credential, query parameters or a path prefix.
+- `level`: `open`, `standard`, `strict` or `offLimits`.
+- `rules`: per-request rules. A method and a path pattern mapped to allow,
+  ask or deny, optionally with a rate limit.
+- `allowEnvironment`: whether the value may be handed to a program at all.
+- `writeOnce`: if set, not even the app displays the value again.
 
 `hosts`, `auth`, `level` and `rules` decide where a secret may go. Changing
 them through the socket always needs a person's approval, because an agent
 that could repoint `hosts` could send a key anywhere.
 
+For well-known services the catalog (`Sources/KasaCore/Catalog`) fills in
+hosts, recipe and the usual variable name, so `kasa add myapp/anthropic` is
+enough.
+
 ## Storage
 
-The vault is one file, encrypted as a whole with ChaCha20-Poly1305 under a
-256-bit master key. Inside it, each secret field is sealed again with a key
-derived from the master key and the field's identity, so the service holds
-ciphertext in memory until the moment a value is needed.
+Everything lives in one directory, `~/Library/Application Support/kasa`
+unless `KASA_HOME` says otherwise.
 
-Where the master key lives depends on the build:
+| File | Holds |
+| --- | --- |
+| `vault.kasa-vault` | The records. Encrypted as a whole with ChaCha20-Poly1305. |
+| `audit.jsonl`, `audit.head` | The audit log and the end of its chain. |
+| `proxy-ca.sealed` | The proxy's certificate authority, sealed with the master key. |
+| `kasa-ca.pem`, `ca-bundle.pem` | That authority's certificate, alone and after the system's roots. Public. |
+| `kasa.sock`, `ssh-agent.sock` | The daemon's socket and its SSH agent. Mode `0600`. |
+
+Inside the vault each secret field is sealed again, with a key derived from
+the master key and the field's own salt. The daemon holds ciphertext in
+memory until the moment a value is needed, and `Vault.revealValue` is the
+only place where it becomes plaintext. Every purpose (vault file, field,
+audit log, proxy authority) gets its own key through HKDF.
+
+Where the 256-bit master key lives depends on how the daemon was started:
 
 | Provider | Used by | Protection |
 | --- | --- | --- |
-| Keychain | the app and `kasad` by default | The item's access list names the signed program. Other programs trigger a system password prompt. |
+| Keychain | the app, and `kasad` by default | The item's access list names the signed program. Other programs make macOS ask for the login password. |
 | Key file | tests and `--insecure-file-key` | File permissions only. For development. |
 
-Writes are atomic (write to a temporary file, then rename).
+If a vault exists and its key does not, the daemon stops. It never makes a
+new key for an old vault.
+
+Writes are atomic: a temporary file, then a rename.
 
 ## IPC
 
-Clients talk to the daemon over a Unix domain socket in the vault directory,
-mode `0600`. A message is a 4-byte big-endian length followed by JSON. File
-descriptors travel alongside the first message with `SCM_RIGHTS` when an
-operation needs the client's terminal or files.
+Clients talk to the daemon over a Unix domain socket in the vault directory.
+A message is a 4-byte big-endian length followed by JSON. File descriptors
+travel with a message through `SCM_RIGHTS` when an operation needs the
+client's terminal or pipes.
 
-Operations fall into four groups:
+| Group | Operations |
+| --- | --- |
+| Read metadata | `status`, `find`, `describe`, `grants`, `rules`, `audit`, `auditVerify` |
+| Use | `run`, `http`, `check`, `sshInfo` |
+| Send in | `add`, `setSecret`, `import` |
+| Manage | `edit`, `remove`, `addRule`, `removeRule`, `startSession`, `revokeGrants` |
 
-- **Read metadata**: `find`, `describe`, `status`, `grants`, `audit`.
-- **Use**: `run`, `http`, `check`, `sshInfo`.
-- **Send in**: `add`, `setSecret`, `importRecords`, `requestSecret`.
-- **Manage**: `edit`, `remove`, `revokeGrant`.
+No reply has a field that carries a secret value. Every operation that
+changes the vault needs a person, with one exception: ending approvals
+(`revokeGrants`) is always allowed.
 
-None of them has a response field that carries a secret value.
+## Deciding
+
+All decisions go through `Policy.decide` in `KasaCore`, a pure function. In
+order:
+
+1. A record that is off limits is refused.
+2. Handing a value to a program is refused if the record forbids it.
+3. For a request, the host must be one of the record's hosts.
+4. A path with dot segments is refused, because servers disagree about
+   what such a path means.
+5. Global rules: of all that match, the strictest wins.
+6. The record's rules: the first that matches.
+7. The record's level: `open` allows, `standard` allows with a remembered
+   approval and otherwise asks, `strict` always asks.
+
+When the answer is "ask", `Daemon.authorize` puts the question to the
+`Approver` and writes the outcome to the audit log. A person can only
+approve what they can read, so a request whose path cannot be shown in full
+is refused instead of asked about.
+
+### Approvals and grants
+
+A remembered approval is a **grant**: a record, a requester scope, an
+expiry (four hours by default), and what it covers.
+
+- A grant given for requests does not cover handing the value to a program.
+- A grant given for an SSH key covers one purpose: logins as one user, or
+  signatures of one kind.
+- A **session** (`kasa session start`) creates grants for several records
+  with one question, for a task that will need them for a while.
+- Grants live in memory. Restarting the daemon ends them.
+
+The **requester** is derived from the process that connected
+(`ProcessInspector`). The daemon walks up the process tree. If it finds a
+known agent, the requester is that agent's process. Otherwise the scope is
+the nearest shell. A command started by `kasa run` counts as the requester
+that asked for it. This scopes grants and makes prompts readable. It is not
+a security boundary: a program that hides its ancestry gets a scope of its
+own with no grants.
+
+The daemon asks an `Approver` for decisions. The app's approver shows a
+window that names the requester, the action and the records, and checks
+that a person is there. `kasad` has a terminal approver and two fixed ones
+(`--approve none`, `--approve all`) for tests.
 
 ## Ways to use a secret
 
 ### `kasa http`: the daemon makes the request
 
 The client names a record and describes a request. The daemon checks the
-host against the record's `hosts`, evaluates rules and approvals, attaches
-the secret as `auth` describes, sends the request itself, and returns the
-response with any echo of the secret removed. The client never holds the
-secret. Redirects are returned, not followed.
+host, evaluates rules and approvals, attaches the secret as the recipe
+says, sends the request and returns the response with echoes of the secret
+removed (`HTTPBroker`). A client may not supply the header the credential
+goes in. Redirects are returned, not followed.
 
-### `kasa run`: a command that needs a secret in its environment
+### `kasa run`: a command with secrets
 
-Some secrets must be present inside a process: a signing secret, a database
-URL, a tool that does not go through the proxy. For these the daemon starts
-the command itself and puts the values in the child's environment. The
-client passes its terminal or pipes to the daemon; values never cross the
-socket.
+The daemon starts the command (`RunBroker`). The client passes its terminal
+or pipes; no value crosses the socket.
 
-The command was chosen by the client, so this path only keeps a secret out
-of sight by default: the daemon removes the value, and common encodings of
-it, from the child's output. A client determined to extract the value can
-transform it before printing. The approval prompt shows the exact command
-for that reason, and records can be barred from this path altogether.
+- The program is resolved with the client's `PATH` before anyone is asked,
+  so the prompt shows the file that will run.
+- The command is started suspended, put on record, and only then allowed to
+  run, so that anything it asks the daemon is attributed to whoever asked
+  for it.
+- A request that binds nothing from the vault is refused. The daemon is not
+  a way to start programs.
 
-### Proxy: a command that calls an API
+How each bound secret is delivered depends on its record:
 
-When the secret is bound to hosts and has an `auth` recipe, `kasa run` gives
-the child a placeholder instead of the value, and environment variables that
-route its traffic through the local proxy. The proxy replaces the
-placeholder with the value only in the places the recipe names and only in
-requests to the record's hosts. Traffic to other hosts is tunnelled without
-being opened. The child, and therefore the agent, only ever holds the
-placeholder.
+**Through the proxy.** When the record has hosts and a recipe, the command
+gets a placeholder and an environment that routes its HTTP traffic through
+the local proxy with a session token (`ProxyService`). For each request the
+proxy:
 
-### SSH agent
+- opens only connections to a record's own hosts, and tunnels the rest
+  without reading them,
+- reads the record again, so that an edit or a new rule applies at once,
+- puts the secret where the recipe names a place, and refuses a request
+  that has the placeholder anywhere else,
+- applies rules to the request as the command wrote it,
+- removes echoes of the secret from the response.
+
+The command's approval covers the record's level for all of its requests.
+Rules that deny or ask still apply to each one. The session ends with the
+command.
+
+**In the environment.** For everything else the value goes into the child's
+environment, and the daemon removes it and its common encodings from the
+child's output (`Redactor`). This keeps a value out of sight. It does not
+withhold it.
+
+### SSH
 
 SSH keys stay in the vault. The daemon serves the ssh-agent protocol on its
-own socket and signs on request. `kasa ssh <server>` runs the system `ssh`
-with that socket, and with the host, user and port from the server record.
+own socket (`SSHAgentService`). Before it signs, it reads what it is asked
+to sign: a login as a certain user, or a signature in a certain namespace,
+which is what git asks for. Anything else is refused. The purpose is what
+the person approves and what a grant remembers.
 
-## Approvals and grants
+`kasa ssh <server>` runs the system `ssh` with that socket and with the
+host, user and port of a server record. `kasa git-signing <key>` points
+git's SSH signing at the same agent.
 
-Each record has a level:
+## The app
 
-| Level | Agent use |
-| --- | --- |
-| `open` | Allowed. Logged. |
-| `standard` | A person approves once; the approval lasts for a while for that requester. |
-| `strict` | A person approves every use. |
-| `offLimits` | Never. The record is not listed to clients. |
-
-An approval is a **grant**: a record, a requester, and an expiry. Grants are
-listed in the app and can be revoked at any time.
-
-The daemon asks an `Approver` for decisions. The app's approver shows a
-window naming the requester, the action (command and directory, or method
-and URL) and the records, and authenticates with Touch ID. `kasad` uses a
-policy approver configured at start, for tests and servers.
-
-The **requester** is derived from the process that connected: the daemon
-walks up the process tree and looks for a known agent. This labels prompts
-and log entries and scopes grants. It is not relied on for security: nothing
-is offered to a "human" client that is withheld from an agent.
+The menu bar app hosts the daemon in its own process. It does not use the
+socket: it calls `OwnerAccess`, which offers what clients are refused.
+Showing or copying a value checks that a person is present
+(`PresenceChecker`, Touch ID or the login password), reads the record again
+and writes to the audit log. Records that are write-once are not shown.
 
 ## Audit log
 
-Every use, change and denial appends one JSON line: time, requester,
+Every use, change and refusal appends one JSON line: time, requester,
 operation, records, target, outcome. Entries are chained with an HMAC keyed
-from the master key, so edits and removals inside the file are detectable
-with `kasa audit verify`. The log contains no secret values.
+from the master key, and the end of the chain is kept beside the log, so
+edits and removals are found by `kasa audit verify`. The log contains no
+secret values.
 
 ## Module contracts
 
 ### KasaSSH
 
-The daemon needs:
+`SSHAgentServer` listens on a socket and hands requests to an
+`SSHAgentBackend` supplied by the daemon: which identities a peer sees, and
+whether to sign. `SSHPrivateKey` and `SSHPublicKey` read and write the
+OpenSSH formats and sign.
 
-```swift
-/// A process that connected to the agent socket.
-public struct SSHAgentPeer: Sendable {
-    public let processIdentifier: pid_t?
-}
-
-public struct SSHAgentIdentity: Sendable {
-    public let publicKeyBlob: Data   // SSH wire-format public key
-    public let comment: String
-}
-
-/// Supplied by the daemon. Decides which keys a peer sees and performs
-/// signatures after its own approval checks.
-public protocol SSHAgentBackend: Sendable {
-    func identities(for peer: SSHAgentPeer) async -> [SSHAgentIdentity]
-    /// Returns the SSH signature blob, or throws to refuse.
-    func sign(data: Data, publicKeyBlob: Data, flags: UInt32, peer: SSHAgentPeer) async throws -> Data
-}
-
-public final class SSHAgentServer {
-    public init(socketPath: String, backend: SSHAgentBackend)
-    public func start() throws
-    public func stop()
-}
-
-/// A parsed private key that can sign.
-public struct SSHPrivateKey: Sendable {
-    public init(openSSH text: String) throws         // unencrypted openssh-key-v1
-    public static func generateEd25519(comment: String) -> SSHPrivateKey
-    public var algorithm: String { get }             // "ssh-ed25519", ...
-    public var comment: String { get }
-    public var publicKeyBlob: Data { get }
-    public var authorizedKey: String { get }         // "ssh-ed25519 AAAA… comment"
-    public var fingerprint: String { get }           // "SHA256:…"
-    public var openSSHRepresentation: String { get } // for storage in the vault
-    public func signature(for data: Data, flags: UInt32) throws -> Data
-}
-```
-
-Key types: `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, `ssh-rsa` (signing
-with `rsa-sha2-256` and `rsa-sha2-512`). Messages handled: request
-identities, sign request; everything else answers failure. Input from the
-socket is untrusted: bounded message size, no crashes on malformed frames.
+Key types: `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521` and `ssh-rsa`
+(signing with `rsa-sha2-256` and `rsa-sha2-512`). The server answers
+identity and signing requests and refuses everything else. Input from the
+socket is untrusted: message sizes are bounded and malformed frames end the
+connection.
 
 ### KasaProxy
 
-The daemon needs:
+`InterceptingProxy` takes a `CertificateAuthority` and a `ProxyPolicy`. The
+policy decides what happens to a `CONNECT` (intercept, tunnel or deny) and
+what each intercepted request becomes. Whatever the policy says, the proxy:
 
-```swift
-public struct ProxyConnection: Sendable {
-    /// Password of the `Proxy-Authorization` header, which identifies the
-    /// `kasa run` session. Nil if absent.
-    public let sessionToken: String?
-}
+- listens on the loopback interface only,
+- sends a request to the host and port of the connection it arrived on,
+  and rejects a `Host` header that disagrees,
+- verifies the origin's certificate, with no switch to turn that off,
+- builds what the origin receives from parsed parts, never from the
+  client's bytes, and rejects ambiguous body framing,
+- streams bodies and logs nothing.
 
-public struct ProxyRequestHead: Sendable {
-    public var method: String
-    public let scheme: String        // "https" or "http"
-    public let host: String
-    public let port: Int
-    public var path: String          // origin-form, including the query
-    public var headers: [(name: String, value: String)]
-}
-
-public enum ProxyConnectDecision: Sendable {
-    case intercept                   // terminate TLS and inspect requests
-    case tunnel                      // relay bytes untouched
-    case deny(status: Int, reason: String)
-}
-
-public enum ProxyRequestVerdict: Sendable {
-    /// Forward this head. Byte strings in `redact` are removed from the
-    /// response before it reaches the client.
-    case forward(ProxyRequestHead, redact: [Data])
-    case deny(status: Int, reason: String)
-}
-
-/// Supplied by the daemon. Holds all knowledge of records and rules.
-public protocol ProxyPolicy: Sendable {
-    func decideConnect(host: String, port: Int, connection: ProxyConnection) async -> ProxyConnectDecision
-    func evaluate(_ head: ProxyRequestHead, connection: ProxyConnection) async -> ProxyRequestVerdict
-    func completed(_ head: ProxyRequestHead, status: Int?, connection: ProxyConnection)
-}
-
-public final class CertificateAuthority: Sendable {
-    /// Loads the CA from `store`, creating it on first use.
-    public init(store: CertificateAuthorityStore) throws
-    public var certificatePEM: String { get }
-}
-
-public protocol CertificateAuthorityStore: Sendable {
-    func load() throws -> Data?      // opaque blob, nil if none yet
-    func save(_ blob: Data) throws
-}
-
-public final class InterceptingProxy {
-    public init(authority: CertificateAuthority, policy: ProxyPolicy, configuration: ProxyConfiguration)
-    public func start() async throws -> Int   // port bound on 127.0.0.1
-    public func stop() async throws
-}
-```
-
-Rules the proxy enforces itself, whatever the policy says:
-
-- It listens on the loopback interface only.
-- An intercepted request is sent to the host and port of the `CONNECT` it
-  arrived on. A `Host` header that disagrees is rejected.
-- The upstream certificate is verified against the system trust store, with
-  the host name. There is no switch to turn this off. Tests may add roots.
-- Request and response bodies are streamed, not buffered, and never logged.
+`Sources/KasaProxy/README.md` describes the path of a request in detail.
 
 ## Conventions
 
@@ -327,7 +300,9 @@ Rules the proxy enforces itself, whatever the policy says:
 - No force unwraps or `try!` on anything derived from input.
 - Never log, print or put in an error message a value that came from a
   secret field.
-- Tests use made-up secrets. No test reads the developer's Keychain or
-  environment.
+- Text that came from a client is cleaned of control characters before a
+  person sees it in a prompt or a table (`Printable`).
+- Tests use made-up secrets. No test reads the developer's Keychain,
+  clipboard or environment.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
   written for someone reading the history a year from now.
