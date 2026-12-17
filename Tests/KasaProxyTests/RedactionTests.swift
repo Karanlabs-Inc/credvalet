@@ -49,6 +49,38 @@ final class RedactionTests: ProxyTestCase {
         XCTAssertFalse(result.text.lowercased().contains("content-length"), result.text)
     }
 
+    func testAValueThatIsNotTextIsRemovedFromAHeaderToo() throws {
+        // Header values reach the proxy as text, with whatever is not UTF-8
+        // in them already replaced. A byte string that is itself not UTF-8
+        // can no longer be found in such a value, so the whole value goes.
+        self.policy.onRequest { head, _ in .forward(head, redact: [TestOrigin.binaryValue]) }
+        let result = try self.curl(["--include", self.originURL("/binary")])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertNil(result.output.range(of: TestOrigin.binaryValue))
+        XCTAssertNil(result.output.range(of: Data("made".utf8)), "not even the readable parts of it: \(result.text)")
+        XCTAssertNil(result.output.range(of: Data("-up".utf8)), result.text)
+        XCTAssertTrue(result.text.contains("X-Binary: [REDACTED]\r\n"), result.text)
+        XCTAssertTrue(result.text.hasSuffix("\r\n\r\nbody [REDACTED]\n"), result.text)
+    }
+
+    func testAHeaderThatIsNotTextIsStillSearchedForText() throws {
+        // With only text to look for, nothing is lost by the replacement:
+        // text survives it, so the value is searched like any other.
+        self.policy.onRequest { head, _ in .forward(head, redact: [Data("-up".utf8)]) }
+        let result = try self.curl(["--include", self.originURL("/binary")])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertTrue(
+            result.text.contains("X-Binary: before made\u{FFFD}[REDACTED]\u{FFFD}123 after\r\n"),
+            result.text
+        )
+        var body = Data("body made".utf8)
+        body.append(0xFF)
+        body.append(Data("[REDACTED]".utf8))
+        body.append(0xFE)
+        body.append(Data("123\n".utf8))
+        XCTAssertNotNil(result.output.range(of: body), "a body is relayed byte for byte: \(result.text)")
+    }
+
     func testOriginIsAskedForAnUncompressedCompleteResponse() throws {
         let result = try self.request("/echo", ["--compressed", "-H", "Range: bytes=0-10", "-H", "TE: gzip"])
         XCTAssertEqual(result.exitCode, 0, result.errors)

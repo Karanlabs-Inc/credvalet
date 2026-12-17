@@ -79,6 +79,9 @@ final class TestOrigin: @unchecked Sendable {
     }
 
     /// The body `/download?size=n` serves.
+    /// A made-up value that is not UTF-8: `made`, 0xFF, `-up`, 0xFE, `123`.
+    static let binaryValue = Data([0x6D, 0x61, 0x64, 0x65, 0xFF, 0x2D, 0x75, 0x70, 0xFE, 0x31, 0x32, 0x33])
+
     static func pattern(size: Int) -> Data {
         var data = Data(count: size)
         data.withUnsafeMutableBytes { bytes in
@@ -284,6 +287,16 @@ final class TestOrigin: @unchecked Sendable {
                     "HTTP/1.1 200 OK\r\nTransfer-Encoding: \(value)\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
                     context: context
                 )
+
+            case "/binary":
+                // A value that is not UTF-8, once in a header and once in
+                // the body.
+                let body = Data("body ".utf8) + TestOrigin.binaryValue + Data("\n".utf8)
+                var response = Data("HTTP/1.1 200 OK\r\nX-Binary: before ".utf8)
+                response.append(TestOrigin.binaryValue)
+                response.append(Data(" after\r\nContent-Length: \(body.count)\r\n\r\n".utf8))
+                response.append(body)
+                self.write(response, context: context)
 
             case "/odd-length":
                 // Five bytes of body, with a length spelled as given.

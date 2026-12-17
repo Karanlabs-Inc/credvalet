@@ -122,6 +122,35 @@ final class StreamRedactorTests: XCTestCase {
         XCTAssertTrue(redactor.matches("x-secret-header"))
         XCTAssertFalse(redactor.matches("x-secre"))
     }
+
+    func testAStringThatLostBytesIsReplacedAsAWholeWhenANeedleIsNotText() throws {
+        let redactor = try XCTUnwrap(
+            StreamRedactor(needles: [Data([0x41, 0xFF, 0x42]), Data("text".utf8)], marker: "[X]")
+        )
+        // What `A`, 0xFF, `B` has become by the time a header value is a
+        // string: the needle is not in it any more.
+        XCTAssertEqual(redactor.redact("x A\u{FFFD}B y"), "[X]")
+        XCTAssertEqual(redactor.redact("\u{FFFD}"), "[X]")
+        // Nothing was replaced in these, so they are the bytes that were
+        // sent and can be searched.
+        XCTAssertEqual(redactor.redact("x AB y"), "x AB y")
+        XCTAssertEqual(redactor.redact("a text b"), "a [X] b")
+        XCTAssertEqual(redactor.redact(""), "")
+
+        // A needle that is half a character is still found in the bytes of
+        // a whole one.
+        let half = try XCTUnwrap(StreamRedactor(needles: [Data([0xC3])], marker: "[X]"))
+        XCTAssertEqual(Array(half.redact("caf\u{00E9}").utf8), Array("caf[X]\u{FFFD}".utf8))
+
+        // With only text to look for, a string that lost bytes is searched
+        // like any other: text survives the loss.
+        let textOnly = try XCTUnwrap(
+            StreamRedactor(needles: [Data("text".utf8), Data("caf\u{00E9}".utf8), Data("\u{FFFD}!".utf8)], marker: "[X]")
+        )
+        XCTAssertEqual(textOnly.redact("A\u{FFFD}B text"), "A\u{FFFD}B [X]")
+        XCTAssertEqual(textOnly.redact("un caf\u{00E9}"), "un [X]")
+        XCTAssertEqual(textOnly.redact("\u{FFFD}!"), "[X]")
+    }
 }
 
 /// A small deterministic generator, so that a failure can be reproduced.

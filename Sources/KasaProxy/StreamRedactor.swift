@@ -16,6 +16,8 @@ struct StreamRedactor {
     private let needles: [[UInt8]]
     private let marker: [UInt8]
     private let longest: Int
+    /// Some needle is not UTF-8.
+    private let hasNeedleThatIsNotText: Bool
     /// The end of the input so far that may be the beginning of a needle.
     private var carry: [UInt8] = []
 
@@ -30,6 +32,9 @@ struct StreamRedactor {
         self.needles = unique
         self.marker = Array(marker.utf8)
         self.longest = longest
+        // Decoding repairs what is not UTF-8, so only text comes back as
+        // the bytes that went in.
+        self.hasNeedleThatIsNotText = unique.contains { !String(decoding: $0, as: UTF8.self).utf8.elementsEqual($0) }
     }
 
     /// Takes the next piece of the stream and returns what may be passed on.
@@ -60,7 +65,16 @@ struct StreamRedactor {
     }
 
     /// Replaces in a complete string, for header values.
+    ///
+    /// A header value arrives here as text: the HTTP parser has put U+FFFD
+    /// in the place of whatever was not UTF-8 in it. A needle that is itself
+    /// not UTF-8 can no longer be found in a value that went through that,
+    /// so such a value is replaced as a whole. A value without U+FFFD is
+    /// byte for byte what was sent, and is searched like a body.
     func redact(_ text: String) -> String {
+        if self.hasNeedleThatIsNotText, text.unicodeScalars.contains("\u{FFFD}") {
+            return String(decoding: self.marker, as: UTF8.self)
+        }
         var output = ByteBufferAllocator().buffer(capacity: text.utf8.count)
         var copy = text
         copy.withUTF8 { _ = self.scan(UnsafeRawBufferPointer($0), final: true, into: &output) }

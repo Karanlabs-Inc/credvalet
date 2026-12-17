@@ -127,6 +127,11 @@ When a verdict lists byte strings in `redact`:
   dropped. The body is searched as a stream: a value cut in two by a chunk
   or a read boundary is found, and only a tail that could be the beginning
   of a value is held back, so server-sent events are not delayed.
+- A header value reaches the proxy as text, with whatever was not UTF-8 in
+  it already replaced (see Limits). A byte string that is itself not UTF-8
+  could no longer be found in such a value, so when one is listed, a header
+  value that lost bytes is replaced as a whole. Bodies are searched as the
+  bytes they are.
 - The response is framed anew for the client (`Transfer-Encoding: chunked`),
   because its length changes.
 - A response that arrives compressed all the same is not passed on: the
