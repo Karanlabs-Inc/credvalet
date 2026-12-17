@@ -265,7 +265,7 @@ you ask for one.
 **Search and copy.** Click the key, or press ⌃⌥K in any app, and type.
 The shortcut can be changed in Settings.
 
-<img src="docs/images/quick-access.png" width="430" alt="The search panel lists records such as myapp/stripe and ops/web1. Below the list: Copy Value, Copy Reference and Open.">
+<img src="docs/images/quick-access.png" width="468" alt="The search panel lists records such as myapp/stripe and ops/web1. Below the list: Copy Value, Copy Ref and Open.">
 
 | Key | Does |
 | --- | --- |
