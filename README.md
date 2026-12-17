@@ -58,12 +58,12 @@ written to an audit log.
 
 ## Install
 
-You need a Mac with Xcode 27 (Swift 6.4). kasa is built and tested with
-Xcode 27.2 on macOS 27, and with nothing else so far. Xcode 26 may work,
-but has not been tried. Older versions will not build it as it is: the
-packages pinned in `Package.resolved` need Swift 6.2. The programs are
-built for macOS 14 and later, but have not been run on anything before
-macOS 27.
+You need a Mac with Xcode 27 (Swift 6.4). That is what kasa is built and
+tested with, on macOS 27: on the Mac it is written on, and on GitHub's
+Xcode 27 image for every change. Nothing older has been tried. Xcode 26
+may work. Versions before that will not build it as it is: the packages
+pinned in `Package.resolved` need Swift 6.2. The programs are built for
+macOS 14 and later, but have not been run on anything before macOS 27.
 
 There is no signed release yet, so you build it yourself. See
 [what that means](SECURITY.md#known-limits) for the master key.
