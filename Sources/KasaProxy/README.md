@@ -175,14 +175,16 @@ with `502`.
 | Status | When |
 | --- | --- |
 | the policy's | `.deny`, for a `CONNECT` or a request. Outside 400…599 it becomes 403. With 407 a `Proxy-Authenticate: Basic realm="kasa"` header is added. |
-| 400 | Malformed `CONNECT` target, request target or framing, a second `Host` header, a `Host` header for another destination. The policy is not asked. |
+| 400 | A request that is not well-formed HTTP, a malformed `CONNECT` target, request target or framing, a second `Host` header, a `Host` header for another destination. The policy is not asked. |
 | 502 | The origin cannot be reached, its certificate is not verified, the TLS handshake fails, it closes without answering, it sends something that is not HTTP or framing headers that parsers read in different ways, a response cannot be redacted, or the policy returned a head that cannot be sent. |
 | 504 | Connecting (TLS handshake included) or waiting for the origin took longer than the configured timeouts. |
 | 505 | An HTTP version other than 1.0 or 1.1. |
 
 Once a response has started to reach the client and the origin fails, the
 client connection is cut: that is the only way left to say that the response
-is incomplete.
+is incomplete. A request that stops being HTTP after its head, in the middle
+of a chunked body for instance, is not answered either: the connection is
+closed, and the policy is told that the request completed without a status.
 
 A response body that nothing but the end of the origin's connection
 delimits (no `Content-Length`, not chunked) is passed on in chunks to an
@@ -224,6 +226,9 @@ the policy was asked.
   has answered the `CONNECT`.
 - Header values are handled as UTF-8 text. A value in another encoding is
   forwarded with its invalid bytes replaced.
+- The parsers are strict. Among other things, a request target must be
+  ASCII: bytes outside it have to be percent-encoded, which `curl` does not
+  do on its own. Such a request is answered with `400`.
 
 ## Files
 

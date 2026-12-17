@@ -59,6 +59,9 @@ struct BodyMeter {
 
 /// Syntax checks and header helpers shared by both directions.
 enum HTTPSyntax {
+    /// What a client is told when the request parser gave up on its request.
+    static let unreadableRequest = "kasa proxy: the request is not well-formed HTTP"
+
     /// RFC 9110 `token`: what a method or a header name may be.
     static func isToken(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }

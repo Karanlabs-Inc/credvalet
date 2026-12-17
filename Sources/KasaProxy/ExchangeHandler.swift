@@ -186,9 +186,16 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        // A request that cannot be parsed, a TLS failure, a reset: there is
-        // nothing sensible left to say on this connection.
-        context.close(promise: nil)
+        if error is HTTPParserError, case .idle = self.state, self.exchange == nil {
+            // A request the parser cannot read, with nothing else under
+            // way: the client is told so before the connection goes.
+            self.answer(status: 400, reason: HTTPSyntax.unreadableRequest)
+            self.closeAfterPendingWrites()
+        } else {
+            // A TLS failure, a reset, or a request that goes wrong halfway
+            // through: there is nothing sensible left to say.
+            context.close(promise: nil)
+        }
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {

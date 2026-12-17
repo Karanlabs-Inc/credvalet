@@ -85,9 +85,18 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        if case .passing = self.state {
+        switch self.state {
+        case .passing:
             context.fireErrorCaught(error)
-        } else {
+        case .waiting where error is HTTPParserError:
+            // The first thing on the connection is not a request the parser
+            // can read. A client that got something slightly wrong learns
+            // more from an answer than from a closed connection.
+            self.firstRequestTimer?.cancel()
+            self.firstRequestTimer = nil
+            self.runtime.emit(.rejected(host: nil, port: nil, status: 400))
+            self.refuse(status: 400, reason: HTTPSyntax.unreadableRequest, context: context)
+        case .waiting, .deciding, .connecting, .finished:
             context.close(promise: nil)
         }
     }
@@ -167,7 +176,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
         }
     }
 
-    /// Answers a `CONNECT` with an error and closes the connection.
+    /// Answers with an error and closes the connection.
     private func refuse(status: Int, reason: String, context: ChannelHandlerContext) {
         self.state = .finished
         let body = reason + "\n"

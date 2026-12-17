@@ -358,6 +358,24 @@ final class InterceptionTests: ProxyTestCase {
         XCTAssertEqual(result.text, "okhello from the origin\n")
     }
 
+    func testARequestThatCannotBeReadIsAnsweredWith400() throws {
+        // curl sends the bytes of the URL as they are, and the request
+        // parser takes nothing outside ASCII in a target.
+        let result = try self.curl([
+            "--include", "--max-time", "5", "--write-out", "|%{http_code}", self.originURL("/hello?q=caf\u{00E9}"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 400 Bad Request\r\n"), result.text)
+        XCTAssertTrue(result.text.hasSuffix("kasa proxy: the request is not well-formed HTTP\n|400"), result.text)
+        XCTAssertEqual(self.origin.requests.count, 0)
+        XCTAssertEqual(self.policy.requests.count, 0)
+
+        // Percent-encoded, the same target is an ordinary one.
+        let encoded = try self.curl(["--max-time", "5", self.originURL("/hello?q=caf%C3%A9")])
+        XCTAssertEqual(encoded.exitCode, 0, encoded.errors)
+        XCTAssertEqual(encoded.text, "hello from the origin\n")
+    }
+
     func testLargeUploadArrivesIntact() throws {
         let upload = TestOrigin.pattern(size: 5 * 1024 * 1024)
         let file = try self.scratch.write("upload.bin", upload)

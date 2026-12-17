@@ -140,8 +140,54 @@ final class PlainHTTPTests: ProxyTestCase {
         XCTAssertEqual(other.requests.first?.values(of: "host"), ["localhost:\(other.port)"])
     }
 
-    func testGarbageClosesTheConnection() throws {
-        let reply = try RawClient.exchange(port: self.proxyPort, send: "\u{16}\u{03}\u{01}\u{02}\u{00} not http at all\r\n\r\n")
+    func testARequestThatCannotBeReadIsAnsweredWith400() throws {
+        let authority = "localhost:\(self.plain.port)"
+        let started = Date()
+        // What a TLS client says first, bytes outside ASCII in the target
+        // that are not percent-encoded, a version nobody knows, and a
+        // control character in a header.
+        for request in [
+            "\u{16}\u{03}\u{01}\u{02}\u{00} not http at all\r\n\r\n",
+            "GET http://\(authority)/hello?q=caf\u{00E9} HTTP/1.1\r\nHost: \(authority)\r\n\r\n",
+            "GET http://\(authority)/hello HTTP/1.2\r\nHost: \(authority)\r\n\r\n",
+            "GET http://\(authority)/hello HTTP/1.1\r\nHost: \(authority)\r\nX-Odd: a\u{01}b\r\n\r\n",
+        ] {
+            let reply = try RawClient.exchange(port: self.proxyPort, send: request)
+            XCTAssertTrue(reply.hasPrefix("HTTP/1.1 400 Bad Request\r\n"), "\(request.debugDescription): \(reply)")
+            XCTAssertTrue(reply.contains("Connection: close\r\n"), reply)
+            XCTAssertTrue(reply.hasSuffix("\r\n\r\nkasa proxy: the request is not well-formed HTTP\n"), reply)
+        }
+        XCTAssertEqual(self.plain.requests.count, 0)
+        XCTAssertEqual(self.policy.requests.count, 0)
+
+        // The same on a connection that has carried a request already.
+        let client = try RawClient(port: self.proxyPort)
+        client.send("GET http://\(authority)/hello HTTP/1.1\r\nHost: \(authority)\r\n\r\n")
+        let first = client.read(until: "hello from the origin\n")
+        XCTAssertTrue(first.hasPrefix("HTTP/1.1 200 OK\r\n"), first)
+        client.send("GET http://\(authority)/hello HTTP/1.2\r\nHost: \(authority)\r\n\r\n")
+        let second = client.readToEnd()
+        XCTAssertTrue(second.hasPrefix("HTTP/1.1 400 Bad Request\r\n"), second)
+        XCTAssertEqual(self.plain.requests.count, 1)
+        XCTAssertEqual(self.policy.requests.count, 1)
+
+        // Each of these connections was closed by the proxy at once, not
+        // when a timer ran out.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+    }
+
+    func testARequestThatGoesWrongHalfwayClosesTheConnection() throws {
+        // The head was fine and the policy has been asked. After that
+        // there is no telling the client anything in good order.
+        let authority = "localhost:\(self.plain.port)"
+        let reply = try RawClient.exchange(
+            port: self.proxyPort,
+            send: "POST http://\(authority)/upload HTTP/1.1\r\nHost: \(authority)\r\n"
+                + "Transfer-Encoding: chunked\r\n\r\n0x2\r\nok\r\n0\r\n\r\n"
+        )
         XCTAssertEqual(reply, "")
+        XCTAssertEqual(self.plain.requests.count, 0, "half a request is not a request to the origin")
+        XCTAssertTrue(eventually { self.policy.completions.count == 1 })
+        XCTAssertNil(self.policy.completions.first?.status)
     }
 }
