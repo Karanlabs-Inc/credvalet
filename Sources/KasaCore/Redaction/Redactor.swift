@@ -144,6 +144,13 @@ public struct Redactor: Sendable {
         return true
     }
 
+    /// The byte strings searched for on behalf of one secret: the value and
+    /// the encodings it is commonly echoed in. For code that removes
+    /// secrets from a stream by other means, such as the proxy.
+    public static func forms(of secret: Data) -> [Data] {
+        variants(of: secret).map { Data($0) }
+    }
+
     /// The byte strings searched for on behalf of one secret.
     static func variants(of secret: Data) -> [[UInt8]] {
         var trimmed = [UInt8](secret)

@@ -106,6 +106,19 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(redact("v=\(secret)", secrets: [secret + "\n"]), "v=\(marker)")
     }
 
+    func testTheFormsOfASecretCanBeUsedElsewhere() {
+        let data = Data(secret.utf8)
+        let forms = Redactor.forms(of: data)
+        XCTAssertEqual(forms.first, data)
+        XCTAssertTrue(forms.contains(Data(data.base64EncodedString().utf8)))
+        XCTAssertTrue(forms.contains(Data(data.hexString.utf8)))
+        // What is inside a Basic credential is found by one of them.
+        let basic = Data("user:\(secret)".utf8).base64EncodedString()
+        XCTAssertTrue(forms.contains { basic.contains(String(decoding: $0, as: UTF8.self)) })
+        // A value too short to search for safely has none.
+        XCTAssertTrue(Redactor.forms(of: Data("abc".utf8)).isEmpty)
+    }
+
     func testBinaryOutputPassesThrough() {
         let binary = Data((0...255).map { UInt8($0) })
         XCTAssertEqual(Redactor(secrets: [Data(secret.utf8)]).redacting(binary), binary)
