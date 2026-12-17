@@ -491,7 +491,10 @@ final class SSHAgentServerTests: XCTestCase {
 
     func testClientThatDoesNotReadItsAnswersHoldsUpNobody() throws {
         let greedy = try connect()
-        let count = 5_000
+        // Many times more answers than the socket buffers hold, whatever
+        // size they have on this machine.
+        let answerLength = try greedy.request(type: AgentMessages.requestIdentities).contents.count + 5
+        let count = max(5_000, 8 * greedy.bufferSize / answerLength)
         var requests: [UInt8] = []
         for _ in 0..<count {
             requests += AgentClient.frame(type: AgentMessages.requestIdentities)

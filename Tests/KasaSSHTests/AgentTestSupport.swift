@@ -180,6 +180,20 @@ final class AgentClient {
         }
     }
 
+    /// Roughly how many bytes the kernel holds for this connection, both
+    /// directions together.
+    var bufferSize: Int {
+        var total = 0
+        for option in [SO_SNDBUF, SO_RCVBUF] {
+            var size: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            if getsockopt(descriptor, SOL_SOCKET, option, &size, &length) == 0 {
+                total += Int(size)
+            }
+        }
+        return total
+    }
+
     /// Changes how long a read waits.
     func setReceiveTimeout(_ timeout: TimeInterval) {
         let seconds = Int(timeout)
