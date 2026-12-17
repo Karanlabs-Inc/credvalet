@@ -182,6 +182,10 @@ final class RunBroker {
             arguments: request.arguments, directory: request.directory, environment: environment,
             fileModeMask: request.fileModeMask,
             terminal: wantsTerminal, input: childInput, output: childOutput, error: childError)
+        // Requests made by the command or its children count as the
+        // requester's own.
+        daemon.commands.add(pid, requester: requester)
+        defer { daemon.commands.remove(pid) }
 
         // Close our copies of the child's ends now, so that the end of the
         // child's output shows up as end-of-file on the read ends.

@@ -94,12 +94,34 @@ enum ProcessInspector {
         process.path.contains(text) || process.arguments.prefix(3).contains { $0.contains(text) }
     }
 
+    /// Shells, by executable name.
+    private static let shells: Set<String> = [
+        "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh", "xonsh", "elvish",
+    ]
+
     /// Walks up from `pid` and describes the requester.
-    static func requester(for pid: pid_t) -> Requester {
+    ///
+    /// - Parameter startedByDaemon: returns who asked for a command this
+    ///   daemon started, given the command's process id.
+    static func requester(for pid: pid_t, startedByDaemon: (pid_t) -> Requester? = { _ in nil }) -> Requester {
         var chain: [ProcessInfo] = []
         var current = pid
         var seen = Set<pid_t>()
+        let daemon = getpid()
         while current > 1, seen.insert(current).inserted, chain.count < 64 {
+            if current == daemon {
+                // The process descends from a command this daemon started
+                // with `run`. Its ancestors end here, not at the agent
+                // that asked for the command, so without this an agent
+                // could shed its identity by wrapping a request in `run`.
+                // It acts for whoever asked for that command.
+                if let command = chain.last, var original = startedByDaemon(command.pid) {
+                    original.processID = pid
+                    original.executable = chain.first?.path
+                    return original
+                }
+                break
+            }
             guard let info = info(current) else { break }
             chain.append(info)
             current = info.parent
@@ -113,14 +135,22 @@ enum ProcessInspector {
                     rootStartTime: process.startTime, executable: executable)
             }
         }
-        // No agent among the ancestors. Name the session after its topmost
-        // process, usually a terminal application or a login shell.
-        if let top = chain.last {
-            let label = Ref.slug(top.name.replacingOccurrences(of: ".app", with: ""))
-            return Requester(
-                label: label.isEmpty ? "unknown" : label, isAgent: false, processID: pid,
-                rootProcessID: top.pid, rootStartTime: top.startTime, executable: executable)
+        // No agent among the ancestors: a person at a terminal, a script,
+        // or a program we do not know. It is named after its topmost
+        // process, usually the terminal application.
+        //
+        // Approvals are scoped much more narrowly than that: to the nearest
+        // shell above the client. A terminal application hosts many tabs,
+        // and an approval given in one must not cover a program running in
+        // another. A program that is not started from a shell gets a scope
+        // of its own, so nothing it is granted outlives it.
+        guard let top = chain.last, let client = chain.first else {
+            return Requester(label: "unknown", isAgent: false, processID: pid, rootProcessID: pid, executable: executable)
         }
-        return Requester(label: "unknown", isAgent: false, processID: pid, rootProcessID: pid, executable: executable)
+        let root = chain.dropFirst().first(where: { shells.contains($0.name) }) ?? client
+        let label = Ref.slug(top.name.replacingOccurrences(of: ".app", with: ""))
+        return Requester(
+            label: label.isEmpty ? "unknown" : label, isAgent: false, processID: pid,
+            rootProcessID: root.pid, rootStartTime: root.startTime, executable: executable)
     }
 }

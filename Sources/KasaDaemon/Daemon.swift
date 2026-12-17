@@ -45,6 +45,8 @@ public final class Daemon: @unchecked Sendable {
     private let lifecycle = NSLock()
     var sshAgent: SSHAgentService?
     var proxy: ProxyService?
+    /// Commands started for `run`, and who asked for each.
+    let commands = CommandRegistry()
 
     public var paths: KasaPaths { configuration.paths }
 
@@ -185,6 +187,33 @@ public final class Daemon: @unchecked Sendable {
         let result = Mailbox<Data?>()
         Task.detached { result.put(await approver.promptForSecret(prompt)) }
         return result.take(timeout: Self.approvalTimeout) ?? nil
+    }
+}
+
+/// The commands the daemon has running, by process id.
+///
+/// A process that descends from one of them is treated as the requester
+/// that asked for the command. See `ProcessInspector.requester`.
+final class CommandRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requesters: [pid_t: Requester] = [:]
+
+    func add(_ pid: pid_t, requester: Requester) {
+        lock.lock()
+        requesters[pid] = requester
+        lock.unlock()
+    }
+
+    func remove(_ pid: pid_t) {
+        lock.lock()
+        requesters[pid] = nil
+        lock.unlock()
+    }
+
+    func requester(for pid: pid_t) -> Requester? {
+        lock.lock()
+        defer { lock.unlock() }
+        return requesters[pid]
     }
 }
 
