@@ -60,7 +60,9 @@ final class Harness {
     let approver = RecordingApprover()
     let daemon: Daemon
 
-    init() throws {
+    /// - Parameter present: what the daemon is told when it checks that
+    ///   the person is there. Nobody is ever asked for a fingerprint.
+    init(present: Bool = true) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
         home = URL(fileURLWithPath: "/tmp/kasa-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
@@ -68,6 +70,7 @@ final class Harness {
         paths = KasaPaths(home: home)
         daemon = try Daemon(configuration: DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
+            presence: FixedPresence(present: present),
             trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: false))
         try daemon.start()
     }

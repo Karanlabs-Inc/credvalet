@@ -6,6 +6,9 @@ public struct DaemonConfiguration: Sendable {
     public var paths: KasaPaths
     public var keyProvider: any MasterKeyProvider
     public var approver: any Approver
+    /// How the daemon makes sure the person is there before it shows or
+    /// copies a value in the app. Not used for anything on the socket.
+    public var presence: any PresenceChecker
     /// The program the daemon re-executes to start commands for `run`. It
     /// must call `Trampoline.runIfRequested()` first thing. Both `kasad` and
     /// the app do, so the default is the running executable.
@@ -17,12 +20,14 @@ public struct DaemonConfiguration: Sendable {
 
     public init(
         paths: KasaPaths, keyProvider: any MasterKeyProvider, approver: any Approver,
+        presence: any PresenceChecker = DevicePresence(),
         trampolineExecutable: String? = nil, enableSSHAgent: Bool = true, enableProxy: Bool = true,
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.paths = paths
         self.keyProvider = keyProvider
         self.approver = approver
+        self.presence = presence
         self.trampolineExecutable = trampolineExecutable
             ?? Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""
         self.enableSSHAgent = enableSSHAgent
@@ -62,6 +67,13 @@ public final class Daemon: @unchecked Sendable {
         if !Vault.exists(at: paths.vaultFile) { try vault.save() }
         let audit = try AuditLog(file: paths.auditLog, headFile: paths.auditHead, masterKey: masterKey)
         state = VaultState(vault: vault, audit: audit, log: configuration.log)
+        // Off the caller's thread: it may hold the state's lock, and
+        // whoever listens must be free to read the state.
+        state.onChange = {
+            DispatchQueue.global(qos: .utility).async {
+                NotificationCenter.default.post(name: Daemon.didChangeNotification, object: nil)
+            }
+        }
     }
 
     /// Starts serving. Fails if another daemon already serves this vault.

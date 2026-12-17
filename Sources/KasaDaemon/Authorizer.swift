@@ -91,9 +91,14 @@ extension Daemon {
 
     /// Asks a person to approve a change to the vault. Changes are never
     /// remembered: each one is its own decision.
+    ///
+    /// A change the person makes in the app is not asked about: the one
+    /// who would answer is the one making it.
     func approveChange(
-        requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref]
+        requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref],
+        origin: ChangeOrigin = .client
     ) throws {
+        guard origin == .client else { return }
         let decision = ask(ApprovalRequest(
             kind: .change, requester: requester, action: action, details: details,
             records: records, rememberable: false, duration: 0))
@@ -130,9 +135,10 @@ extension Daemon {
     }
 
     /// A record a client may know about. Off-limits records are reported as
-    /// missing, so their existence is not revealed either.
-    func visibleRecord(_ ref: Ref) throws -> Record {
-        guard let record = state.read({ $0.record(ref) }), record.level != .offLimits else {
+    /// missing, so their existence is not revealed either. The person in
+    /// the app sees all of them.
+    func visibleRecord(_ ref: Ref, origin: ChangeOrigin = .client) throws -> Record {
+        guard let record = state.read({ $0.record(ref) }), record.level != .offLimits || origin == .owner else {
             throw KasaError.notFound("no record named \(ref)")
         }
         return record

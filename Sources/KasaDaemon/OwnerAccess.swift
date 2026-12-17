@@ -1,0 +1,202 @@
+import Foundation
+import KasaCore
+
+/// Where a change to the vault comes from.
+enum ChangeOrigin {
+    /// A client on the socket. A person is asked before anything changes.
+    case client
+    /// The person, working in the app.
+    case owner
+}
+
+extension Daemon {
+    /// What the app does for the person in front of it.
+    public var owner: OwnerAccess { OwnerAccess(daemon: self) }
+
+    /// Posted when records, approvals or the audit log change, on no
+    /// particular thread. The app refreshes what it shows.
+    public static let didChangeNotification = Notification.Name("\(Brand.bundleIdentifier).didChange")
+}
+
+/// The vault as its owner sees it, for the app.
+///
+/// Nothing here can be reached from the socket, and that is the point of
+/// keeping it apart. This is the one place where
+///
+/// - a secret's value leaves the daemon as itself (`reveal`, `copy`), after
+///   the person has shown they are there, and
+/// - the vault changes without an approval prompt, because the person
+///   making the change is the one who would be asked.
+///
+/// Records that are off limits to agents are visible here like any other.
+/// Everything done here is written to the audit log.
+public struct OwnerAccess: Sendable {
+    let daemon: Daemon
+
+    /// How the audit log names the person working in the app.
+    static var requester: Requester {
+        Requester(label: "\(Brand.name)-app", isAgent: false, processID: getpid(), rootProcessID: getpid())
+    }
+
+    // MARK: Records
+
+    /// Every record, by name.
+    public func records() -> [RecordInfo] {
+        daemon.state.read { $0.records }.sorted { $0.ref.path < $1.ref.path }.map(RecordInfo.init)
+    }
+
+    public func record(_ ref: Ref) throws -> RecordInfo {
+        RecordInfo(try daemon.visibleRecord(ref, origin: .owner))
+    }
+
+    /// Creates a record. Values are passed along, taken from the clipboard,
+    /// or generated; asking for them at a prompt makes no sense here.
+    @discardableResult
+    public func add(_ draft: RecordDraft, secrets: [SecretInput] = []) throws -> RecordInfo {
+        try Self.refuseTyped(secrets)
+        return try daemon.add(Add(record: draft, secrets: secrets), requester: Self.requester, origin: .owner)
+    }
+
+    /// Sets or replaces one secret field.
+    @discardableResult
+    public func setSecret(_ ref: Ref, _ secret: SecretInput) throws -> RecordInfo {
+        try Self.refuseTyped([secret])
+        return try daemon.setSecret(SetSecret(ref: ref, secret: secret), requester: Self.requester, origin: .owner)
+    }
+
+    @discardableResult
+    public func edit(_ ref: Ref, _ changes: RecordChanges) throws -> RecordInfo {
+        try daemon.edit(Edit(ref: ref, changes: changes), requester: Self.requester, origin: .owner)
+    }
+
+    public func remove(_ ref: Ref) throws {
+        _ = try daemon.remove(Remove(ref: ref), requester: Self.requester, origin: .owner)
+    }
+
+    /// Creates many records at once, as from an environment file.
+    public func importRecords(_ items: [Add], overwrite: Bool = false) throws -> ImportRecords.Reply {
+        try daemon.importRecords(
+            ImportRecords(items: items, overwrite: overwrite), requester: Self.requester, origin: .owner)
+    }
+
+    private static func refuseTyped(_ secrets: [SecretInput]) throws {
+        if secrets.contains(where: \.isTyped) {
+            throw KasaError.invalid("the app passes a value itself; it does not ask for one at a prompt")
+        }
+    }
+
+    // MARK: Values
+
+    /// The value of a secret field, for showing to the person.
+    ///
+    /// Asks the person to confirm they are there first. A record marked
+    /// write-once never gives its value back, here or anywhere.
+    public func reveal(_ ref: Ref, field: String? = nil) async throws -> Data {
+        try await value(of: ref, field: field, operation: "reveal", reason: "show the value of \(ref.path)")
+    }
+
+    /// Puts the value of a secret field on the clipboard, marked as
+    /// sensitive, and takes it off again after `lifetime` seconds.
+    public func copy(_ ref: Ref, field: String? = nil, lifetime: TimeInterval = 30) async throws {
+        let data = try await value(of: ref, field: field, operation: "copy", reason: "copy the value of \(ref.path)")
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw KasaError.failed("the value of \(ref) is not text and cannot be copied")
+        }
+        await MainActor.run { Clipboard.copyConcealed(text, lifetime: lifetime) }
+    }
+
+    private func value(of ref: Ref, field: String?, operation: String, reason: String) async throws -> Data {
+        let record = try daemon.visibleRecord(ref, origin: .owner)
+        let name = field ?? record.kind.primarySecretName
+        func note(_ outcome: AuditEntry.Outcome, _ detail: String) {
+            daemon.state.record(AuditEntry(
+                requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
+                records: [record.ref.path], outcome: outcome, detail: detail))
+        }
+        guard !record.writeOnce else {
+            note(.denied, "field \(name): the record is write-once")
+            throw KasaError.denied("\(ref) is write-once: its value can be used, but not shown or copied")
+        }
+        do {
+            try await daemon.configuration.presence.confirm(reason: reason)
+        } catch {
+            note(.denied, "field \(name): presence not confirmed")
+            throw error
+        }
+        // The record as it is now: the person may have taken a while.
+        let current = try daemon.visibleRecord(ref, origin: .owner)
+        guard current.id == record.id, !current.writeOnce else {
+            throw KasaError.failed("\(ref) was changed while this was waiting. Try again.")
+        }
+        let value = try daemon.state.read { try $0.revealValue(of: current, field: field) }
+        note(.approved, "field \(name)")
+        return value
+    }
+
+    // MARK: Approvals
+
+    /// Approvals in effect now.
+    public func grants() -> [Grant] {
+        daemon.state.activeGrants()
+    }
+
+    /// Ends approvals early: one by grant or session id, or all of them.
+    @discardableResult
+    public func revokeGrants(id: String? = nil) -> Int {
+        let count = daemon.state.revokeGrants(id: id)
+        daemon.recordChange(requester: Self.requester, operation: "revokeGrants", records: [], detail: "\(count) revoked")
+        return count
+    }
+
+    // MARK: Rules and settings
+
+    /// The rules that apply to every record.
+    public func rules() -> [GlobalRule] {
+        daemon.state.read { $0.contents.settings.rules }
+    }
+
+    @discardableResult
+    public func addRule(host: String, rule: AccessRule) throws -> [GlobalRule] {
+        try daemon.addRule(AddRule(host: host, rule: rule), requester: Self.requester, origin: .owner).rules
+    }
+
+    @discardableResult
+    public func removeRule(id: String) throws -> [GlobalRule] {
+        try daemon.removeRule(RemoveRule(id: id), requester: Self.requester, origin: .owner).rules
+    }
+
+    /// How long "allow for a while" lasts, in seconds.
+    public var grantDuration: TimeInterval {
+        daemon.state.read { $0.contents.settings.grantDuration }
+    }
+
+    public func setGrantDuration(_ seconds: TimeInterval) throws {
+        guard seconds >= 60, seconds <= 24 * 60 * 60 else {
+            throw KasaError.invalid("an approval lasts between one minute and 24 hours")
+        }
+        try daemon.state.write { $0.updateSettings { $0.grantDuration = seconds } }
+        daemon.recordChange(
+            requester: Self.requester, operation: "settings", records: [],
+            detail: "approvals last \(Int(seconds)) s")
+    }
+
+    // MARK: Audit log
+
+    /// The latest entries, oldest first.
+    public func auditEntries(limit: Int = 200, ref: Ref? = nil) -> [AuditEntry] {
+        daemon.state.auditEntries(limit: min(max(limit, 1), 10_000), ref: ref?.path)
+    }
+
+    public func verifyAudit() -> AuditVerification {
+        daemon.state.verifyAudit()
+    }
+
+    // MARK: Status
+
+    /// What the daemon is serving, as `kasa status` shows it.
+    public func status() -> Status.Reply {
+        var status = daemon.status(for: Self.requester)
+        status.records = daemon.state.read { $0.records.count }
+        return status
+    }
+}

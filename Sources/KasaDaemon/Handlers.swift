@@ -45,7 +45,7 @@ extension Daemon {
     // There is one prompt per change. When the person types the value
     // themselves, that prompt is the consent and carries the same details.
 
-    func add(_ request: Add, requester: Requester) throws -> RecordInfo {
+    func add(_ request: Add, requester: Requester, origin: ChangeOrigin = .client) throws -> RecordInfo {
         var planned = try plan(request)
         guard state.read({ $0.record(planned.record.ref) }) == nil else {
             throw KasaError.exists("a record named \(planned.record.ref) already exists")
@@ -58,7 +58,8 @@ extension Daemon {
         if typed.isEmpty || typed.count < request.secrets.count {
             try approveChange(
                 requester: requester, operation: "add", action: "add the record \(planned.record.ref)",
-                details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref])
+                details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref],
+                origin: origin)
         }
         cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester)
         try planned.record.validate()
@@ -200,8 +201,8 @@ extension Daemon {
         }
     }
 
-    func setSecret(_ request: SetSecret, requester: Requester) throws -> RecordInfo {
-        var record = try visibleRecord(request.ref)
+    func setSecret(_ request: SetSecret, requester: Requester, origin: ChangeOrigin = .client) throws -> RecordInfo {
+        var record = try visibleRecord(request.ref, origin: origin)
         let name = request.secret.field ?? record.kind.primarySecretName
         try Field.validateName(name)
 
@@ -217,7 +218,7 @@ extension Daemon {
             let early = try resolve(request.secret, ref: record.ref, field: name, details: [], requester: requester, into: &record)
             try approveChange(
                 requester: requester, operation: "setSecret", action: "set '\(name)' of \(record.ref)",
-                details: details + Self.sourceDetails([request.secret]), records: [record.ref])
+                details: details + Self.sourceDetails([request.secret]), records: [record.ref], origin: origin)
             return try store(early.value, cleanup: early.cleanup, field: name, in: record, requester: requester)
         }
         let typed = try resolve(request.secret, ref: record.ref, field: name, details: details, requester: requester, into: &record)
@@ -247,7 +248,9 @@ extension Daemon {
         return info
     }
 
-    func importRecords(_ request: ImportRecords, requester: Requester) throws -> ImportRecords.Reply {
+    func importRecords(
+        _ request: ImportRecords, requester: Requester, origin: ChangeOrigin = .client
+    ) throws -> ImportRecords.Reply {
         guard request.items.count <= 2000 else { throw KasaError.invalid("too many records in one import") }
         var planned: [PlannedRecord] = []
         var replacements: [(record: Record, input: SecretInput)] = []
@@ -266,7 +269,7 @@ extension Daemon {
                 continue
             }
             if let existing = state.read({ $0.record(ref) }) {
-                if existing.level != .offLimits, request.overwrite, let input = item.secrets.first {
+                if existing.level != .offLimits || origin == .owner, request.overwrite, let input = item.secrets.first {
                     replacements.append((existing, input))
                 } else {
                     skipped.append(.init(ref: ref, reason: "exists"))
@@ -293,7 +296,7 @@ extension Daemon {
         try approveChange(
             requester: requester, operation: "import",
             action: "import \(count) record\(count == 1 ? "" : "s") with values it sent",
-            details: details, records: planned.map(\.record.ref) + replacements.map(\.record.ref))
+            details: details, records: planned.map(\.record.ref) + replacements.map(\.record.ref), origin: origin)
 
         var replaced: [Ref] = []
         let added = try state.write { vault -> [Ref] in
@@ -318,8 +321,8 @@ extension Daemon {
 
     // MARK: Manage
 
-    func edit(_ request: Edit, requester: Requester) throws -> RecordInfo {
-        let record = try visibleRecord(request.ref)
+    func edit(_ request: Edit, requester: Requester, origin: ChangeOrigin = .client) throws -> RecordInfo {
+        let record = try visibleRecord(request.ref, origin: origin)
         let changes = request.changes
         guard !changes.isEmpty else { return RecordInfo(record) }
         let (updated, summary) = try Self.apply(changes, to: record)
@@ -328,7 +331,7 @@ extension Daemon {
 
         try approveChange(
             requester: requester, operation: "edit", action: "change the record \(record.ref)",
-            details: summary, records: [record.ref])
+            details: summary, records: [record.ref], origin: origin)
 
         let info = try state.write { vault -> RecordInfo in
             guard let current = vault.record(id: record.id) else {
@@ -433,11 +436,11 @@ extension Daemon {
         return (record, summary)
     }
 
-    func remove(_ request: Remove, requester: Requester) throws -> Empty {
-        let record = try visibleRecord(request.ref)
+    func remove(_ request: Remove, requester: Requester, origin: ChangeOrigin = .client) throws -> Empty {
+        let record = try visibleRecord(request.ref, origin: origin)
         try approveChange(
             requester: requester, operation: "remove", action: "delete the record \(record.ref)",
-            records: [record.ref])
+            records: [record.ref], origin: origin)
         _ = try state.write { try $0.remove(record.ref) }
         state.revokeGrants(recordID: record.id)
         recordChange(requester: requester, operation: "remove", records: [record.ref])
@@ -475,14 +478,15 @@ extension Daemon {
         return ListGrants.Reply(grants: grants)
     }
 
-    func addRule(_ request: AddRule, requester: Requester) throws -> ListRules.Reply {
+    func addRule(_ request: AddRule, requester: Requester, origin: ChangeOrigin = .client) throws -> ListRules.Reply {
         let rule = GlobalRule(host: request.host, rule: request.rule)
         try rule.validate()
         // A rule can only take access away, but it still changes how the
         // vault behaves for everyone, and "deny everything" is a way to
         // get in a person's way.
         try approveChange(
-            requester: requester, operation: "addRule", action: "add the rule '\(rule.summary)' for all records", records: [])
+            requester: requester, operation: "addRule", action: "add the rule '\(rule.summary)' for all records",
+            records: [], origin: origin)
         let rules = try state.write { vault -> [GlobalRule] in
             guard vault.contents.settings.rules.count < 200 else {
                 throw KasaError.invalid("too many rules")
@@ -494,13 +498,16 @@ extension Daemon {
         return ListRules.Reply(rules: rules)
     }
 
-    func removeRule(_ request: RemoveRule, requester: Requester) throws -> ListRules.Reply {
+    func removeRule(
+        _ request: RemoveRule, requester: Requester, origin: ChangeOrigin = .client
+    ) throws -> ListRules.Reply {
         guard let rule = state.read({ $0.contents.settings.rules.first { $0.id == request.id } }) else {
             throw KasaError.notFound("no rule with id \(request.id)")
         }
         // Removing a rule gives access back.
         try approveChange(
-            requester: requester, operation: "removeRule", action: "remove the rule '\(rule.summary)'", records: [])
+            requester: requester, operation: "removeRule", action: "remove the rule '\(rule.summary)'",
+            records: [], origin: origin)
         let rules = try state.write { vault -> [GlobalRule] in
             vault.updateSettings { $0.rules.removeAll { $0.id == request.id } }
             return vault.contents.settings.rules

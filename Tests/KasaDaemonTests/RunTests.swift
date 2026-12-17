@@ -36,7 +36,7 @@ final class RunTests: XCTestCase {
     }
 
     func testPlainFieldsCanBeBoundToo() throws {
-        try harness.call(Add(
+        _ = try harness.call(Add(
             record: RecordDraft(ref: try Ref("demo/server"), kind: .server, fields: ["host": "203.0.113.7", "user": "deploy"]),
             secrets: []))
         let result = try harness.run(

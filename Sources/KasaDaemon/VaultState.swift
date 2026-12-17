@@ -13,6 +13,9 @@ final class VaultState: @unchecked Sendable {
     private var grants: [Grant] = []
     private var rates = RateWindow()
     private let log: @Sendable (String) -> Void
+    /// Called after records, approvals or the audit log change. Set once,
+    /// before the daemon starts serving.
+    var onChange: @Sendable () -> Void = {}
 
     init(vault: Vault, audit: AuditLog, log: @escaping @Sendable (String) -> Void) {
         self.vault = vault
@@ -36,6 +39,7 @@ final class VaultState: @unchecked Sendable {
         do {
             let result = try body(vault)
             try vault.save()
+            onChange()
             return result
         } catch {
             vault.restore(before)
@@ -55,6 +59,7 @@ final class VaultState: @unchecked Sendable {
         } catch {
             log("audit log: \(error)")
         }
+        onChange()
     }
 
     func auditEntries(limit: Int, ref: String?) -> [AuditEntry] {
@@ -106,6 +111,7 @@ final class VaultState: @unchecked Sendable {
             requesterLabel: requester.summary, expiresAt: Date().addingTimeInterval(duration), session: session,
             handsOver: handsOver)
         grants.append(grant)
+        onChange()
         return grant
     }
 
@@ -119,13 +125,16 @@ final class VaultState: @unchecked Sendable {
         } else {
             grants.removeAll()
         }
+        if grants.count != before { onChange() }
         return before - grants.count
     }
 
     func revokeGrants(recordID: UUID) {
         lock.lock()
         defer { lock.unlock() }
+        let before = grants.count
         grants.removeAll { $0.recordID == recordID }
+        if grants.count != before { onChange() }
     }
 
     /// Keeps grants pointing at the right name after a record is renamed.
