@@ -689,6 +689,10 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 guard exchange.clientVersion != .http1_0 else { return }
                 var interim = head
                 interim.version = Self.responseVersion(for: exchange)
+                // An interim response has no body, and must not look to
+                // any client as if it had one.
+                interim.headers.remove(name: "content-length")
+                interim.headers.remove(name: "transfer-encoding")
                 if let redactor = exchange.redactor {
                     interim.headers = Self.redacted(interim.headers, with: redactor)
                 }
@@ -803,6 +807,13 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             // origin sends one all the same, it is read and thrown away.
             framing = .none
             exchange.discardsResponseBody = hasBody
+            if code == 204 {
+                // After a HEAD or in a 304 these two describe the body
+                // that was not sent. A 204 has none to describe, and with
+                // them a careless client might wait for one.
+                head.headers.remove(name: "content-length")
+                head.headers.remove(name: "transfer-encoding")
+            }
         } else if !hasBody {
             // The client waits for a body that the origin will not send: the
             // head has to say so, or the client would wait forever.

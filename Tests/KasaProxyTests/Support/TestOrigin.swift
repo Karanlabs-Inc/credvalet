@@ -82,6 +82,24 @@ final class TestOrigin: @unchecked Sendable {
     /// A made-up value that is not UTF-8: `made`, 0xFF, `-up`, 0xFE, `123`.
     static let binaryValue = Data([0x6D, 0x61, 0x64, 0x65, 0xFF, 0x2D, 0x75, 0x70, 0xFE, 0x31, 0x32, 0x33])
 
+    /// The bytes that `text` stands for when `%41` is read as 0x41.
+    static func percentDecoded(_ text: String) -> Data {
+        var bytes = Data()
+        var rest = Array(text.utf8)[...]
+        while let byte = rest.first {
+            if byte == UInt8(ascii: "%"), rest.count >= 3,
+                let value = UInt8(String(decoding: rest.dropFirst().prefix(2), as: UTF8.self), radix: 16)
+            {
+                bytes.append(value)
+                rest = rest.dropFirst(3)
+            } else {
+                bytes.append(byte)
+                rest = rest.dropFirst()
+            }
+        }
+        return bytes
+    }
+
     static func pattern(size: Int) -> Data {
         var data = Data(count: size)
         data.withUnsafeMutableBytes { bytes in
@@ -297,6 +315,11 @@ final class TestOrigin: @unchecked Sendable {
                 response.append(Data(" after\r\nContent-Length: \(body.count)\r\n\r\n".utf8))
                 response.append(body)
                 self.write(response, context: context)
+
+            case "/raw":
+                // Answers with exactly the bytes given, percent-encoded, in
+                // the query.
+                self.write(TestOrigin.percentDecoded(query), context: context)
 
             case "/odd-status":
                 // A status line with the code spelled as given.

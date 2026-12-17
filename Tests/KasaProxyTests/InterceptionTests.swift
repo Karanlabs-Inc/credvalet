@@ -305,6 +305,59 @@ final class InterceptionTests: ProxyTestCase {
         }
     }
 
+    /// The URL of a response the origin sends exactly as given.
+    private func rawResponseURL(_ response: String) -> String {
+        self.originURL("/raw?" + response.utf8.map { String(format: "%%%02X", $0) }.joined())
+    }
+
+    func testAResponseThatCannotHaveABodyDoesNotAnnounceOne() throws {
+        // An origin must not send these headers with a 204 or an interim
+        // response. If one does, a client is not left to wonder whether a
+        // body follows after all.
+        for framing in ["Content-Length: 2", "Transfer-Encoding: chunked"] {
+            let result = try self.curl([
+                "--include", "--max-time", "5",
+                self.rawResponseURL("HTTP/1.1 204 No Content\r\n\(framing)\r\nX-Kept: yes\r\n\r\n"),
+            ])
+            XCTAssertEqual(result.exitCode, 0, "\(framing): \(result.errors)")
+            XCTAssertEqual(result.text, "HTTP/1.1 204 No Content\r\nX-Kept: yes\r\n\r\n", framing)
+        }
+
+        let interim = try self.curl([
+            "--include", "--max-time", "5",
+            self.rawResponseURL(
+                "HTTP/1.1 103 Early Hints\r\nContent-Length: 5\r\nLink: </a>\r\n\r\n"
+                    + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            ),
+        ])
+        XCTAssertEqual(interim.exitCode, 0, interim.errors)
+        XCTAssertEqual(
+            interim.text,
+            "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        )
+
+        // After a HEAD the same headers describe the body that was not
+        // sent, and stay.
+        let head = try self.curl(["--head", "--max-time", "5", self.originURL("/hello")])
+        XCTAssertEqual(head.exitCode, 0, head.errors)
+        XCTAssertTrue(head.text.contains("Content-Length: 22\r\n"), head.text)
+    }
+
+    func testWhatAnOriginSendsUnaskedIsNotTakenForTheNextAnswer() throws {
+        // Two responses to one request. The second must not be served as
+        // the answer to whatever the client asks next.
+        let result = try self.curl([
+            "--max-time", "5",
+            self.rawResponseURL(
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    + "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nspoofed"
+            ),
+            "--next", "--max-time", "5", self.originURL("/hello"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(result.text, "okhello from the origin\n")
+    }
+
     func testLargeUploadArrivesIntact() throws {
         let upload = TestOrigin.pattern(size: 5 * 1024 * 1024)
         let file = try self.scratch.write("upload.bin", upload)
