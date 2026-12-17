@@ -223,11 +223,13 @@ final class ProxyService: @unchecked Sendable {
         for binding in session.bindings where Self.mentions(binding.placeholder, in: original) {
             let ref = binding.record.ref
             func refuse(_ reason: String) -> ProxyRequestVerdict {
+                let target = RequestShape(
+                    scheme: original.scheme, host: host, port: original.port, method: original.method,
+                    path: original.path
+                ).summary
                 daemon.state.record(AuditEntry(
                     requester: session.requester.summary, processID: session.requester.processID,
-                    operation: "proxy", records: [ref.path],
-                    target: "\(original.method) \(original.scheme)://\(original.host)", outcome: .denied,
-                    detail: reason))
+                    operation: "proxy", records: [ref.path], target: target, outcome: .denied, detail: reason))
                 return .deny(status: 403, reason: "\(Brand.name): \(reason)\n")
             }
 

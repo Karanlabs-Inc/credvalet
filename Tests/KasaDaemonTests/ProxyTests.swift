@@ -85,7 +85,9 @@ final class ProxyTests: XCTestCase {
             XCTAssertTrue(result.output.contains("does not put the credential"), result.output)
         }
         XCTAssertTrue(server.received.isEmpty)
-        XCTAssertEqual(try harness.call(ReadAudit(limit: 1)).entries.last?.outcome, .denied)
+        let entry = try XCTUnwrap(try harness.call(ReadAudit(limit: 1)).entries.last)
+        XCTAssertEqual(entry.outcome, .denied)
+        XCTAssertEqual(entry.target, "GET \(server.origin)/x")
     }
 
     func testRulesDecideEachRequest() throws {
