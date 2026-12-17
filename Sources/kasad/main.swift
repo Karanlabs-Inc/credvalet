@@ -14,6 +14,7 @@ struct Options {
     var home: String?
     var sshAgent = true
     var proxy = true
+    var proxyTrust: [String] = []
 
     static let usage = """
         Usage: \(Brand.cli)d [options]
@@ -32,6 +33,9 @@ struct Options {
                                  For development and tests.
           --no-ssh-agent         Do not serve SSH keys.
           --no-proxy             Do not start the proxy.
+          --proxy-trust <file>   Also accept the certificates in this PEM file for servers
+                                 the proxy connects to. For services behind a private
+                                 certificate authority. Repeat for several files.
           --version              Print the version.
           -h, --help             Show this help.
         """
@@ -52,6 +56,7 @@ struct Options {
             case "--home": options.home = try value(for: argument)
             case "--no-ssh-agent": options.sshAgent = false
             case "--no-proxy": options.proxy = false
+            case "--proxy-trust": options.proxyTrust.append(try value(for: argument))
             case "--version":
                 print("\(Brand.cli)d \(Brand.version)")
                 exit(0)
@@ -101,9 +106,16 @@ do {
         throw KasaError.invalid("unknown approval mode '\(other)' (use terminal, none or all)")
     }
 
-    let daemon = try Daemon(configuration: DaemonConfiguration(
+    var configuration = DaemonConfiguration(
         paths: paths, keyProvider: keyProvider, approver: approver,
-        enableSSHAgent: options.sshAgent, enableProxy: options.proxy, log: log))
+        enableSSHAgent: options.sshAgent, enableProxy: options.proxy, log: log)
+    configuration.proxyTrustRoots = try options.proxyTrust.map { file in
+        guard let text = try? String(contentsOfFile: (file as NSString).expandingTildeInPath, encoding: .utf8) else {
+            throw KasaError.invalid("cannot read the certificates in \(file)")
+        }
+        return text
+    }
+    let daemon = try Daemon(configuration: configuration)
     try daemon.start()
 
     // Stop cleanly on Ctrl-C and on `kill`, removing the socket file.
