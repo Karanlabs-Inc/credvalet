@@ -198,6 +198,12 @@ final class TestOrigin: @unchecked Sendable {
                 // Hangs up without having said so in the response.
                 if query == "then-close" { context.close(promise: nil) }
 
+            case "/whoami":
+                // Says which request it answers and what credential came
+                // with it.
+                let body = "uri=\(request.uri) authorization=\(authorization)\n"
+                self.write("HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)", context: context)
+
             case "/upload":
                 let body = "\(request.bodyLength) \(request.bodyDigest)\n"
                 self.write("HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)", context: context)

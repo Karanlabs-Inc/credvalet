@@ -201,6 +201,33 @@ final class InterceptionTests: ProxyTestCase {
         XCTAssertEqual(self.policy.completions.map(\.status), [200, 200, 200])
     }
 
+    func testConcurrentConnectionsDoNotMixRequestsOrCredentials() throws {
+        // Every request gets a credential of its own from the policy. Each
+        // answer must name the request it belongs to and that credential.
+        self.policy.onRequest { head, _ in
+            let number = head.path.split(separator: "=").last.map(String.init) ?? "none"
+            return .forward(head.setting("Authorization", to: "Bearer made-up-secret-\(number)"), redact: [])
+        }
+        let count = 48
+        let directory = self.scratch.path("answers")
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+
+        let result = try self.curl([
+            "--parallel", "--parallel-max", "12", "--output", "\(directory)/#1.txt",
+            self.originURL("/whoami?n=[1-\(count)]"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        for number in 1...count {
+            let answer = try String(contentsOfFile: "\(directory)/\(number).txt", encoding: .utf8)
+            XCTAssertEqual(answer, "uri=/whoami?n=\(number) authorization=Bearer made-up-secret-\(number)\n")
+        }
+        XCTAssertEqual(self.origin.requests.count, count)
+        XCTAssertGreaterThan(self.origin.connections, 4, "the requests were meant to travel side by side")
+        XCTAssertEqual(self.origin.connections, self.policy.connects.count, "one origin connection per client connection")
+        XCTAssertTrue(eventually { self.policy.completions.count == count })
+        XCTAssertEqual(Set(self.policy.completions.map(\.status)), [200])
+    }
+
     func testChunkedResponseArrivesWithItsTrailer() throws {
         let result = try self.curl(["--include", self.originURL("/chunked")])
         XCTAssertEqual(result.exitCode, 0, result.errors)
