@@ -191,6 +191,30 @@ final class RunTests: XCTestCase {
         assertFails(.denied) { try harness.run(["/usr/bin/true"], bindings: ["A": "demo/key"]) }
     }
 
+    func testNothingIsRememberedForARequesterThatCannotBeIdentified() throws {
+        // A process that was gone before it could be looked at. All that
+        // is known is a process id, which the next process may get too.
+        let stranger = Requester(label: "unknown", isAgent: true, processID: 4242, rootProcessID: 4242)
+        let record = try XCTUnwrap(harness.daemon.state.read { $0.record(try Ref("demo/key")) })
+        harness.approver.approveAll()
+        harness.approver.forget()
+
+        for _ in 1...2 {
+            try harness.daemon.authorize(
+                [IntendedUse(record: record, use: .http, request: nil)], requester: stranger, operation: "http",
+                action: "send a request", target: nil)
+        }
+        XCTAssertEqual(harness.approver.requests.count, 2, "asked both times")
+        XCTAssertFalse(harness.approver.requests[0].rememberable)
+        XCTAssertTrue(try harness.call(ListGrants()).grants.isEmpty)
+
+        let message = assertFails(.denied) {
+            try harness.daemon.startSession(StartSession(refs: [record.ref], duration: 600), requester: stranger)
+        }
+        XCTAssertTrue(message.contains("cannot tell who is asking"), message)
+        XCTAssertTrue(try harness.call(ListGrants()).grants.isEmpty)
+    }
+
     func testARecordCanBeKeptOutOfEnvironments() throws {
         try harness.add("demo/brokered", allowEnvironment: false)
         let message = assertFails(.denied) { try harness.run(["/usr/bin/true"], bindings: ["K": "demo/brokered"]) }

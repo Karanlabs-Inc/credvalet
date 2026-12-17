@@ -480,6 +480,9 @@ extension Daemon {
         guard request.duration >= 60, request.duration <= 24 * 60 * 60 else {
             throw KasaError.invalid("a session lasts between one minute and 24 hours")
         }
+        guard requester.canHoldApprovals else {
+            throw KasaError.denied("\(Brand.name) cannot tell who is asking, so it cannot remember an approval for it")
+        }
         let records = try request.refs.map { try visibleRecord($0) }
         if let strict = records.first(where: { $0.level == .strict }) {
             throw KasaError.invalid("\(strict.ref) is set to ask every time, so a session cannot cover it")

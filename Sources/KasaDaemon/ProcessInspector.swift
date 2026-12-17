@@ -123,7 +123,9 @@ enum ProcessInspector {
                 // A child of the daemon that nobody is on record for. It
                 // gets a name that says so, is taken for an agent, and has
                 // a scope of its own, so it starts with no approvals.
-                let client = chain.first
+                // (With an empty chain the caller is the daemon's own
+                // process, as when a test talks to a daemon it hosts.)
+                let client = chain.first ?? info(pid)
                 return Requester(
                     label: "unattributed", isAgent: true, processID: pid,
                     rootProcessID: pid, rootStartTime: client?.startTime, executable: client?.path)
@@ -151,7 +153,9 @@ enum ProcessInspector {
         // another. A program that is not started from a shell gets a scope
         // of its own, so nothing it is granted outlives it.
         guard let top = chain.last, let client = chain.first else {
-            return Requester(label: "unknown", isAgent: false, processID: pid, rootProcessID: pid, executable: executable)
+            // The process could not be looked at. Whatever it is, it is
+            // not known to be a person.
+            return Requester(label: "unknown", isAgent: true, processID: pid, rootProcessID: pid, executable: executable)
         }
         let root = chain.dropFirst().first(where: { shells.contains($0.name) }) ?? client
         let label = Ref.slug(top.name.replacingOccurrences(of: ".app", with: ""))

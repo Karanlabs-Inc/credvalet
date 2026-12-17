@@ -13,7 +13,7 @@ final class Connection {
         if let peer = ProcessInspector.peer(of: descriptor) {
             requester = ProcessInspector.requester(for: peer.pid, startedByDaemon: { daemon.commands.requester(for: $0) })
         } else {
-            requester = Requester(label: "unknown", isAgent: false, processID: 0, rootProcessID: 0)
+            requester = Requester(label: "unknown", isAgent: true, processID: 0, rootProcessID: 0)
         }
     }
 

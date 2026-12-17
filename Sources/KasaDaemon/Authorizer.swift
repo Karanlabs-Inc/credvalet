@@ -60,8 +60,9 @@ extension Daemon {
         var outcome = AuditEntry.Outcome.allowed
         if !toAsk.isEmpty {
             // "Allow for a while" is offered only if it would mean something
-            // for every record in the prompt.
-            let rememberable = toAsk.allSatisfy(\.rememberable)
+            // for every record in the prompt, and only to a requester that
+            // can be told apart from the next one.
+            let rememberable = toAsk.allSatisfy(\.rememberable) && requester.canHoldApprovals
             var details = details
             if let note = toAsk.compactMap({ $0.use.request?.pathNote }).first { details.append(note) }
             // A purpose narrows what is remembered only if every use in

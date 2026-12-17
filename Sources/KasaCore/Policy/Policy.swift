@@ -41,6 +41,12 @@ public struct Requester: Codable, Sendable, Hashable {
         "\(label):\(rootProcessID):\(Int(rootStartTime ?? 0))"
     }
 
+    /// False when the process behind the request could not be looked at,
+    /// for example because it was gone by then. Its scope is then no more
+    /// than a process id, which a later process may be given again, so
+    /// nothing is remembered for it.
+    public var canHoldApprovals: Bool { rootStartTime != nil }
+
     /// Short text for prompts and logs: `claude-code (pid 4242)`.
     public var summary: String { "\(label) (pid \(rootProcessID))" }
 }
