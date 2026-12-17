@@ -177,6 +177,45 @@ final class AuditLogTests: XCTestCase {
         XCTAssertEqual(reopened.verify(), AuditVerification(intact: true, entries: 6))
     }
 
+    /// An entry goes in whole, with its head, or not at all.
+    func testAnEntryThatCannotBeWrittenWholeLeavesTheLogAsItWas() throws {
+        let directory = makeScratchDirectory(self)
+        let key = MasterKey.generate()
+        let log = try makeLog(directory, key: key)
+        try log.append(entry("op1"))
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let head = directory.appendingPathComponent("audit.head")
+        let before = try Data(contentsOf: file)
+
+        // The head cannot be replaced while a folder is in its place.
+        let aside = directory.appendingPathComponent("head.aside")
+        try FileManager.default.moveItem(at: head, to: aside)
+        try FileManager.default.createDirectory(at: head, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try log.append(entry("op2"))) { error in
+            XCTAssertEqual((error as? KasaError)?.code, .storage)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), before, "an entry without its head was left in the log")
+
+        // With the head back, the log goes on from where it was.
+        try FileManager.default.removeItem(at: head)
+        try FileManager.default.moveItem(at: aside, to: head)
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 1))
+        XCTAssertEqual(try log.append(entry("op3")).sequence, 2)
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 2))
+        XCTAssertEqual(try makeLog(directory, key: key).verify(), AuditVerification(intact: true, entries: 2))
+
+        // The same when it is the log that cannot be written.
+        try FileManager.default.moveItem(at: file, to: aside)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let headBefore = try Data(contentsOf: head)
+        XCTAssertThrowsError(try log.append(entry("op4")))
+        XCTAssertEqual(try Data(contentsOf: head), headBefore)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: aside, to: file)
+        XCTAssertEqual(try log.append(entry("op5")).sequence, 3)
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 3))
+    }
+
     func testEditingALineIsDetected() throws {
         let directory = makeScratchDirectory(self)
         let log = try makeLog(directory, key: .generate())

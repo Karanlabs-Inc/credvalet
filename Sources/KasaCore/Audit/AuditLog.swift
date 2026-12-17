@@ -117,6 +117,11 @@ public final class AuditLog {
     }
 
     /// Appends an entry and returns it as written.
+    ///
+    /// An entry is written whole, with the head that goes with it, or not
+    /// at all: if either cannot be written, the log is left as it was and
+    /// the error is thrown. Half an entry would damage the line after it,
+    /// and an entry without its head reads as a log that was tampered with.
     @discardableResult
     public func append(_ entry: AuditEntry) throws -> AuditEntry {
         var entry = entry
@@ -132,14 +137,27 @@ public final class AuditLog {
             throw KasaError.storage("cannot write the audit log: \(String(cString: strerror(errno)))")
         }
         defer { close(descriptor) }
+        let end = lseek(descriptor, 0, SEEK_END)
+        func takeBack() {
+            if end >= 0 { _ = ftruncate(descriptor, end) }
+        }
         let written = line.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
         guard written == line.count else {
-            throw KasaError.storage("cannot write the audit log: \(String(cString: strerror(errno)))")
+            let reason = written < 0 ? String(cString: strerror(errno)) : "only part of the entry could be written"
+            takeBack()
+            throw KasaError.storage("cannot write the audit log: \(reason)")
         }
 
+        let before = (mac: lastMAC, count: count)
         lastMAC = mac
         count = entry.sequence
-        try writeHead()
+        do {
+            try writeHead()
+        } catch {
+            (lastMAC, count) = (before.mac, before.count)
+            takeBack()
+            throw KasaError.storage("cannot write the audit log: \(KasaError.wrap(error).message)")
+        }
         return entry
     }
 
