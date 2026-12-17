@@ -167,6 +167,10 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
         } else {
             text += "Allow? [y]es, [n]o: "
         }
+        // What was typed before the question appeared is not an answer to
+        // it: a second Enter meant for the last prompt must not approve
+        // this one.
+        tcflush(terminal.fileDescriptor, TCIFLUSH)
         terminal.write(Data(text.utf8))
 
         let answer = Self.readLine(from: terminal).lowercased()
@@ -183,6 +187,7 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
         var text = "\n\(Brand.name): \(prompt.requester.summary) asks you to enter '\(prompt.field)' for \(prompt.ref)\n"
         for line in prompt.details { text += "    \(line)\n" }
         text += "Value (hidden, empty to cancel): "
+        tcflush(descriptor, TCIFLUSH)
         terminal.write(Data(text.utf8))
 
         var original = termios()
