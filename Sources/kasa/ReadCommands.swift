@@ -220,14 +220,18 @@ struct RulesCommand: ParsableCommand {
         commandName: "rules",
         abstract: "Block, limit or require approval for requests, across all records.",
         discussion: """
-            A rule is written as an action, methods, a path and an optional limit:
+            A rule is written as an action, methods and a path:
 
               \(Brand.cli) rules add "deny DELETE" --host api.stripe.com
               \(Brand.cli) rules add "ask POST /v1/charges" --host api.stripe.com
-              \(Brand.cli) rules add "deny * /** 120/min"
+              \(Brand.cli) rules add "limit * /** 120/min"
 
-            These rules can only take access away, so adding one needs no approval. \
-            Removing one does.
+            deny refuses, ask has a person approve each request, and limit refuses \
+            requests beyond a rate. These rules can only take access away: to let \
+            requests through without asking, put an allow rule on the record with \
+            `\(Brand.cli) edit --rule`.
+
+            Adding or removing a rule needs a person's approval.
             """,
         subcommands: [List.self, Add.self, Remove.self], defaultSubcommand: List.self)
 
@@ -246,7 +250,7 @@ struct RulesCommand: ParsableCommand {
     }
 
     struct Add: ParsableCommand {
-        static let configuration = CommandConfiguration(commandName: "add", abstract: "Add a rule.")
+        static let configuration = CommandConfiguration(commandName: "add", abstract: "Add a rule. Needs approval.")
         @Argument(help: "The rule, for example \"deny DELETE /v1/**\".")
         var rule: String
         @Option(help: "The host it applies to. Default: every host.")
