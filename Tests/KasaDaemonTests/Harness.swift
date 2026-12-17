@@ -8,6 +8,7 @@ import KasaCore
 /// was asked.
 final class RecordingApprover: Approver, @unchecked Sendable {
     let name = "test"
+    let confirmsPresence = false
     private let lock = NSLock()
     private var answerBody: @Sendable (ApprovalRequest) -> ApprovalDecision = { .approved(remember: $0.rememberable) }
     private var typedBody: @Sendable (SecretPrompt) -> Data? = { _ in nil }
@@ -53,12 +54,44 @@ final class RecordingApprover: Approver, @unchecked Sendable {
     }
 }
 
+/// A presence check that answers as a test tells it to and remembers what
+/// it was asked to confirm. Nobody is ever asked for a fingerprint.
+final class RecordingPresence: PresenceChecker, @unchecked Sendable {
+    let asksPerson: Bool
+    private let lock = NSLock()
+    private var present: Bool
+    private var seenReasons: [String] = []
+
+    /// - Parameter asksPerson: what the check says of itself. A stand-in
+    ///   asks nobody, and says so unless a test is about the other case.
+    init(present: Bool = true, asksPerson: Bool = false) {
+        self.present = present
+        self.asksPerson = asksPerson
+    }
+
+    /// What it was asked to confirm, in order.
+    var reasons: [String] { lock.withLock { seenReasons } }
+
+    func set(present: Bool) {
+        lock.withLock { self.present = present }
+    }
+
+    func confirm(reason: String) async throws {
+        let confirmed = lock.withLock { () -> Bool in
+            seenReasons.append(reason)
+            return present
+        }
+        guard confirmed else { throw KasaError.denied("not confirmed") }
+    }
+}
+
 /// A daemon on a throwaway vault, with a file key and a scripted approver.
 /// Nothing here touches the Keychain or a real vault.
 final class Harness {
     let home: URL
     let paths: KasaPaths
     let approver = RecordingApprover()
+    let presence: RecordingPresence
     let daemon: Daemon
 
     /// - Parameter present: what the daemon is told when it checks that
@@ -71,9 +104,10 @@ final class Harness {
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = KasaPaths(home: home)
+        presence = RecordingPresence(present: present)
         daemon = try Daemon(configuration: DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
-            presence: FixedPresence(present: present),
+            presence: presence,
             trampolineExecutable: Self.trampoline, enableSSHAgent: sshAgent, enableProxy: proxy))
         try daemon.start()
     }
@@ -381,6 +415,25 @@ final class EchoServer: @unchecked Sendable {
 }
 
 extension XCTestCase {
+    /// Asserts that `body` throws a `KasaError` with the given code and
+    /// returns its message. For work that waits.
+    @discardableResult
+    func assertFailsAsync<T>(
+        _ code: KasaError.Code, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> T
+    ) async -> String {
+        do {
+            _ = try await body()
+            XCTFail("expected a '\(code)' error", file: file, line: line)
+            return ""
+        } catch let error as KasaError {
+            XCTAssertEqual(error.code, code, error.message, file: file, line: line)
+            return error.message
+        } catch {
+            XCTFail("unexpected error: \(error)", file: file, line: line)
+            return ""
+        }
+    }
+
     /// Asserts that `body` throws a `KasaError` with the given code and
     /// returns its message.
     @discardableResult

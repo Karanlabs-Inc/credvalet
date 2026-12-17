@@ -136,6 +136,30 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(both.shortWarning, "insecure key, no checks")
     }
 
+    func testTheChecksCannotBeSwitchedOffForAVaultInTheKeychain() throws {
+        // An agent can quit the app and start it again with any command
+        // line it likes. The one that takes Touch ID away must not open a
+        // vault the keychain guards.
+        let alone = LaunchOptions(arguments: ["Kasa", "--no-presence"])
+        let refusal = try XCTUnwrap(alone.refusal)
+        XCTAssertTrue(refusal.contains("--insecure-file-key"), refusal)
+
+        XCTAssertNil(LaunchOptions().refusal)
+        XCTAssertNil(LaunchOptions(insecureFileKey: true).refusal)
+        XCTAssertNil(LaunchOptions(insecureFileKey: true, noPresence: true).refusal)
+
+        // The daemon holds the same line by itself for the pair the app
+        // would hand it: a key that is guarded, and a check that asks
+        // nobody. Looked at here on their own word. Making the provider
+        // reads nothing from the keychain.
+        let paths = KasaPaths(home: URL(fileURLWithPath: "/tmp/kasa-t-00000000"))
+        XCTAssertTrue(DaemonHost.keyProvider(for: alone, paths: paths).guardsKey)
+        XCTAssertFalse(DaemonHost.presence(for: alone).asksPerson)
+        XCTAssertTrue(DaemonHost.presence(for: LaunchOptions()).asksPerson)
+        let development = LaunchOptions(insecureFileKey: true, noPresence: true)
+        XCTAssertFalse(DaemonHost.keyProvider(for: development, paths: paths).guardsKey)
+    }
+
     func testArgumentsTheAppDoesNotKnowAreLeftAlone() {
         let options = LaunchOptions(arguments: [
             "Kasa", "-NSDocumentRevisionsDebugMode", "YES", "--insecure-file-key=no", "-psn_0_12345", "--No-Presence",

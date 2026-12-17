@@ -63,6 +63,8 @@ public final class Daemon: @unchecked Sendable {
 
     /// Opens the vault, creating it and its key on first use.
     public init(configuration: DaemonConfiguration) throws {
+        // Before the key is touched.
+        try Self.checkGuards(configuration)
         self.configuration = configuration
         let paths = configuration.paths
         try paths.ensureHome()
@@ -79,6 +81,33 @@ public final class Daemon: @unchecked Sendable {
             DispatchQueue.global(qos: .utility).async {
                 NotificationCenter.default.post(name: Daemon.didChangeNotification, object: nil)
             }
+        }
+    }
+
+    /// Refuses a setup that would let a program stand in for the person
+    /// while the key is guarded.
+    ///
+    /// The keychain hands the key to this program and to no other. That
+    /// is worth little if the program can be told to say yes on a
+    /// person's behalf: an agent would stop it and start it again with
+    /// the switch that does. So an approver that answers by itself and a
+    /// presence check that asks nobody are accepted only with a key that
+    /// is kept in a file, which every program running as the same user
+    /// can read anyway. Nothing is lost there that was not already given
+    /// up.
+    static func checkGuards(_ configuration: DaemonConfiguration) throws {
+        guard configuration.keyProvider.guardsKey else { return }
+        let name = configuration.keyProvider.name
+        guard configuration.presence.asksPerson else {
+            throw KasaError.invalid(
+                "this vault's key is in the \(name), so the check that a person is there stays on. "
+                + "It can only be turned off for a vault whose key is kept in a file (--insecure-file-key).")
+        }
+        guard configuration.approver.confirmsPresence else {
+            throw KasaError.invalid(
+                "this vault's key is in the \(name), so a request is only approved by a person who confirms it "
+                + "with Touch ID or the password. The approver '\(configuration.approver.name)' does not ask for "
+                + "that. It can only be used for a vault whose key is kept in a file (--insecure-file-key).")
         }
     }
 

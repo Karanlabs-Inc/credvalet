@@ -17,6 +17,7 @@ import KasaCore
 /// was asked.
 final class ScriptedApprover: Approver, @unchecked Sendable {
     let name = "test"
+    let confirmsPresence = false
     private let lock = NSLock()
     private var answerBody: @Sendable (ApprovalRequest) -> ApprovalDecision = { .approved(remember: $0.rememberable) }
     private var typedBody: @Sendable (SecretPrompt) -> Data? = { _ in nil }

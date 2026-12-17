@@ -29,6 +29,20 @@ final class AppApproverTests: XCTestCase {
         XCTAssertEqual(try vault.call(Status()).approver, "app")
     }
 
+    func testTheAppsYesIsAsGoodAsItsPresenceCheck() {
+        // The daemon asks its approver whether a yes was confirmed by
+        // something a program cannot produce, and serves a vault whose key
+        // is in the keychain only if it was. The app answers for the check
+        // it was started with.
+        let real = ApprovalCenter(presence: ScriptedPresence(asksPerson: true), timeout: 30)
+        XCTAssertTrue(real.confirmsPresence)
+        XCTAssertTrue(AppApprover(center: real).confirmsPresence)
+
+        let standIn = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
+        XCTAssertFalse(standIn.confirmsPresence)
+        XCTAssertFalse(AppApprover(center: standIn).confirmsPresence)
+    }
+
     func testAChangeAskedByAClientWaitsForThePersonAndIsStoredOnceAllowed() async throws {
         let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
         let log = Lines()

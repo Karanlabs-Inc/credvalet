@@ -6,6 +6,12 @@ import Security
 public protocol MasterKeyProvider: Sendable {
     /// `keychain` or `file`, for display.
     var name: String { get }
+    /// True if the key is kept where other programs running as the same
+    /// user cannot simply read it. False for a key in a file.
+    ///
+    /// A daemon with a guarded key refuses to run with its checks turned
+    /// off: see `Daemon.checkGuards`.
+    var guardsKey: Bool { get }
     /// The stored key, or nil if there is none yet.
     func load() throws -> MasterKey?
     func store(_ key: MasterKey) throws
@@ -39,6 +45,7 @@ extension MasterKeyProvider {
 public struct FileKeyProvider: MasterKeyProvider {
     public let file: URL
     public let name = "file"
+    public let guardsKey = false
 
     public init(file: URL) {
         self.file = file
@@ -75,6 +82,7 @@ public struct KeychainKeyProvider: MasterKeyProvider {
     public let service: String
     public let account: String
     public let name = "keychain"
+    public let guardsKey = true
 
     /// - Parameter vaultPath: distinguishes vaults, so a second profile in
     ///   another directory gets its own key.

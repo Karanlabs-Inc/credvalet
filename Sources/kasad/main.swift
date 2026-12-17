@@ -25,9 +25,12 @@ struct Options {
           --home <dir>           Keep the vault in <dir> (default: $\(Brand.environmentPrefix)_HOME, or
                                  ~/Library/Application Support/\(Brand.name)).
           --approve <mode>       How requests that need a person are answered:
-                                   terminal  ask on this terminal (default when there is one)
+                                   terminal  ask on this terminal (default when there is one).
+                                             With the key in the keychain, a yes is then
+                                             confirmed with Touch ID or the password.
                                    none      refuse them (default otherwise)
-                                   all       approve everything. For tests only.
+                                   all       approve everything. For tests, and only
+                                             together with --insecure-file-key.
           --insecure-file-key    Keep the master key in a file next to the vault instead
                                  of the keychain. Any program running as you can read it.
                                  For development and tests.
@@ -96,10 +99,24 @@ do {
         guard TerminalApprover.isAvailable else {
             throw KasaError.invalid("--approve terminal needs a terminal to ask on")
         }
-        approver = TerminalApprover()
+        // A yes typed on a terminal is one a program can type: whoever
+        // starts the daemon owns its terminal, and an agent can start the
+        // daemon. With a key that the keychain keeps from other programs,
+        // the yes only counts once a fingerprint or the password has
+        // confirmed it.
+        approver = keyProvider.guardsKey
+            ? PresenceBackedApprover(TerminalApprover(), presence: DevicePresence())
+            : TerminalApprover()
     case "none":
         approver = FixedApprover(.none)
     case "all":
+        // The daemon would refuse this as well. Said here in the words of
+        // this program's own options.
+        guard !keyProvider.guardsKey else {
+            throw KasaError.invalid(
+                "--approve all only works together with --insecure-file-key. "
+                + "A vault whose key is in the keychain is never served without asking.")
+        }
         approver = FixedApprover(.all)
         log("warning: every request will be approved without asking. Do not use this with real secrets.")
     case let other:

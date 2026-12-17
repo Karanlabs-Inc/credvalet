@@ -133,6 +133,7 @@ final class Lines: @unchecked Sendable {
 /// person does while the system's dialog is up, and it remembers what it
 /// was asked.
 final class ScriptedPresence: PresenceChecker, @unchecked Sendable {
+    let asksPerson: Bool
     private let lock = NSLock()
     private var answers: [Bool]
     private var holding: Bool
@@ -143,9 +144,13 @@ final class ScriptedPresence: PresenceChecker, @unchecked Sendable {
     ///   - answers: what each check in turn says. Once they run out the
     ///     answer is yes.
     ///   - holding: if true, a check does not answer until `release()`.
-    init(answers: [Bool] = [], holding: Bool = false) {
+    ///   - asksPerson: what the check says of itself. A test's stand-in
+    ///     asks nobody, and says so unless the test is about the other
+    ///     case.
+    init(answers: [Bool] = [], holding: Bool = false, asksPerson: Bool = false) {
         self.answers = answers
         self.holding = holding
+        self.asksPerson = asksPerson
     }
 
     var reasons: [String] { lock.withLock { seenReasons } }

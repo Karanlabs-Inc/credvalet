@@ -57,6 +57,10 @@ final class ApprovalCenter {
 
     var waitingCount: Int { waiting.count }
 
+    /// True if a yes given here was confirmed by something only a person
+    /// can give. False when the presence check is a stand-in.
+    nonisolated let confirmsPresence: Bool
+
     /// Called after the request on screen changes or goes away, so the
     /// panel can follow.
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
@@ -94,6 +98,7 @@ final class ApprovalCenter {
     init(presence: any PresenceChecker, timeout: TimeInterval = ApprovalCenter.defaultTimeout) {
         self.presence = presence
         self.timeout = timeout
+        confirmsPresence = presence.asksPerson
     }
 
     // MARK: What the daemon asks
@@ -256,6 +261,7 @@ final class ApprovalCenter {
 struct AppApprover: Approver {
     let name = "app"
     let center: ApprovalCenter
+    var confirmsPresence: Bool { center.confirmsPresence }
     /// Receives one line when a request arrives and one when it is
     /// answered. Never the action text, which a client wrote.
     var log: @Sendable (String) -> Void = { _ in }

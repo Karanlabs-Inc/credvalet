@@ -5,7 +5,8 @@ import KasaDaemon
 /// How the app sets up the daemon it runs.
 enum DaemonHost {
     /// How the person shows they are there. `--no-presence` takes the
-    /// check away, for development on a machine nobody sits at.
+    /// check away, for development on a machine nobody sits at. The
+    /// daemon accepts that only for a vault whose key is in a file.
     static func presence(for options: LaunchOptions) -> any PresenceChecker {
         options.noPresence ? FixedPresence(present: true) : DevicePresence()
     }

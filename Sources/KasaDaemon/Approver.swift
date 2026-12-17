@@ -85,6 +85,13 @@ public struct SecretPrompt: Sendable {
 public protocol Approver: Sendable {
     /// `app`, `terminal`, `all` or `none`, shown by `kasa status`.
     var name: String { get }
+    /// True if a yes from this approver is one that no program could have
+    /// given: the person confirmed it with the presence check. An approver
+    /// that never says yes qualifies as well.
+    ///
+    /// A daemon whose key is guarded runs with no other kind: see
+    /// `Daemon.checkGuards`.
+    var confirmsPresence: Bool { get }
     func decide(_ request: ApprovalRequest) async -> ApprovalDecision
     /// Returns what the person typed, or nil if they declined.
     func promptForSecret(_ prompt: SecretPrompt) async -> Data?
@@ -106,6 +113,7 @@ public struct FixedApprover: Approver {
     }
 
     public var name: String { answer.rawValue }
+    public var confirmsPresence: Bool { answer == .none }
 
     public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
         switch answer {
@@ -117,14 +125,80 @@ public struct FixedApprover: Approver {
     public func promptForSecret(_ prompt: SecretPrompt) async -> Data? { nil }
 }
 
+/// Follows another approver's yes with the presence check.
+///
+/// For an approver whose yes a program could produce. One that reads from
+/// a terminal is of that kind: whoever starts the daemon owns its
+/// terminal, and an agent can start the daemon. With this around it, the
+/// answer on the terminal says what is wanted and the fingerprint says
+/// who wants it.
+public struct PresenceBackedApprover: Approver {
+    public let base: any Approver
+    public let presence: any PresenceChecker
+
+    public init(_ base: any Approver, presence: any PresenceChecker) {
+        self.base = base
+        self.presence = presence
+    }
+
+    public var name: String { base.name }
+    public var confirmsPresence: Bool { presence.asksPerson || base.confirmsPresence }
+
+    public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
+        let decision = await base.decide(request)
+        guard case .approved = decision else { return decision }
+        do {
+            try await presence.confirm(reason: Self.reason(for: request))
+        } catch {
+            return .denied(reason: "the person was not confirmed to be there (\(KasaError.wrap(error).message))")
+        }
+        return decision
+    }
+
+    /// A typed value is consent to a change, and can replace a secret that
+    /// was there. It is confirmed like any other yes.
+    public func promptForSecret(_ prompt: SecretPrompt) async -> Data? {
+        guard let value = await base.promptForSecret(prompt) else { return nil }
+        do {
+            try await presence.confirm(reason: "store the value entered for \(prompt.ref.path)")
+        } catch {
+            return nil
+        }
+        return value
+    }
+
+    /// What the system's dialog says is being confirmed. Built from the
+    /// names of the records and nothing a client wrote: the dialog is the
+    /// one place a person looks at before touching the sensor.
+    static func reason(for request: ApprovalRequest) -> String {
+        let records: String
+        switch request.records.count {
+        case 0: records = ""
+        case 1, 2: records = request.records.map(\.path).joined(separator: ", ")
+        default: records = "\(request.records[0].path) and \(request.records.count - 1) more"
+        }
+        switch request.kind {
+        case .use:
+            return records.isEmpty ? "approve a request" : "approve the use of \(records)"
+        case .change:
+            return records.isEmpty ? "approve a change to the vault" : "approve a change to \(records)"
+        case .session:
+            return records.isEmpty ? "approve a session" : "approve a session with \(records)"
+        }
+    }
+}
+
 /// Asks on the terminal the daemon was started from.
 ///
 /// The prompt goes to `/dev/tty`, the daemon's own controlling terminal, so
 /// a client cannot answer it through the socket. This is only as good as
-/// the separation between that terminal and the agent: it suits a daemon a
-/// person started by hand in their own window.
+/// the separation between that terminal and the agent, and there is none
+/// if the agent started the daemon. On its own it suits development and a
+/// vault whose key is in a file. For a key in the keychain, `kasad` puts a
+/// `PresenceBackedApprover` around it.
 public final class TerminalApprover: Approver, @unchecked Sendable {
     public let name = "terminal"
+    public let confirmsPresence = false
     /// One prompt at a time, and off the cooperative thread pool: reading
     /// from a terminal blocks for as long as a person takes to answer.
     private let queue = DispatchQueue(label: "kasa.terminal-approver")
