@@ -334,15 +334,63 @@ final class SetupTests: XCTestCase {
         // Gemini's own command wrote its server into the same file, and it is still there.
         XCTAssertEqual(gemini["mcpServers"]?["kasa"]?["command"], "/opt/kasa/bin/kasa")
 
-        // Only a file that was there before is copied: here the one Gemini's command had just made.
+        // Only a file that was there before is copied, and none was. The
+        // settings file Gemini's command had just made is not one.
+        XCTAssertNil(report.backups)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: machine.backups.path))
+    }
+
+    /// Gemini CLI keeps its servers and its hooks in one file, and its own
+    /// command writes that file anew before kasa adds the hook to it.
+    func testAFileAnAgentRewritesIsKeptAsItWasBeforeThat() throws {
+        let mine = "{\n\t// my own notes\n\t\"ui\": {\"theme\": \"GitHub\"},   \"mcpServers\": {\"other\": {\"command\": \"/usr/bin/true\"}}\n}\n"
+        try machine.write(mine, to: ".gemini/settings.json")
+
+        let report = machine.setup().apply(agents: [.gemini], parts: [.mcp])
+        XCTAssertEqual(try outcome(report, .gemini, .mcp).summary, "registered")
+        // The agent's command changed more than one place.
+        XCTAssertNotEqual(machine.read(".gemini/settings.json"), mine)
         XCTAssertEqual(report.backups, machine.backups)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: machine.backups.path), ["gemini-settings.json"])
+        XCTAssertEqual(try String(contentsOf: machine.backups.appendingPathComponent("gemini-settings.json"), encoding: .utf8), mine)
+    }
+
+    func testAFileChangedTwiceIsKeptAsItWasBeforeTheFirstChange() throws {
+        let mine = "{\n  \"ui\": {\"theme\": \"GitHub\"}\n}\n"
+        try machine.write(mine, to: ".gemini/settings.json")
+
+        // The server by Gemini's command, then the hook by kasa.
+        let report = machine.setup().apply(agents: [.gemini])
+        XCTAssertEqual(try outcome(report, .gemini, .mcp).summary, "registered")
+        XCTAssertEqual(try outcome(report, .gemini, .pasteGuard).summary, "added to ~/.gemini/settings.json")
+        XCTAssertEqual(try String(contentsOf: machine.backups.appendingPathComponent("gemini-settings.json"), encoding: .utf8), mine)
+
+        // And on the way out: the copy is the file with both in it.
+        let installed = try XCTUnwrap(machine.read(".gemini/settings.json"))
+        try FileManager.default.removeItem(at: machine.backups)
+        let removed = machine.setup().apply(agents: [.gemini], remove: true)
+        XCTAssertEqual(try outcome(removed, .gemini, .mcp).summary, "removed")
+        XCTAssertEqual(try String(contentsOf: machine.backups.appendingPathComponent("gemini-settings.json"), encoding: .utf8), installed)
+    }
+
+    func testAnAgentsCommandIsNotRunWhenItsFileCannotBeKept() throws {
+        try machine.write("{}\n", to: ".gemini/settings.json")
+        // Something that is not a folder stands where the copies go.
+        try FileManager.default.createDirectory(at: machine.backups.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: machine.backups)
+
+        let report = machine.setup().apply(agents: [.gemini], parts: [.mcp])
+        let outcome = try outcome(report, .gemini, .mcp)
+        XCTAssertEqual(outcome.status, .failed)
+        XCTAssertTrue(outcome.summary.hasPrefix("~/.gemini/settings.json could not be copied before `gemini mcp add"), outcome.summary)
+        XCTAssertEqual(machine.changes, [], "the command would have changed a file that was not kept")
+        XCTAssertEqual(machine.read(".gemini/settings.json"), "{}\n")
     }
 
     func testASecondRunChangesNothing() throws {
         _ = machine.setup().apply(agents: agents)
         let before = machine.snapshot()
-        try FileManager.default.removeItem(at: machine.backups)
+        // Nothing was there before the first run, so it kept nothing.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: machine.backups.path))
         machine.forget()
 
         let report = machine.setup().apply(agents: agents)

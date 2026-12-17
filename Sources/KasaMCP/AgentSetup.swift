@@ -146,8 +146,9 @@ public struct AgentSetup: Sendable {
     private struct Run {
         var dryRun: Bool
         var report = Report()
-        /// Files copied already, so that a file changed twice is kept as
-        /// it was before the first change.
+        /// Files seen to already, so that a file changed twice is kept as
+        /// it was before the first change, and a file made in this run is
+        /// not kept at all.
         var copied: Set<String> = []
     }
 
@@ -236,6 +237,7 @@ public struct AgentSetup: Sendable {
             case .ours: break
             }
             if run.dryRun { return outcome(.changed, "would run: \(byHand)") }
+            if let failure = keepServerFile(of: agent, before: byHand, run: &run) { return outcome(.failed, failure.summary, failure.details) }
             let result = environment.run([program] + removeArguments(agent))
             return result.status == 0 ? outcome(.changed, "removed") : outcome(.failed, "`\(byHand)` failed", Self.lines(of: result.output))
         }
@@ -251,12 +253,35 @@ public struct AgentSetup: Sendable {
             break
         }
         if run.dryRun { return outcome(.changed, "would run: \(byHand)") }
+        if let failure = keepServerFile(of: agent, before: byHand, run: &run) { return outcome(.failed, failure.summary, failure.details) }
         // Claude Code refuses to add a name it has. The others replace it.
         if agent == .claude, case .ours = existing {
             _ = environment.run([program] + removeArguments(agent))
         }
         let result = environment.run([program] + addArguments(agent))
         return result.status == 0 ? outcome(.changed, "registered") : outcome(.failed, "`\(byHand)` failed", Self.lines(of: result.output))
+    }
+
+    /// Keeps the file an agent lists its servers in, before the agent's
+    /// own command writes to it. Returns what went wrong, if the file
+    /// could not be kept: the command is then not run.
+    ///
+    /// Only where that file is one kasa changes as well, as with Gemini
+    /// CLI, whose servers and hooks share a settings file. Its command
+    /// writes the whole file anew, in its own order and spacing. A copy
+    /// taken afterwards, when kasa adds the hook, would not be the file as
+    /// the person had it. A file that only the agent ever writes, such as
+    /// the one Claude Code keeps its state in, is the agent's to look
+    /// after: it changes all the time, and a copy of it here would be one
+    /// more place for whatever it holds.
+    private func keepServerFile(of agent: Agent, before command: String, run: inout Run) -> (summary: String, details: [String])? {
+        guard let file = locations.serverFile(agent), file == locations.hookFile(agent) else { return nil }
+        do {
+            try keep(file.resolvingSymlinksInPath(), named: "\(agent.rawValue)-\(file.lastPathComponent)", run: &run)
+            return nil
+        } catch {
+            return ("\(locations.shown(file)) could not be copied before `\(command)` changes it", [error.localizedDescription])
+        }
     }
 
     /// The last few lines a program printed, without its colours and
@@ -438,11 +463,7 @@ public struct AgentSetup: Sendable {
         }
 
         do {
-            if current != nil, !run.copied.contains(target.path) {
-                try copy(target, named: "\(agent.rawValue)-\(file.lastPathComponent)")
-                run.copied.insert(target.path)
-                run.report.backups = environment.backups
-            }
+            try keep(target, named: "\(agent.rawValue)-\(file.lastPathComponent)", run: &run)
             if let result {
                 try write(result, to: target)
             } else {
@@ -452,6 +473,20 @@ public struct AgentSetup: Sendable {
             return outcome(.failed, "\(shown) could not be changed", [error.localizedDescription])
         }
         return outcome(.changed, "\(verbs.done) \(shown)")
+    }
+
+    /// Keeps a file as it is now, the first time this run comes to it.
+    ///
+    /// A file that is not there has nothing to keep. It is remembered all
+    /// the same: whatever a later step finds in its place was made in this
+    /// run, and is not what the person had.
+    private func keep(_ file: URL, named name: String, run: inout Run) throws {
+        guard !run.copied.contains(file.path) else { return }
+        if FileManager.default.fileExists(atPath: file.path) {
+            try copy(file, named: name)
+            run.report.backups = environment.backups
+        }
+        run.copied.insert(file.path)
     }
 
     private func copy(_ file: URL, named name: String) throws {
