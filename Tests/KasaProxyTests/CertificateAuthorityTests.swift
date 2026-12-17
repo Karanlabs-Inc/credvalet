@@ -325,6 +325,10 @@ final class ProxyHostTests: XCTestCase {
             "example.com", "example.com:", "example.com:0", "example.com:65536", "example.com:443x", "example.com:-1",
             "example.com:+443", "example.com:123456", ":443", "::1:443", "[::1", "[::1]443", "[example.com]:443",
             "[127.0.0.1]:443", "user@example.com:443", "example.com:443/path", "example.com:443:443", " example.com:443",
+            // Nothing outside ASCII, wherever it is put: after a bracket or
+            // a colon a combining mark makes one Swift character of the two.
+            "example.com:\u{0301}443", "example.com\u{0301}:443", "[\u{0301}::1]:443", "[::1]\u{0301}:443",
+            "[::1]:\u{0301}443", "exam\u{212A}le.com:443", "example.com:44\u{0663}",
         ]
         for authority in refused {
             XCTAssertNil(ProxyTarget(authority: authority, defaultPort: nil), "\(authority.debugDescription) must be refused")

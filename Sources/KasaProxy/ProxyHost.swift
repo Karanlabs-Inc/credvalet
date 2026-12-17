@@ -140,34 +140,38 @@ struct ProxyTarget: Hashable, Sendable {
     /// same forms without a port. Anything else (user info, a path, an
     /// unbracketed IPv6 address, an empty or out-of-range port) is refused.
     init?(authority: String, defaultPort: Int?) {
-        let hostText: Substring
-        let portText: Substring?
+        // Taken apart on bytes, like everything that is read off the wire:
+        // to Swift a bracket or a colon followed by a combining mark is a
+        // character of its own.
+        let bytes = Array(authority.utf8)
+        let bracketed = bytes.first == UInt8(ascii: "[")
+        let hostBytes: ArraySlice<UInt8>
+        let portBytes: ArraySlice<UInt8>?
 
-        if authority.hasPrefix("[") {
-            guard let close = authority.firstIndex(of: "]") else { return nil }
-            hostText = authority[authority.index(after: authority.startIndex)..<close]
-            let rest = authority[authority.index(after: close)...]
+        if bracketed {
+            guard let close = bytes.firstIndex(of: UInt8(ascii: "]")) else { return nil }
+            hostBytes = bytes[1..<close]
+            let rest = bytes[(close + 1)...]
             if rest.isEmpty {
-                portText = nil
+                portBytes = nil
             } else {
-                guard rest.hasPrefix(":") else { return nil }
-                portText = rest.dropFirst()
+                guard rest.first == UInt8(ascii: ":") else { return nil }
+                portBytes = rest.dropFirst()
             }
-            guard hostText.contains(":") else { return nil }
-        } else if let colon = authority.firstIndex(of: ":") {
-            hostText = authority[..<colon]
-            portText = authority[authority.index(after: colon)...]
+            guard hostBytes.contains(UInt8(ascii: ":")) else { return nil }
+        } else if let colon = bytes.firstIndex(of: UInt8(ascii: ":")) {
+            hostBytes = bytes[..<colon]
+            portBytes = bytes[(colon + 1)...]
         } else {
-            hostText = authority[...]
-            portText = nil
+            hostBytes = bytes[...]
+            portBytes = nil
         }
 
         let port: Int
-        if let portText {
-            let digits = Array(portText.utf8)
-            guard (1...5).contains(digits.count),
-                digits.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }),
-                let value = Int(String(portText)), (1...65535).contains(value)
+        if let portBytes {
+            guard (1...5).contains(portBytes.count),
+                portBytes.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }),
+                let value = Int(String(decoding: portBytes, as: UTF8.self)), (1...65535).contains(value)
             else { return nil }
             port = value
         } else {
@@ -175,12 +179,12 @@ struct ProxyTarget: Hashable, Sendable {
             port = defaultPort
         }
 
-        guard let host = ProxyHost(String(hostText)) else { return nil }
+        guard let host = ProxyHost(String(decoding: hostBytes, as: UTF8.self)) else { return nil }
         // An address in brackets must be IPv6, and IPv6 must be in brackets.
         if case .ipv6 = host.kind {
-            guard authority.hasPrefix("[") else { return nil }
+            guard bracketed else { return nil }
         } else {
-            guard !authority.hasPrefix("[") else { return nil }
+            guard !bracketed else { return nil }
         }
         self.host = host
         self.port = port
