@@ -252,6 +252,9 @@ kasa stopped this message: it has what looks like a secret in it.
 It was not sent to the model. To use the secret without the model seeing it:
   1. Copy it and run:  kasa add <app>/<name> --clipboard
   2. Send your message again with the name in place of the secret: kasa://<app>/<name>
+
+Your agent may still keep what you typed in its history files. If the secret is real, think about replacing it.
+Not a secret? Send the message again with kasa-allow as its first or last word.
 ```
 
 ## The app
