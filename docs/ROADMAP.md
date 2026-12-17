@@ -1,0 +1,76 @@
+# Roadmap
+
+Where kasa is, and what comes next. Nothing here is a promise or a date.
+
+## What exists today
+
+Version 0.1, macOS only, built from source.
+
+- **The vault.** API keys, tokens, logins, recovery codes, SSH keys,
+  private keys, servers and free notes, grouped by project, service and
+  environment. Encrypted on disk. A level per record: open, standard,
+  strict or closed to agents.
+- **Using a secret without holding it.** `kasa http` makes the request.
+  `kasa run` starts a command behind a proxy that swaps a placeholder for
+  the key on the way to the key's own service. `kasa ssh` and
+  `kasa git-signing` sign with keys that stay in the vault.
+- **Using a secret inside a program**, when nothing else will do: the
+  value goes into the command's environment and is masked in its output.
+- **Approvals.** A person approves a use once, for a while, or every time.
+  Sessions grant what a long task needs in one question. Rules allow, ask
+  about, block or rate-limit requests by method and path, per record or
+  for everything.
+- **Bringing secrets in.** `.env` import with a manifest that is safe to
+  commit, saving from the clipboard, and a prompt the person types into,
+  so a new key never passes through an agent.
+- **For agents.** An MCP server, a setup command that writes rules and
+  settings for the agents it finds, and a hook that stops a pasted key
+  from entering a conversation.
+- **For people.** A menu bar app to search, copy, edit and approve, with
+  Touch ID. An audit log that shows who used what and notices tampering.
+
+## Next
+
+Roughly in this order.
+
+1. **A release you can install.** A signed and notarized app with the
+   hardened runtime, a Homebrew cask, start at login. Until this exists the
+   protection of the master key is not what [SECURITY.md](../SECURITY.md)
+   describes for release builds.
+2. **Verification on a release build.** Keychain access lists, Touch ID
+   and the approval window have been built against documentation and
+   tested with stand-ins. They need to be checked on the real thing.
+3. **A command line tool that knows its daemon.** Before it sends a new
+   secret, check the code signature of the process on the other end of
+   the socket.
+4. **Commands started by the daemon.** Tell the person when the program
+   asking runs in a sandbox, and stop macOS from attributing started
+   commands to Kasa for privacy permissions.
+5. **SSH approvals that name the server.** Use OpenSSH's host-bound
+   signatures and the known hosts of a server record, so that "log in as
+   root" becomes "log in to web1 as root".
+6. **Go programs behind the proxy.** They ignore the certificate file. The
+   options are a per-user trust setting for kasa's certificate authority,
+   which every program would then trust, or better support for the tools
+   people actually use. This needs a decision, not only code.
+7. **Rules that see more.** Query parameters in rules and prompts. Body
+   matching for JSON requests where it can be done without buffering.
+8. **HTTP/2** in the proxy.
+
+## Later
+
+- OAuth connections: kasa holds the refresh token and hands out nothing.
+- A Linux daemon and proxy, for agents that run on servers, in sandboxes
+  and in CI.
+- Other places to keep secrets: 1Password and Bitwarden as backends.
+- Database connections that do not expose the password.
+- Libraries for programs that want to ask kasa directly, and a local HTTP
+  API.
+- Browser autofill, a browser extension, email aliases.
+- Moving a vault to another Mac as one encrypted file.
+
+## Not planned
+
+- Team features: shared vaults, roles, single sign-on. kasa is one
+  person's vault on one person's machine.
+- A hosted service. Your keys do not leave your Mac.
