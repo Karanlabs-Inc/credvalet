@@ -1,0 +1,313 @@
+import XCTest
+import KasaCore
+@testable import KasaDaemon
+@testable import kasa
+
+/// SSH keys in the vault, used through the daemon's agent by the real
+/// `ssh-add`, `ssh-keygen` and `git`. Every key here is made for the test
+/// and thrown away with it.
+final class SSHTests: XCTestCase {
+    private var harness: Harness!
+    private var scratch: URL!
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/ssh-keygen"), "needs ssh-keygen")
+        harness = try Harness(sshAgent: true)
+        scratch = harness.home.appendingPathComponent("scratch")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        harness?.stop()
+    }
+
+    private var socket: String { harness.paths.sshAgentSocket.path }
+
+    /// Runs a tool with nothing of the person's in its environment.
+    @discardableResult
+    private func tool(
+        _ path: String, _ arguments: [String], environment: [String: String] = [:], input: String? = nil,
+        directory: URL? = nil
+    ) throws -> (status: Int32, output: String, error: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        var merged = [
+            "PATH": "/usr/bin:/bin", "HOME": scratch.path, "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C",
+        ]
+        for (name, value) in environment { merged[name] = value }
+        process.environment = merged
+        process.currentDirectoryURL = directory ?? scratch
+        let stdin = Foundation.Pipe(), stdout = Foundation.Pipe(), stderr = Foundation.Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+        if let input { stdin.fileHandleForWriting.write(Data(input.utf8)) }
+        stdin.fileHandleForWriting.closeFile()
+        let output = stdout.fileHandleForReading.readDataToEndOfFile()
+        let error = stderr.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: output, as: UTF8.self), String(decoding: error, as: UTF8.self))
+    }
+
+    /// Adds a key generated in the vault and returns its public key line.
+    private func generate(_ ref: String, level: SecurityLevel? = nil) throws -> String {
+        let info = try harness.call(Add(
+            record: RecordDraft(ref: try Ref(ref), level: level),
+            secrets: [SecretInput(field: "privateKey", source: .generateSSHKey)]))
+        return try XCTUnwrap(info.fields.first { $0.name == "publicKey" }?.value)
+    }
+
+    // MARK: Keys as records
+
+    func testAGeneratedKeyStaysInTheVault() throws {
+        let publicKey = try generate("keys/server")
+        XCTAssertTrue(publicKey.hasPrefix("ssh-ed25519 "))
+        let record = try harness.call(Describe(ref: try Ref("keys/server")))
+        XCTAssertEqual(record.kind, .sshKey)
+        XCTAssertFalse(record.allowEnvironment)
+        XCTAssertEqual(record.uses, ["ssh"])
+        XCTAssertTrue(try XCTUnwrap(record.fields.first { $0.name == "fingerprint" }?.value).hasPrefix("SHA256:"))
+        XCTAssertNil(record.fields.first { $0.name == "privateKey" }?.value)
+        // The person was told what kind of thing they were adding.
+        XCTAssertTrue(harness.approver.requests[0].details.contains { $0.contains("stays in the vault") })
+
+        // It is not something a program can be handed.
+        let message = assertFails(.denied) {
+            try harness.run(["/bin/sh", "-c", "true"], bindings: ["K": "keys/server#privateKey"])
+        }
+        XCTAssertTrue(message.contains("may not be handed to a program"), message)
+        XCTAssertTrue(message.contains("\(Brand.cli) ssh"), message)
+    }
+
+    func testAnExistingKeyIsCheckedAndItsPublicHalfIsDerived() throws {
+        let file = scratch.appendingPathComponent("id_test").path
+        XCTAssertEqual(try tool("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", file]).status, 0)
+        let privateKey = try Data(contentsOf: URL(fileURLWithPath: file))
+        let expected = try String(contentsOfFile: file + ".pub", encoding: .utf8).split(separator: " ").prefix(2).joined(separator: " ")
+
+        let info = try harness.call(Add(
+            record: RecordDraft(ref: try Ref("keys/existing"), kind: .sshKey),
+            secrets: [SecretInput(value: privateKey)]))
+        let stored = try XCTUnwrap(info.fields.first { $0.name == "publicKey" }?.value)
+        XCTAssertEqual(stored.split(separator: " ").prefix(2).joined(separator: " "), expected)
+
+        // Replacing the key replaces its public half with it.
+        let other = scratch.appendingPathComponent("id_other").path
+        XCTAssertEqual(try tool("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", other]).status, 0)
+        let replaced = try harness.call(SetSecret(
+            ref: try Ref("keys/existing"), secret: SecretInput(value: try Data(contentsOf: URL(fileURLWithPath: other)))))
+        XCTAssertNotEqual(replaced.fields.first { $0.name == "publicKey" }?.value, stored)
+    }
+
+    func testWhatIsNotAUsableKeyIsRefusedWithoutBeingQuoted() throws {
+        let file = scratch.appendingPathComponent("id_locked").path
+        XCTAssertEqual(try tool("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "made-up passphrase", "-f", file]).status, 0)
+        let locked = assertFails(.invalid) {
+            try harness.call(Add(
+                record: RecordDraft(ref: try Ref("keys/locked"), kind: .sshKey),
+                secrets: [SecretInput(value: try Data(contentsOf: URL(fileURLWithPath: file)))]))
+        }
+        XCTAssertTrue(locked.contains("passphrase"), locked)
+
+        let pasted = "sk-test-FAKE-pasted-into-the-wrong-box"
+        let wrong = assertFails(.invalid) {
+            try harness.call(Add(
+                record: RecordDraft(ref: try Ref("keys/wrong"), kind: .sshKey),
+                secrets: [SecretInput(value: Data(pasted.utf8))]))
+        }
+        XCTAssertFalse(wrong.contains("FAKE"), wrong)
+        XCTAssertTrue(try harness.call(Find()).records.isEmpty)
+    }
+
+    // MARK: The agent
+
+    func testTheAgentListsKeysAClientMaySee() throws {
+        let visible = try generate("keys/visible")
+        _ = try generate("keys/hidden", level: .offLimits)
+        try harness.add("demo/not-a-key")
+
+        let listed = try tool("/usr/bin/ssh-add", ["-L"], environment: ["SSH_AUTH_SOCK": socket])
+        XCTAssertEqual(listed.status, 0, listed.error)
+        let lines = listed.output.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines[0].hasPrefix(visible.split(separator: " ").prefix(2).joined(separator: " ")))
+        XCTAssertTrue(lines[0].hasSuffix("\(Brand.name):keys/visible"))
+    }
+
+    func testSigningAsksAndTheSignatureVerifies() throws {
+        let publicKey = try generate("keys/signing")
+        try signAndVerify(publicKey: publicKey, namespace: "file")
+
+        let request = try XCTUnwrap(harness.approver.requests.last)
+        XCTAssertEqual(request.kind, .use)
+        XCTAssertEqual(request.action, "sign a file with the SSH key keys/signing")
+        XCTAssertFalse(request.handsOver)
+        XCTAssertTrue(request.details.contains { $0.hasPrefix("asked by: ") && $0.contains("ssh-keygen") })
+        let entry = try XCTUnwrap(try harness.call(ReadAudit(limit: 1)).entries.last)
+        XCTAssertEqual(entry.operation, "ssh")
+        XCTAssertEqual(entry.records, ["keys/signing"])
+    }
+
+    func testARefusalMeansNoSignature() throws {
+        let publicKey = try generate("keys/signing")
+        harness.approver.denyAll()
+        let message = scratch.appendingPathComponent("message.txt")
+        try "hello".write(to: message, atomically: true, encoding: .utf8)
+        let key = scratch.appendingPathComponent("signing.pub")
+        try (publicKey + "\n").write(to: key, atomically: true, encoding: .utf8)
+        let signed = try tool(
+            "/usr/bin/ssh-keygen", ["-Y", "sign", "-n", "file", "-U", "-f", key.path, message.path],
+            environment: ["SSH_AUTH_SOCK": socket])
+        XCTAssertNotEqual(signed.status, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: message.path + ".sig"))
+        XCTAssertEqual(try harness.call(ReadAudit(limit: 1)).entries.last?.outcome, .denied)
+    }
+
+    func testAStrictKeyAsksEveryTime() throws {
+        let publicKey = try generate("keys/careful", level: .strict)
+        harness.approver.forget()
+        try signAndVerify(publicKey: publicKey, namespace: "file")
+        try signAndVerify(publicKey: publicKey, namespace: "file")
+        XCTAssertEqual(harness.approver.requests.count, 2)
+        XCTAssertTrue(harness.approver.requests.allSatisfy { !$0.rememberable })
+    }
+
+    func testOnlyLoginsAndFileSignaturesAreSigned() throws {
+        let publicKey = try generate("keys/signing")
+        harness.approver.forget()
+        let blob = try XCTUnwrap(Data(base64Encoded: String(publicKey.split(separator: " ")[1])))
+
+        // An agent "sign request" for bytes that are neither.
+        func string(_ data: Data) -> Data {
+            var length = UInt32(data.count).bigEndian
+            return Data(bytes: &length, count: 4) + data
+        }
+        var body = Data([13]) + string(blob) + string(Data("pay 100 to mallory".utf8))
+        body += Data([0, 0, 0, 0])
+        let descriptor = try UnixSocket.connect(to: socket)
+        defer { close(descriptor) }
+        try Wire.writeAll(string(body), to: descriptor)
+        var reply = [UInt8](repeating: 0, count: 5)
+        XCTAssertEqual(read(descriptor, &reply, 5), 5)
+        // SSH_AGENT_FAILURE, and nobody was bothered with a prompt.
+        XCTAssertEqual(reply, [0, 0, 0, 1, 5])
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+    }
+
+    func testWhatASignatureIsForIsReadFromTheRequest() {
+        func string(_ text: String) -> Data {
+            var length = UInt32(text.utf8.count).bigEndian
+            return Data(bytes: &length, count: 4) + Data(text.utf8)
+        }
+        let session = string("0123456789abcdef0123456789abcdef")
+        let key = string("key-blob")
+        let login = session + Data([50]) + string("deploy") + string("ssh-connection") + string("publickey")
+            + Data([1]) + string("ssh-ed25519") + key
+        XCTAssertEqual(SSHSigningPurpose(login), .login(user: "deploy"))
+        XCTAssertEqual(SSHSigningPurpose(login)?.description, "log in over SSH as 'deploy'")
+
+        let bound = session + Data([50]) + string("root") + string("ssh-connection")
+            + string("publickey-hostbound-v00@openssh.com") + Data([1]) + string("ssh-ed25519") + key + string("host-key")
+        XCTAssertEqual(SSHSigningPurpose(bound), .login(user: "root"))
+
+        let hash = string(String(repeating: "h", count: 64))
+        let commit = Data("SSHSIG".utf8) + string("git") + string("") + string("sha512") + hash
+        XCTAssertEqual(SSHSigningPurpose(commit), .signature(namespace: "git"))
+        XCTAssertEqual(SSHSigningPurpose(commit)?.description, "sign a git commit or tag")
+
+        // Anything else has no purpose the daemon can name.
+        XCTAssertNil(SSHSigningPurpose(Data("anything".utf8)))
+        XCTAssertNil(SSHSigningPurpose(login + Data([0])))
+        XCTAssertNil(SSHSigningPurpose(session + Data([50]) + string("root") + string("other-service")
+            + string("publickey") + Data([1]) + string("ssh-ed25519") + key))
+        XCTAssertNil(SSHSigningPurpose(Data("SSHSIG".utf8) + string("") + string("") + string("sha512") + hash))
+        XCTAssertNil(SSHSigningPurpose(Data()))
+    }
+
+    // MARK: Servers and git
+
+    func testAServerRecordBecomesAnSSHCommand() throws {
+        let publicKey = try generate("keys/hetzner")
+        _ = try harness.call(Add(record: RecordDraft(
+            ref: try Ref("hetzner/web1"), kind: .server,
+            fields: ["host": "203.0.113.7", "user": "deploy", "port": "2222", "key": "kasa://keys/hetzner"])))
+        let server = try Ref("hetzner/web1")
+        let info = try harness.call(SSHInfo(ref: server))
+        XCTAssertEqual(info.host, "203.0.113.7")
+        XCTAssertEqual(info.keyRef, try Ref("keys/hetzner"))
+        XCTAssertEqual(info.publicKey, publicKey)
+        XCTAssertEqual(info.agentSocket, socket)
+
+        setenv("KASA_HOME", harness.home.path, 1)
+        defer { unsetenv("KASA_HOME") }
+        let arguments = try SSHCommand.arguments(for: info, rest: ["-v", "--", "uptime"], ref: server)
+        XCTAssertEqual(Array(arguments.prefix(5)), ["ssh", "-o", "IdentityAgent=\(socket)", "-o", "IdentitiesOnly=yes"])
+        XCTAssertEqual(Array(arguments.suffix(5)), ["-p", "2222", "-v", "deploy@203.0.113.7", "uptime"])
+        // The file ssh is pointed at holds the public key only.
+        let keyFile = arguments[arguments.firstIndex(of: "-i")! + 1]
+        XCTAssertEqual(try String(contentsOfFile: keyFile, encoding: .utf8), publicKey + "\n")
+
+        // A key on its own needs to be told where to go.
+        let key = try Ref("keys/hetzner")
+        let alone = try harness.call(SSHInfo(ref: key))
+        XCTAssertEqual(alone.host, "")
+        XCTAssertEqual(try SSHCommand.arguments(for: alone, rest: ["root@198.51.100.4"], ref: key).last, "root@198.51.100.4")
+        assertFails(.invalid) { try SSHCommand.arguments(for: alone, rest: [], ref: key) }
+        assertFails(.invalid) { try harness.call(SSHInfo(ref: try Ref(try harness.add("demo/api").ref.path))) }
+    }
+
+    func testGitSignsACommitWithAKeyItNeverHolds() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/git"), "needs git")
+        let publicKey = try generate("keys/commits")
+        harness.approver.forget()
+
+        let helper = harness.home.appendingPathComponent("bin/git-sign")
+        try GitSigningCommand.writeHelper(agentSocket: socket, to: helper)
+        let repository = scratch.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+        func git(_ arguments: [String]) throws -> (status: Int32, output: String, error: String) {
+            try tool("/usr/bin/git", arguments, directory: repository)
+        }
+        XCTAssertEqual(try git(["init", "-q"]).status, 0)
+        for (name, value) in GitSigningCommand.settings(publicKey: publicKey, helper: helper.path)
+            + [("user.name", "Test"), ("user.email", "test@example.com")] {
+            XCTAssertEqual(try git(["config", "--local", name, value]).status, 0)
+        }
+        try "hello\n".write(to: repository.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try git(["add", "file.txt"]).status, 0)
+        let commit = try git(["commit", "-q", "-m", "signed"])
+        XCTAssertEqual(commit.status, 0, commit.error)
+
+        XCTAssertEqual(harness.approver.requests.last?.action, "sign a git commit or tag with the SSH key keys/commits")
+
+        // git itself accepts the signature as made by that key.
+        let signers = scratch.appendingPathComponent("allowed_signers")
+        try "test@example.com \(publicKey)\n".write(to: signers, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try git(["config", "--local", "gpg.ssh.allowedSignersFile", signers.path]).status, 0)
+        let verified = try git(["verify-commit", "HEAD"])
+        XCTAssertEqual(verified.status, 0, verified.error)
+        XCTAssertTrue((verified.output + verified.error).contains("Good \"git\" signature"), verified.error)
+    }
+
+    private func signAndVerify(publicKey: String, namespace: String) throws {
+        let message = scratch.appendingPathComponent("message-\(UUID().uuidString.prefix(6)).txt")
+        try "hello".write(to: message, atomically: true, encoding: .utf8)
+        let key = scratch.appendingPathComponent("signing.pub")
+        try (publicKey + "\n").write(to: key, atomically: true, encoding: .utf8)
+        let signed = try tool(
+            "/usr/bin/ssh-keygen", ["-Y", "sign", "-n", namespace, "-U", "-f", key.path, message.path],
+            environment: ["SSH_AUTH_SOCK": socket])
+        XCTAssertEqual(signed.status, 0, signed.error)
+
+        let signers = scratch.appendingPathComponent("allowed_signers")
+        try "someone@example.com \(publicKey)\n".write(to: signers, atomically: true, encoding: .utf8)
+        let verified = try tool(
+            "/usr/bin/ssh-keygen",
+            ["-Y", "verify", "-f", signers.path, "-I", "someone@example.com", "-n", namespace, "-s", message.path + ".sig"],
+            input: "hello")
+        XCTAssertEqual(verified.status, 0, verified.output + verified.error)
+    }
+}
