@@ -17,6 +17,8 @@ import Foundation
 ///   message of no bytes, is disconnected.
 /// - Bytes from the socket are never trusted: malformed requests are
 ///   answered with failure and cannot crash the server.
+/// - The comment of a listed key is one line, so that a label cannot add a
+///   line to the output of `ssh-add -L`.
 /// - A slow or silent client, and a backend call that takes long, hold up
 ///   nobody else.
 ///

@@ -107,6 +107,22 @@ final class SSHAgentProtocolTests: XCTestCase {
             ])
     }
 
+    func testListedCommentsAreOneLine() throws {
+        let identities = [
+            SSHAgentIdentity(publicKeyBlob: Data([1]), comment: " label\nssh-ed25519 AAAA another\r\n"),
+            SSHAgentIdentity(publicKeyBlob: Data([2]), comment: "tab\tnul\u{0}separator\u{2028}end"),
+            SSHAgentIdentity(publicKeyBlob: Data([3]), comment: "anahtar 🔑 şifre"),
+        ]
+        let reply = SSHAgentReply.identities(identities, maximumLength: maximum)
+        XCTAssertEqual(reply[4], SSHAgentMessage.identitiesAnswer)
+        XCTAssertEqual(Array(reply.prefix(4)), [0, 0, 0, UInt8(reply.count - 4)])
+        let listed = try AgentMessages.identities(in: Data(reply.dropFirst(5)))
+        XCTAssertEqual(listed.map(\.publicKeyBlob), [Data([1]), Data([2]), Data([3])])
+        XCTAssertEqual(
+            listed.map(\.comment),
+            ["label ssh-ed25519 AAAA another", "tab nul separator end", "anahtar 🔑 şifre"])
+    }
+
     func testIdentitiesThatDoNotFitBecomeAFailure() {
         // type, count, two length prefixes: 13 bytes around the contents.
         let fits = [SSHAgentIdentity(publicKeyBlob: Data(count: 100), comment: String(repeating: "c", count: 1000 - 113))]

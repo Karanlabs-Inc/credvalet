@@ -121,6 +121,27 @@ final class SSHAgentToolTests: XCTestCase {
         XCTAssertTrue((listed.standardOutput + listed.standardError).contains("no identities"))
     }
 
+    /// `ssh-add -L` prints comments as they are, and its output is what
+    /// `ssh-copy-id` installs on servers. A label must not be able to add a
+    /// line, and with it a key, to that output.
+    func testCommentCannotAddALineToTheList() throws {
+        let other = SSHPrivateKey.generateEd25519(comment: "")
+        let smuggled = SSHPrivateKey.generateEd25519(comment: "smuggled")
+        backend.setExtraIdentities([
+            SSHAgentIdentity(
+                publicKeyBlob: other.publicKeyBlob,
+                comment: "label\n\(smuggled.authorizedKey)\r\nand more")
+        ])
+        let listed = try sshAdd(["-L"])
+        XCTAssertTrue(listed.succeeded, listed.standardError)
+        let lines = listed.standardOutput.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, keys.count + 1)
+        XCTAssertEqual(Array(lines.dropLast()), keys.map(\.authorizedKey))
+        XCTAssertEqual(
+            lines.last, "\(other.authorizedKey) label \(smuggled.authorizedKey)  and more")
+        XCTAssertFalse(lines.contains { $0.hasPrefix(smuggled.authorizedKey) })
+    }
+
     // MARK: Signing
 
     func testSSHKeygenSignsThroughTheAgent() throws {

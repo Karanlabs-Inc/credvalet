@@ -71,14 +71,16 @@ enum SSHAgentReply {
     /// `SSH_AGENT_FAILURE`. Says nothing about the reason.
     static let failure: [UInt8] = [0, 0, 0, 1, SSHAgentMessage.failure]
 
-    /// `SSH_AGENT_IDENTITIES_ANSWER` listing `identities`.
+    /// `SSH_AGENT_IDENTITIES_ANSWER` listing `identities`. Each comment is
+    /// sent as a single line.
     ///
     /// Clients refuse replies above their own message limit, and a partial
     /// list would hide keys without saying so. A list that does not fit is
     /// therefore answered with failure.
     static func identities(_ identities: [SSHAgentIdentity], maximumLength: Int) -> [UInt8] {
         // The size is added up before anything is copied, so that a backend
-        // returning something huge costs nothing.
+        // returning something huge costs nothing. Putting a comment on one
+        // line never makes it longer, so this is an upper bound.
         var length = 1 + 4
         for identity in identities {
             let fields = [identity.publicKeyBlob.count, identity.comment.utf8.count]
@@ -90,19 +92,26 @@ enum SSHAgentReply {
                 length = sum
             }
         }
-        guard length <= maximumLength, let messageLength = UInt32(exactly: length),
-            let count = UInt32(exactly: identities.count)
-        else {
+        guard length <= maximumLength, let count = UInt32(exactly: identities.count) else {
+            return failure
+        }
+        var body = SSHWireWriter()
+        body.writeByte(SSHAgentMessage.identitiesAnswer)
+        body.writeUInt32(count)
+        for identity in identities {
+            body.writeString(identity.publicKeyBlob)
+            // One line, whatever the backend passed. `ssh-add -L` prints the
+            // comment as it is, and its output is what `ssh-copy-id` appends
+            // to authorized_keys: a line break in a comment would be a way
+            // to add a key there.
+            body.writeText(SSHKeyComment.singleLine(identity.comment))
+        }
+        guard let messageLength = UInt32(exactly: body.count) else {
             return failure
         }
         var writer = SSHWireWriter()
         writer.writeUInt32(messageLength)
-        writer.writeByte(SSHAgentMessage.identitiesAnswer)
-        writer.writeUInt32(count)
-        for identity in identities {
-            writer.writeString(identity.publicKeyBlob)
-            writer.writeText(identity.comment)
-        }
+        writer.writeBytes(body.bytes)
         return writer.bytes
     }
 

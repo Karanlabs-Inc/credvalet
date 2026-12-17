@@ -22,6 +22,9 @@ public struct SSHAgentIdentity: Sendable {
     /// The public key in SSH wire format.
     public let publicKeyBlob: Data
     /// The label shown next to the key, for example by `ssh-add -l`.
+    ///
+    /// The server lists it as a single line: line breaks and other control
+    /// characters are sent as spaces.
     public let comment: String
 
     /// Creates an identity from a public key blob, such as
