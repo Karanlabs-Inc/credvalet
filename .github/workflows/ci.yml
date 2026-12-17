@@ -15,11 +15,20 @@ concurrency:
 jobs:
   test:
     name: Build and test
-    runs-on: macos-15
+    # xcode-27 is one of GitHub's own hosted images, not a runner of ours:
+    # the one with Xcode 27, the toolchain kasa is built and tested with.
+    # The packages pinned in Package.resolved need Swift 6.2, which the
+    # default Xcode of the macos-15 image does not have.
+    runs-on: xcode-27
+    # A test that hangs must not run for the six hours a job gets by default.
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Show toolchain
-        run: swift --version
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
       - name: Build
         run: swift build
       - name: Test
