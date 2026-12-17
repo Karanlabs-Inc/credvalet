@@ -44,7 +44,9 @@ let package = Package(
         // The service that owns the vault: socket server, brokers, approvals.
         .target(name: "KasaDaemon", dependencies: ["KasaCore", "KasaSSH", "KasaProxy"]),
 
-        // Model Context Protocol server, a thin client of the daemon.
+        // What connects agents to the vault: the Model Context Protocol
+        // server, the setup that teaches agents to use it, and their hooks.
+        // A client of the daemon, like the command line tool.
         .target(name: "KasaMCP", dependencies: ["KasaCore"]),
 
         // `kasa`: the command-line door used by people and agents.
@@ -61,7 +63,7 @@ let package = Package(
         .executableTarget(name: "kasad", dependencies: ["KasaDaemon"]),
 
         // Menu bar app. Hosts the daemon in-process and owns the UI.
-        .executableTarget(name: "KasaApp", dependencies: ["KasaDaemon"]),
+        .executableTarget(name: "KasaApp", dependencies: ["KasaCore", "KasaDaemon"]),
 
         .testTarget(name: "KasaCoreTests", dependencies: ["KasaCore"]),
         .testTarget(name: "KasaSSHTests", dependencies: ["KasaSSH"]),
@@ -76,7 +78,9 @@ let package = Package(
             ]
         ),
         .testTarget(name: "KasaDaemonTests", dependencies: ["KasaDaemon", "KasaCore", "kasa", "kasad"]),
-        .testTarget(name: "KasaMCPTests", dependencies: ["KasaMCP", "KasaCore"]),
+        // The MCP tests talk to a real daemon, and `run` needs `kasad` as
+        // the program that starts commands.
+        .testTarget(name: "KasaMCPTests", dependencies: ["KasaMCP", "KasaCore", "KasaDaemon", "kasa", "kasad"]),
     ],
     swiftLanguageModes: [.v5]
 )
