@@ -22,7 +22,9 @@ extension Daemon {
     /// are approved or refused together and a person sees one prompt.
     ///
     /// - Returns: `.allowed` or `.approved`, for the caller's own logging.
-    /// - Throws: `KasaError.denied` if policy or the person refuses.
+    /// - Throws: `KasaError.denied` if policy or the person refuses, and
+    ///   `KasaError.storage` if the yes could not be written to the audit
+    ///   log. Either way the caller does not use the secret.
     @discardableResult
     func authorize(
         _ uses: [IntendedUse], requester: Requester, operation: String,
@@ -58,6 +60,7 @@ extension Daemon {
         }
 
         var outcome = AuditEntry.Outcome.allowed
+        var remembered: [IntendedUse] = []
         if !toAsk.isEmpty {
             // "Allow for a while" is offered only if it would mean something
             // for every record in the prompt, and only to a requester that
@@ -77,16 +80,7 @@ extension Daemon {
             switch decision {
             case .approved(let remember):
                 outcome = .approved
-                if remember, rememberable {
-                    for item in toAsk {
-                        // The approval covers what was asked for and no
-                        // more: saying yes to a request the daemon sends
-                        // is not saying yes to handing the secret out.
-                        state.addGrant(
-                            record: item.use.record, requester: requester, duration: settings.grantDuration,
-                            handsOver: item.use.use.handsOver, purpose: item.use.purpose)
-                    }
-                }
+                if remember, rememberable { remembered = toAsk.map(\.use) }
             case .denied(let reason):
                 state.record(AuditEntry(
                     requester: requester.summary, processID: requester.processID, operation: operation,
@@ -95,11 +89,22 @@ extension Daemon {
             }
         }
 
-        for key in Set(limitKeys) { state.noteRateEvent(key) }
-        for use in uses { state.noteUse(recordID: use.record.id, scope: requester.scope) }
-        state.record(AuditEntry(
+        // The entry comes first, and the rest depends on it. A use that
+        // cannot be recorded does not happen, and a yes that led to none is
+        // not remembered either.
+        try state.recordBeforeUse(AuditEntry(
             requester: requester.summary, processID: requester.processID, operation: operation,
             records: refs, target: target, outcome: outcome))
+        for use in remembered {
+            // The approval covers what was asked for and no more: saying
+            // yes to a request the daemon sends is not saying yes to
+            // handing the secret out.
+            state.addGrant(
+                record: use.record, requester: requester, duration: settings.grantDuration,
+                handsOver: use.use.handsOver, purpose: use.purpose)
+        }
+        for key in Set(limitKeys) { state.noteRateEvent(key) }
+        for use in uses { state.noteUse(recordID: use.record.id, scope: requester.scope) }
         return outcome
     }
 

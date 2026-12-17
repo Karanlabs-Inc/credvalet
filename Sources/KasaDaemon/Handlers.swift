@@ -517,13 +517,14 @@ extension Daemon {
                 records: records.map(\.ref.path), outcome: .denied, detail: reason))
             throw KasaError.denied("not approved: \(reason)")
         }
-        let grants = records.map {
-            state.addGrant(record: $0, requester: requester, duration: request.duration, session: session, handsOver: true)
-        }
-        state.record(AuditEntry(
+        // Recorded first: a session that cannot be recorded is not given.
+        try state.recordBeforeUse(AuditEntry(
             requester: requester.summary, processID: requester.processID, operation: "startSession",
             records: records.map(\.ref.path), outcome: .approved,
             detail: "session \(session), \(Int(request.duration)) s"))
+        let grants = records.map {
+            state.addGrant(record: $0, requester: requester, duration: request.duration, session: session, handsOver: true)
+        }
         return ListGrants.Reply(grants: grants)
     }
 

@@ -116,6 +116,28 @@ final class ProxyTests: XCTestCase {
         XCTAssertEqual(entry.target, "GET \(server.origin)/x")
     }
 
+    /// What a command could try so that its requests leave no trace: take
+    /// the log away, use the key, put the log back.
+    func testARequestThatCannotBeRecordedIsNotPassedOn() throws {
+        let log = harness.paths.auditLog.path
+        let result = try run(
+            "mv '\(log)' '\(log).aside' && mkdir '\(log)' && "
+            + "\(curl) -sS -w '%{http_code}' -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/x'; "
+            + "rmdir '\(log)' && mv '\(log).aside' '\(log)'")
+        XCTAssertEqual(result.exitCode, 0, result.error)
+        XCTAssertTrue(result.output.hasSuffix("403"), result.output)
+        XCTAssertTrue(result.output.contains("cannot write the audit log"), result.output)
+        XCTAssertTrue(server.received.isEmpty, "the request was passed on")
+
+        // The log is whole, and it is true: a command was started, nothing
+        // was sent, and for a while the log could not be written.
+        let entries = try harness.call(ReadAudit()).entries
+        XCTAssertEqual(entries.map(\.operation), ["add", "run", "audit"])
+        XCTAssertTrue(entries.last?.detail?.contains("1 entry is missing") == true, entries.last?.detail ?? "")
+        let check = try harness.call(VerifyAudit())
+        XCTAssertTrue(check.intact, check.problem ?? "")
+    }
+
     func testRulesDecideEachRequest() throws {
         var changes = RecordChanges()
         changes.rules = [try AccessRule(parsing: "deny DELETE /v1/**"), try AccessRule(parsing: "ask POST /v1/charges")]

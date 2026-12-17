@@ -12,6 +12,8 @@ final class VaultState: @unchecked Sendable {
     private let audit: AuditLog
     private var grants: [Grant] = []
     private var rates = RateWindow()
+    /// Audit entries that could not be written, and the time of the first.
+    private var unwritten: (count: Int, since: String)?
     private let log: @Sendable (String) -> Void
     /// Called after records, approvals or the audit log change. Set once,
     /// before the daemon starts serving.
@@ -49,29 +51,89 @@ final class VaultState: @unchecked Sendable {
 
     // MARK: Audit
 
-    /// Appends to the audit log. A failure to log is reported, not thrown:
-    /// by the time an entry is written the decision it records has been made.
+    /// Appends an entry about something that is over: a refusal, a change
+    /// that was made, a request that failed. If it cannot be written, that
+    /// is reported and not thrown. What the entry says has happened either
+    /// way, and a refusal stays a refusal.
     func record(_ entry: AuditEntry) {
         lock.lock()
         defer { lock.unlock() }
         do {
-            try audit.append(entry)
+            try append(entry)
         } catch {
             log("audit log: \(error)")
         }
         onChange()
     }
 
+    /// Appends the entry that stands before a use, and throws if it cannot
+    /// be written.
+    ///
+    /// The use has not happened yet, so it can still be refused, and it is:
+    /// whoever can make the log unwritable for a while would otherwise use
+    /// a secret and leave a log that looks whole. Call this last, right
+    /// before the use.
+    func recordBeforeUse(_ entry: AuditEntry) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            try append(entry)
+        } catch {
+            log("audit log: \(error)")
+            throw KasaError.storage(
+                "\(KasaError.wrap(error).message). Nothing is used while a use cannot be recorded.")
+        }
+        onChange()
+    }
+
+    /// Writes an entry. One that cannot be written is counted, and a note
+    /// of how many are missing goes into the log as soon as the log takes
+    /// it again: before the next entry, or when someone looks at the log.
+    /// A log that was put out of reach for a while says so itself.
+    ///
+    /// The count is kept in memory. It does not outlive the daemon.
+    private func append(_ entry: AuditEntry) throws {
+        do {
+            try noteWhatIsMissing()
+            try audit.append(entry)
+        } catch {
+            unwritten = ((unwritten?.count ?? 0) + 1, unwritten?.since ?? entry.time)
+            throw error
+        }
+    }
+
+    private func noteWhatIsMissing() throws {
+        guard let gap = unwritten else { return }
+        try audit.append(AuditEntry(
+            requester: Brand.name, processID: getpid(), operation: "audit", outcome: .failed,
+            detail: Self.describe(gap)))
+        unwritten = nil
+    }
+
+    private static func describe(_ gap: (count: Int, since: String)) -> String {
+        "the log could not be written: \(gap.count) \(gap.count == 1 ? "entry is" : "entries are") "
+            + "missing from \(gap.since) on"
+    }
+
     func auditEntries(limit: Int, ref: String?) -> [AuditEntry] {
         lock.lock()
         defer { lock.unlock() }
+        try? noteWhatIsMissing()
         return (try? audit.entries(limit: limit, matching: ref)) ?? []
     }
 
+    /// Checks the chain. A log that is whole on disk is still not intact
+    /// while the daemon holds entries it could not write to it.
     func verifyAudit() -> AuditVerification {
         lock.lock()
         defer { lock.unlock() }
-        return audit.verify()
+        try? noteWhatIsMissing()
+        var result = audit.verify()
+        if let gap = unwritten, result.intact {
+            result.intact = false
+            result.problem = Self.describe(gap)
+        }
+        return result
     }
 
     // MARK: Grants

@@ -162,7 +162,11 @@ public struct OwnerAccess: Sendable {
             throw KasaError.failed("\(ref) was changed while this was waiting. Try again.")
         }
         let value = try daemon.state.read { try $0.revealValue(of: current, field: field) }
-        note(.approved, "field \(name)")
+        // Showing or copying a value is a use like any other: without its
+        // entry in the log, the value stays where it is.
+        try daemon.state.recordBeforeUse(AuditEntry(
+            requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
+            records: [record.ref.path], outcome: .approved, detail: "field \(name)"))
         return value
     }
 
