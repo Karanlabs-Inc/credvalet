@@ -27,8 +27,8 @@ A client is anything that talks to the daemon: the `kasa` command, the MCP
 server, a program that opens the socket itself. Clients can search records,
 ask for work to be done with a credential, and send new secrets in. A
 stored value leaves the daemon in two directions only: toward the
-destination it was stored for, and onto a person's screen in the app after
-they have proved they are there.
+destination it was stored for, and onto a person's screen or clipboard in
+the app, after they have proved they are there.
 
 You can check the first half by reading one file, the list of operations in
 [`Sources/KasaCore/IPC/Messages.swift`](Sources/KasaCore/IPC/Messages.swift).
@@ -38,7 +38,9 @@ You can check the first half by reading one file, the list of operations in
 The adversary is an AI agent that runs as you, on your Mac, with a shell. It
 may be following instructions that someone planted in a web page, an issue
 or a dependency. It can read every file you can read, start any program and
-connect to the daemon's socket.
+connect to the daemon's socket. It may also be able to move the pointer,
+click and type into windows, the way tools that operate a computer for you
+do.
 
 It is assumed that it cannot:
 
@@ -48,6 +50,42 @@ It is assumed that it cannot:
 
 kasa does not defend against root, a modified operating system, someone at
 your unlocked Mac, or malware that is not bound by the three points above.
+
+## What counts as a person
+
+A click can be produced by a program. So can a `y` typed into a terminal.
+For a vault whose master key is in the keychain, kasa therefore takes one
+thing as proof that a person is there: Touch ID, or the login password
+where no fingerprint can be read. macOS asks for it in its own dialog,
+which says what is being confirmed.
+
+It is asked for:
+
+- every yes to a request, in the app's panel and after a `y` on the
+  terminal of `kasad`,
+- a value typed into the app's prompt or taken from the clipboard there,
+  before it is stored,
+- every change made in the app's own windows: adding, editing and deleting
+  a record, replacing a secret, adding and removing a rule, changing how
+  long approvals last,
+- showing a value in the app, and copying one.
+
+It is not asked for saying no, for ending approvals, or for looking at
+records without their values. None of these takes anything out of the
+vault or widens what an agent may do.
+
+**The checks cannot be switched off for such a vault.** The switches that
+leave them out, `--no-presence` of the app and `--approve all` of `kasad`,
+are refused unless the master key is kept in a file
+(`--insecure-file-key`). The refusal comes before the keychain is asked
+for anything. A vault whose key is in the keychain cannot be opened with a
+key file, so there is no way round through that switch.
+
+**An answer counts for the request it was given to.** A yes or a typed
+value is applied to the request that was on screen when it was given, and
+dropped if that request has gone. The buttons that say yes come on a
+moment after a request appears, so a click or a key press on its way to
+another window is not taken as an answer.
 
 ## Two strengths of "cannot read"
 
@@ -112,6 +150,9 @@ can then only be used through `kasa http` and the proxy.
   replace a secret, without a person approving it.
 - A way to get an approval that a person did not give, or to use one beyond
   its scope.
+- For a vault whose master key is in the keychain: a yes, a stored value
+  or a change that went through without Touch ID or the password, or a way
+  to open the vault with those checks switched off.
 - A way to read the master key or the decrypted vault from another process
   running as the same user, against a signed release build.
 - Secret values in logs, error messages, prompts or the audit log.
@@ -125,25 +166,42 @@ can then only be used through `kasa http` and the proxy.
 - Attacks that need root, a modified operating system or physical access to
   an unlocked Mac.
 - Development switches behaving as documented: `--insecure-file-key` keeps
-  the master key in a plain file, `--approve all` answers yes to
-  everything.
-- A build made with `swift build`. See the first of the known limits.
+  the master key in a plain file. Together with it, `--approve all` answers
+  yes to everything and `--no-presence` leaves out Touch ID.
+- A build you made yourself. See the first of the known limits.
+- An agent taking out what `kasa setup` put into its own settings. See
+  [Agents' own settings](#known-limits).
 
 ## Known limits
 
 These are the places where kasa is weaker than it looks, or where it has
 not been proven yet.
 
+**Not yet proven on a real Mac**
+
+- Touch ID and the password dialog are asked for through the system's
+  LocalAuthentication. That code was written against the documentation and
+  tested with stand-ins that answer in its place. It has not been run with
+  a real fingerprint yet.
+- The Keychain access list was written against the documentation. How it
+  behaves, with a build of your own or with a notarized release, has not
+  been verified yet.
+- That a debugger is refused by a build with the hardened runtime is what
+  macOS documents. It has not been tried against kasa.
+
 **Builds and the master key**
 
 - The protection of the master key rests on code signing. A release build
   is meant to be signed with the hardened runtime, so that other programs
-  cannot attach to it, and its Keychain item is tied to that signature. A
-  build you make yourself with `swift build` has neither. On a Mac with
-  developer tools, a program running as you can attach to it and read its
-  memory.
-- The Keychain access list was written against the documentation. How it
-  behaves with a notarized release has not been verified yet.
+  cannot attach to it, and its Keychain item is tied to that signature.
+  There is no such release yet.
+- A build made with `swift build` has neither. On a Mac with developer
+  tools, a program running as you can attach to it and read its memory.
+- `scripts/bundle-app.sh` signs the app with the hardened runtime, for
+  your Mac only. To macOS every such build is a different program, so the
+  keychain asks for your login password after each rebuild. It asks the
+  same question when a copy that somebody else changed tries to read the
+  key. Do not answer it unless you have just rebuilt the app yourself.
 - With `--insecure-file-key` any program running as you can read the key.
 
 **Commands started by the daemon**
@@ -174,6 +232,12 @@ not been proven yet.
   another form is not caught.
 - HTTP/1.1 only. WebSocket connections are not available on requests that
   carry a secret.
+- `kasad --proxy-trust` adds certificate authorities that the proxy
+  accepts for the servers it connects to. Whoever starts the daemon chooses
+  its arguments. On its own this gives nothing away: it becomes a way to a
+  secret only for someone who also decides where the daemon's connections
+  end up, which takes root or a place in your network. The app has no such
+  switch.
 
 **SSH**
 
@@ -194,18 +258,41 @@ not been proven yet.
   socket where kasa's is and receive what the command line tool sends, or
   show a window that looks like Kasa's. The command line tool does not
   verify the daemon yet. Enter new secrets in the app when that matters.
-- The terminal prompts of `kasad --approve terminal` are for development.
-  Another program running as you can write to that terminal and change
-  what the question appears to be.
+- A question on the terminal of `kasad` can be tampered with. Another
+  program running as you can write to that terminal and change what the
+  question appears to be. With the master key in the keychain, a yes there
+  is confirmed in the system's dialog, which names the records and not the
+  details of the request. Use the app when that matters.
 - An agent running as you can delete or damage the vault file and the
   audit log. kasa notices a damaged log, and it cannot stop the damage.
   Keep a backup of the vault directory.
-- `--clipboard` takes a new secret from the clipboard and clears it. A
-  clipboard manager may have kept a copy before that.
+- The clipboard is shared. A value you copy in the app can be read by any
+  program running as you, an agent included, until kasa clears it 30
+  seconds later. A clipboard manager may keep it for longer. Copy a value
+  to type it in somewhere yourself. To point an agent at a record, copy
+  the reference.
+- The same holds for a new secret on its way in. While it is on the
+  clipboard, before `--clipboard` or the app takes it, any program running
+  as you can read it, or put something else in its place. kasa clears the
+  clipboard afterwards. It cannot protect what was there before.
 - A value shown in the app is on your screen. Anything that can record the
   screen can see it.
 - The audit log holds no secrets. It does hold record names, hosts, paths
   and command lines, and any program running as you can read the file.
+
+**Agents' own settings**
+
+- `kasa setup` writes into files that the agent can change: its rules, its
+  list of MCP servers, its hooks. What it puts there helps an agent that
+  means well to do the right thing. Nothing kasa promises depends on it.
+- Before `kasa setup` changes a file it copies it into `backups` in the
+  vault folder. The copies are plain files and stay until you delete them.
+  If a settings file held a secret, a key in an `env` block for instance,
+  so does its copy.
+- The paste guard catches a key pasted by mistake, in the formats it
+  knows. It lets the message through if the hook fails, it can be overruled
+  with a word, and the agent may have written the message to its history
+  before the hook ran. It is a seat belt, not part of the vault.
 
 ## Design
 
