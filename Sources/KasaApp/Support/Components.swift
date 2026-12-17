@@ -10,48 +10,58 @@ struct DevelopmentBanner: View {
 
     var body: some View {
         if options.isDevelopment {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .top, spacing: 9) {
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.top, 1)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Development mode. Do not keep real secrets here.")
-                        .fontWeight(.semibold)
+                    Text("Development mode — do not store real secrets here.")
+                        .font(.system(size: 11.5, weight: .semibold))
                     ForEach(options.warnings, id: \.self) { warning in
                         Text(verbatim: warning)
+                            .font(.system(size: 11))
+                            .opacity(0.88)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .font(.caption)
-            .foregroundStyle(.black)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .foregroundStyle(Color(nsColor: NSColor(srgbRed: 0.25, green: 0.14, blue: 0.0, alpha: 1)))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.yellow)
+            .background(Color(nsColor: NSColor(srgbRed: 0.99, green: 0.84, blue: 0.32, alpha: 1)))
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
+            }
             .accessibilityElement(children: .combine)
         }
     }
 }
 
-/// A small rounded label: a kind, a level, "Agent".
+/// A small rounded pill: a kind, a level, a tag, "Agent".
 struct Chip: View {
     let text: String
     var symbol: String?
-    var tint: Color = .secondary
+    var tint: Color = Theme.textSecondary
+    var monospaced: Bool = false
 
     var body: some View {
         HStack(spacing: 4) {
             if let symbol {
-                Image(systemName: symbol).accessibilityHidden(true)
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
             }
             Text(verbatim: text)
         }
-        .font(.caption.weight(.medium))
+        .font(.system(size: 11, weight: .medium, design: monospaced ? .monospaced : .default))
         .lineLimit(1)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
         .foregroundStyle(tint)
-        .background(tint.opacity(0.14), in: Capsule())
+        .background(tint.opacity(0.11), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.75))
     }
 }
 
@@ -62,24 +72,53 @@ struct CopyableLine: View {
     let text: String
     /// What the copied thing is called in the confirmation.
     var what: String = "text"
+    /// Optional subtle visual prompt prefix (e.g. "$"), never copied.
+    var promptPrefix: String? = nil
+
+    @State private var copied = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(verbatim: text)
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
+            HStack(spacing: 6) {
+                if let promptPrefix {
+                    Text(verbatim: promptPrefix)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.textTertiary)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 6)
             Button {
                 store.copyText(text, saying: "Copied the \(what).")
+                copied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.4))
+                    copied = false
+                }
             } label: {
-                Image(systemName: "doc.on.doc")
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(copied ? Theme.emerald : Theme.textSecondary)
+                    .frame(width: 22, height: 22)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
+            .background(Theme.hoverBg.opacity(copied ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .help("Copy")
             .accessibilityLabel("Copy the \(what)")
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Theme.subtleDivider, lineWidth: 1)
+        )
     }
 }
 
@@ -88,14 +127,16 @@ struct FlashLine: View {
     let flash: AppStore.Flash
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: flash.kind == .done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(flash.kind == .done ? Color.green : Color.orange)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(flash.kind == .done ? Theme.emerald : Theme.amber)
                 .accessibilityHidden(true)
             Text(verbatim: flash.text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
                 .lineLimit(2)
         }
-        .font(.callout)
     }
 }
 
@@ -105,14 +146,25 @@ struct ProblemText: View {
 
     var body: some View {
         if let message {
-            Label {
-                Text(verbatim: message)
-            } icon: {
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.crimson)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                Text(verbatim: message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.crimson)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .font(.callout)
-            .foregroundStyle(.red)
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.crimsonSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Theme.crimson.opacity(0.25), lineWidth: 1)
+            )
         }
     }
 }

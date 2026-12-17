@@ -174,23 +174,21 @@ final class AppController {
     private func makeMainWindow() -> NSWindow {
         let host = NSHostingController(
             rootView: MainView(store: store, navigation: navigation, hotkeys: hotkeys))
-        // Lets the pages put their titles, toolbar buttons and search
-        // field into this window, as they would in a SwiftUI scene.
-        host.sceneBridgingOptions = [.toolbars, .title]
 
-        let size = NSSize(width: 1060, height: 700)
+        let size = NSSize(width: 1080, height: 700)
         let window = MainWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.identifier = MainWindow.identifier
         window.title = Brand.displayName
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.contentViewController = host
         window.setContentSize(size)
         window.contentMinSize = NSSize(width: 880, height: 540)
         window.isReleasedWhenClosed = false
         window.isRestorable = false
-        window.toolbarStyle = .unified
         window.center()
         return window
     }
@@ -200,8 +198,13 @@ final class AppController {
             let host = NSHostingController(
                 rootView: StartupFailureView(message: message, home: home, options: options))
             let window = NSWindow(
-                contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                contentRect: .zero,
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered, defer: false)
             window.title = Brand.displayName
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.isMovableByWindowBackground = true
             window.contentViewController = host
             window.isReleasedWhenClosed = false
             window.isRestorable = false
@@ -238,41 +241,59 @@ struct StartupFailureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DevelopmentBanner(options: options)
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.largeTitle)
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center, spacing: 12) {
+                    IconBadge(symbol: "exclamationmark.triangle.fill", tint: Theme.amber, size: 38, iconSize: 17)
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("\(Brand.displayName) could not start")
-                            .font(.title2.weight(.semibold))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
                         Text("The vault was not opened and nothing was changed.")
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.textSecondary)
                     }
                 }
-                GroupBox {
-                    Text(verbatim: message)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(4)
-                }
-                LabeledContent("Vault folder") {
+                .padding(.top, 36)
+
+                Text(verbatim: message)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Theme.cardBorder, lineWidth: 1)
+                    )
+
+                HStack(spacing: 8) {
+                    Text("Vault folder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer(minLength: 8)
                     Text(verbatim: home)
-                        .font(.system(.callout, design: .monospaced))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.textPrimary)
                         .textSelection(.enabled)
-                        .lineLimit(2)
+                        .lineLimit(1)
                         .truncationMode(.middle)
                 }
+
                 HStack {
                     Spacer()
                     Button("Quit \(Brand.displayName)") { AppController.shared.quit() }
+                        .kasaButton(.primary, size: .regular)
                         .keyboardShortcut(.defaultAction)
                 }
+                .padding(.top, 2)
             }
-            .padding(20)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 20)
         }
-        .frame(width: 540)
+        .frame(width: 520)
+        .background(Theme.panelBg)
+        .ignoresSafeArea(.all, edges: .top)
     }
 }

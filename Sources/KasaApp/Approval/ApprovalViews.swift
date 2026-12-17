@@ -48,6 +48,7 @@ struct ApprovalRootView: View {
             }
         }
         .frame(width: ApprovalLayout.width, height: ApprovalLayout.height)
+        .background(Theme.panelBg)
     }
 }
 
@@ -56,34 +57,62 @@ private struct RequesterHeader: View {
     let requester: Requester
     /// What they want, as the rest of the sentence: "wants to".
     let verb: String
+    /// Elevated warning icon tint when the raw secret is handed to a subprocess.
+    var elevated: Bool = false
+    var iconSymbol: String = "key.fill"
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "key.fill")
-                .font(.title)
-                .foregroundStyle(.tint)
-                .frame(width: 36)
-                .accessibilityHidden(true)
+            IconBadge(
+                symbol: iconSymbol,
+                tint: elevated ? Theme.amber : Theme.accent,
+                size: 38,
+                iconSize: 16
+            )
+
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(verbatim: Shown.line(requester.summary, limit: 80))
-                        .font(.title3.weight(.semibold))
+                HStack(spacing: 7) {
+                    Text(verbatim: Shown.line(requester.rootProcessID > 0 ? requester.label : requester.summary, limit: 60))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+
+                    if requester.rootProcessID > 0 {
+                        Text(verbatim: "pid \(requester.rootProcessID)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .fixedSize()
+                    }
+
                     Chip(
                         text: ApprovalWording.requesterKind(requester),
                         symbol: requester.isAgent ? "cpu" : "questionmark.circle",
-                        tint: requester.isAgent ? .accentColor : .secondary)
+                        tint: requester.isAgent ? Theme.accent : Theme.amber
+                    )
                     .fixedSize()
                 }
                 Text(verbatim: verb)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textSecondary)
             }
-            Spacer(minLength: 0)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 5) {
+                KasaBrandMark(size: 16)
+                Text(verbatim: Brand.displayName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 15)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelBg)
     }
 }
 
@@ -100,13 +129,21 @@ private struct DecisionView: View {
     var body: some View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: options)
-            RequesterHeader(requester: request.requester, verb: "wants to")
-            Divider()
+            RequesterHeader(
+                requester: request.requester,
+                verb: "Wants permission to use a secret",
+                elevated: request.handsOver,
+                iconSymbol: request.handsOver ? "exclamationmark.shield.fill" : "key.fill"
+            )
+            Hairline()
+
             ScrollView {
                 details
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
+            .background(Theme.canvasBg)
+
+            Hairline()
             footer
         }
         .task {
@@ -117,74 +154,178 @@ private struct DecisionView: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: Shown.line(request.action, limit: 800))
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            // Action card
+            VStack(alignment: .leading, spacing: 0) {
+                KasaSectionHeader(title: "Requested Action")
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: request.kind == .change ? "slider.horizontal.3" : "terminal.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.top, 2)
+                            .accessibilityHidden(true)
 
-            if !request.details.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(request.details.prefix(ApprovalLayout.maximumDetails).enumerated()), id: \.offset) { item in
-                        Text(verbatim: Shown.line(item.element, limit: 500))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                        Text(verbatim: Shown.line(request.action, limit: 800))
+                            .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.textPrimary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if !contextDetails.isEmpty {
+                        Hairline(color: Theme.subtleDivider)
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(contextDetails.enumerated()), id: \.offset) { item in
+                                HStack(alignment: .top, spacing: 7) {
+                                    Image(systemName: item.element.hasPrefix("in /") ? "folder" : "info.circle")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(Theme.textTertiary)
+                                        .padding(.top, 2)
+                                        .accessibilityHidden(true)
+                                    Text(verbatim: Shown.line(item.element, limit: 500))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(13)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Theme.cardBorder, lineWidth: 1)
+                )
+            }
+
+            // Security callout when the subprocess receives the raw secret
+            if request.handsOver {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.top, 1)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Secret value handed to program")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.amber)
+                        Text(verbatim: handsOverDetailText)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.amberSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Theme.amber.opacity(0.26), lineWidth: 1)
+                )
             }
 
+            // Target records
             if !request.records.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: request.records.count == 1 ? "Record" : "Records (\(request.records.count))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    // Lazy: an import can name two thousand records.
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(request.records.enumerated()), id: \.offset) { item in
-                            Text(verbatim: item.element.path)
-                                .font(.system(.callout, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 0) {
+                    KasaSectionHeader(
+                        title: request.records.count == 1 ? "Record" : "Records",
+                        trailing: request.records.count > 1 ? "\(request.records.count)" : nil
+                    )
+                    KasaCard {
+                        // Lazy: an import can name two thousand records.
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(request.records.enumerated()), id: \.offset) { item in
+                                if item.offset > 0 { Hairline(color: Theme.subtleDivider) }
+                                HStack(spacing: 9) {
+                                    IconBadge(symbol: "key.fill", tint: Theme.accent, size: 22, iconSize: 10)
+                                    RefPathText(ref: item.element, fontSize: 12.5, monospaced: true)
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                            }
                         }
                     }
                 }
             }
         }
-        .padding(16)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var limitedDetails: [String] {
+        Array(request.details.prefix(ApprovalLayout.maximumDetails))
+    }
+
+    /// Separates the daemon's raw-value warning line into the dedicated amber callout
+    /// so it is never shown twice while still preserving every other detail line verbatim.
+    private var contextDetails: [String] {
+        guard request.handsOver else { return limitedDetails }
+        return limitedDetails.filter { !$0.contains("receives the value itself") }
+    }
+
+    private var handsOverDetailText: String {
+        if let line = limitedDetails.first(where: { $0.contains("receives the value itself") }) {
+            let cleaned = Shown.line(line, limit: 500)
+            return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+        }
+        return "The program receives the raw value in its environment and can read or forward it."
+    }
+
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if let explanation = ApprovalWording.rememberExplanation(for: request) {
                 Text(verbatim: explanation)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textSecondary)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
             StatusLines(center: center)
-            HStack(spacing: 10) {
+
+            HStack(spacing: 9) {
                 // Escape denies. No button answers to Return: a yes takes
                 // a deliberate click and then a fingerprint.
-                Button("Deny") { center.deny(id) }
-                    .keyboardShortcut(.cancelAction)
+                Button {
+                    center.deny(id)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Deny")
+                        Keycap(text: "esc", fontSize: 9.5)
+                    }
+                }
+                .kasaButton(.secondary, size: .large)
+                .keyboardShortcut(.cancelAction)
+
                 if center.waitingCount > 0 {
                     Button("Deny All") { center.denyAll() }
+                        .kasaButton(.ghost, size: .large)
                 }
-                Spacer(minLength: 0)
+
+                Spacer(minLength: 6)
+
                 Button(ApprovalWording.allowTitle(for: request)) { center.allow(id, remember: false) }
+                    .kasaButton(.primary, size: .large)
                     .disabled(!canAllow)
+
                 if let title = ApprovalWording.rememberTitle(for: request) {
                     Button(title) { center.allow(id, remember: true) }
+                        .kasaButton(.secondary, size: .large)
                         .disabled(!canAllow)
                         .help(ApprovalWording.rememberScope(for: request) ?? "")
                 }
             }
-            .controlSize(.large)
         }
-        .padding(16)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelFooterBg)
     }
 
     private var canAllow: Bool { armed && center.stage == .asking }
@@ -196,29 +337,31 @@ private struct StatusLines: View {
     let center: ApprovalCenter
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             if center.stage == .confirming {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Confirm that it is you with Touch ID or your password.")
+                    Text("Confirm with Touch ID or your password…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
                 }
-                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             if let notice = center.notice {
-                Text(verbatim: notice)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                ProblemText(message: notice)
             }
             if let waiting = ApprovalWording.waitingLine(center.waitingCount) {
-                Label {
-                    Text(verbatim: waiting)
-                } icon: {
+                HStack(spacing: 6) {
                     Image(systemName: "tray.full")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                    Text(verbatim: waiting)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
             }
         }
     }
@@ -247,28 +390,71 @@ private struct SecretPromptView: View {
     var body: some View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: options)
-            RequesterHeader(requester: prompt.requester, verb: "asks you to enter a value")
-            Divider()
+            RequesterHeader(
+                requester: prompt.requester,
+                verb: "Asks you to enter a secret directly into your vault",
+                iconSymbol: "lock.badge.clock.fill"
+            )
+            Hairline()
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    row("Record", prompt.ref.path)
-                    row("Field", Shown.line(prompt.field, limit: 100))
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Destination")
+                        KasaCard {
+                            HStack(spacing: 12) {
+                                Text("Record")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .frame(width: 54, alignment: .leading)
+                                RefPathText(ref: prompt.ref, fontSize: 13, monospaced: true)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 10)
+
+                            Hairline(color: Theme.subtleDivider)
+
+                            HStack(spacing: 12) {
+                                Text("Field")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .frame(width: 54, alignment: .leading)
+                                Text(verbatim: Shown.line(prompt.field, limit: 100))
+                                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .textSelection(.enabled)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 10)
+                        }
+                    }
+
                     if !prompt.details.isEmpty {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(prompt.details.prefix(ApprovalLayout.maximumDetails).enumerated()), id: \.offset) { item in
-                                Text(verbatim: Shown.line(item.element, limit: 500))
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 0) {
+                            KasaSectionHeader(title: "Details")
+                            KasaCard(padding: 12) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ForEach(Array(prompt.details.prefix(ApprovalLayout.maximumDetails).enumerated()), id: \.offset) { item in
+                                        Text(verbatim: Shown.line(item.element, limit: 500))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
+            .background(Theme.canvasBg)
+
+            Hairline()
             footer
         }
         .onAppear { clipboardHasText = NSPasteboard.general.availableType(from: [.string]) != nil }
@@ -278,52 +464,65 @@ private struct SecretPromptView: View {
         }
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(verbatim: label)
-                .foregroundStyle(.secondary)
-                .frame(width: 60, alignment: .leading)
-            Text(verbatim: value)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.middle)
-        }
-    }
-
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             // Return saves only from inside the field, which a person has
             // to click first. A key press meant for another window cannot
             // end up stored as a secret.
-            SecureField("Click here, then type or paste the value", text: $text)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(save)
-                .disabled(center.stage != .asking)
-            Text("The value goes straight into the vault. The program that asked does not see it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let problem {
-                Text(verbatim: problem)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
+            KasaFieldBox {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .accessibilityHidden(true)
+                    SecureField(
+                        "",
+                        text: $text,
+                        prompt: Text("Click here, then type or paste the secret").foregroundStyle(Theme.textTertiary)
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .onSubmit(save)
+                    .disabled(center.stage != .asking)
+                }
             }
+
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.shield")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.emerald)
+                    .accessibilityHidden(true)
+                Text("Stored directly in your vault. The requesting program never sees it.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+
+            ProblemText(message: problem)
             StatusLines(center: center)
-            HStack(spacing: 10) {
+
+            HStack(spacing: 9) {
                 Button("Cancel") { center.deny(id) }
+                    .kasaButton(.secondary, size: .large)
                     .keyboardShortcut(.cancelAction)
-                Spacer(minLength: 0)
-                Button("Use the Clipboard") { useClipboard() }
-                    .disabled(!canStore || !clipboardHasText)
-                    .help("Store what is on the clipboard, for a value with several lines such as a private key. It is not shown, and the clipboard is cleared afterwards.")
+                Spacer(minLength: 6)
+                Button {
+                    useClipboard()
+                } label: {
+                    Label("Use Clipboard", systemImage: "doc.on.clipboard")
+                }
+                .kasaButton(.secondary, size: .large)
+                .disabled(!canStore || !clipboardHasText)
+                .help("Store what is on the clipboard, for a value with several lines such as a private key. It is not shown, and the clipboard is cleared afterwards.")
+
                 Button("Save") { save() }
+                    .kasaButton(.primary, size: .large)
                     .disabled(!canStore || SecretEntry.bytes(typed: text) == nil)
             }
-            .controlSize(.large)
         }
-        .padding(16)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelFooterBg)
     }
 
     private var canStore: Bool { armed && center.stage == .asking }

@@ -16,11 +16,6 @@ import KasaDaemon
 /// The windows are filled from a throwaway vault with made-up records and
 /// are drawn off screen. Nothing appears on the display and nothing is
 /// captured from it.
-///
-/// What the system draws on glass does not come out, because glass is
-/// put together where windows meet the screen: the sidebar of the main
-/// window is there, with its five pages, and the picture shows it empty.
-/// Texts that only prompt for a value come out as dark as a value.
 @MainActor
 final class WindowPictures: XCTestCase {
     func testDrawTheWindows() async throws {
@@ -63,7 +58,7 @@ final class WindowPictures: XCTestCase {
         for dark in [false, true] {
             try await draw(
                 ApprovalRootView(center: center, options: store.options), size: Self.panel,
-                title: "Kasa: a request needs your answer", to: "approval-panel", dark: dark,
+                to: "approval-panel", dark: dark, frameless: true,
                 settle: Self.armed, in: folder)
         }
         center.denyShown()
@@ -87,7 +82,7 @@ final class WindowPictures: XCTestCase {
         await eventually("the prompt reaches the panel") { center.current != nil }
         try await draw(
             ApprovalRootView(center: center, options: store.options), size: Self.panel,
-            title: "Kasa: a request needs your answer", to: "secret-prompt", settle: Self.armed, in: folder)
+            to: "secret-prompt", frameless: true, settle: Self.armed, in: folder)
         center.denyShown()
         _ = await prompting.value
 
@@ -144,14 +139,15 @@ final class WindowPictures: XCTestCase {
         for dark in [false, true] {
             try await draw(
                 QuickAccessView(store: store, model: quick, onClose: {}, onOpenMain: { _ in }),
-                size: NSSize(width: QuickAccessView.width, height: 420), to: "quick-access", dark: dark, in: folder)
+                size: NSSize(width: QuickAccessView.width, height: 422), to: "quick-access", dark: dark,
+                frameless: true, in: folder)
         }
         // The panel starts over each time it comes up, so the search is
         // typed once it is there.
         try await draw(
             QuickAccessView(store: store, model: quick, onClose: {}, onOpenMain: { _ in }),
-            size: NSSize(width: QuickAccessView.width, height: 420), to: "quick-access-search",
-            then: { quick.query = "stripe" }, in: folder)
+            size: NSSize(width: QuickAccessView.width, height: 422), to: "quick-access-search",
+            frameless: true, then: { quick.query = "stripe" }, in: folder)
 
         // What the development switches look like, and a failed start.
         let unsafe = LaunchOptions(insecureFileKey: true, noPresence: true)
@@ -167,13 +163,13 @@ final class WindowPictures: XCTestCase {
             StartupFailureView(
                 message: "another kasa daemon is already serving \(vault.home.path)", home: vault.home.path,
                 options: LaunchOptions()),
-            size: NSSize(width: 540, height: 250), title: "Kasa", to: "startup-failure", in: folder)
+            size: NSSize(width: 520, height: 270), to: "startup-failure", mainWindow: true, in: folder)
 
         let drawn = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") }
         print("Drew \(drawn.count) pictures into \(folder.path)")
     }
 
-    private static let main = NSSize(width: 1060, height: 700)
+    private static let main = NSSize(width: 1080, height: 700)
     private static let panel = NSSize(width: ApprovalLayout.width, height: ApprovalLayout.height)
     /// Long enough for the panel's buttons to have come on. For a moment
     /// after a request appears they do nothing, and a picture taken then
@@ -218,24 +214,38 @@ final class WindowPictures: XCTestCase {
     /// writes what the window would look like to `<name>.png`.
     private func draw<Content: View>(
         _ view: Content, size: NSSize, title: String? = nil, to name: String, dark: Bool = false,
-        mainWindow: Bool = false, settle: Duration = .milliseconds(700), then act: (() -> Void)? = nil,
-        in folder: URL
+        mainWindow: Bool = false, frameless: Bool = false, settle: Duration = .milliseconds(700),
+        then act: (() -> Void)? = nil, in folder: URL
     ) async throws {
         let host = NSHostingController(rootView: view)
         var style: NSWindow.StyleMask = [.titled, .closable]
         if mainWindow {
-            // As `AppController` makes the main window.
-            host.sceneBridgingOptions = [.toolbars, .title]
             style.formUnion([.miniaturizable, .resizable, .fullSizeContentView])
+        } else if frameless {
+            style = [.titled, .fullSizeContentView]
+            host.safeAreaRegions = []
+            host.sizingOptions = []
         }
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.title = title ?? Brand.displayName
-        if mainWindow { window.toolbarStyle = .unified }
+        if mainWindow || frameless {
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+        }
+        if frameless {
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                window.standardWindowButton(button)?.isHidden = true
+            }
+        }
         window.contentViewController = host
-        window.setContentSize(size)
+        if frameless {
+            window.setFrame(NSRect(origin: .zero, size: size), display: false)
+        } else {
+            window.setContentSize(size)
+        }
         defer { window.close() }
 
         // Views load what they show after they appear.

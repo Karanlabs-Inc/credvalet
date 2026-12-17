@@ -19,22 +19,21 @@ struct QuickAccessView: View {
     @FocusState private var searchFocused: Bool
     @State private var window: NSWindow?
 
-    static let width: CGFloat = 430
-    static let listHeight: CGFloat = 270
+    static let width: CGFloat = 468
+    static let listHeight: CGFloat = 296
 
     var body: some View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: store.options)
             searchField
-            Divider()
+            Hairline()
             results
-                .frame(height: Self.listHeight)
-            Divider()
-            actions
-            Divider()
-            footer
+                .frame(minHeight: Self.listHeight, maxHeight: .infinity)
+            Hairline()
+            bottomBar
         }
         .frame(width: Self.width)
+        .background(Theme.panelBg)
         .background(KeyDownMonitor(handler: handleKey))
         .background(WindowReader { window = $0 })
         .onAppear(perform: begin)
@@ -54,18 +53,39 @@ struct QuickAccessView: View {
     // MARK: Parts
 
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundStyle(searchFocused ? Theme.accent : Theme.textTertiary)
                 .accessibilityHidden(true)
-            TextField("Search records", text: $model.query)
-                .textFieldStyle(.plain)
-                .font(.title3)
-                .focused($searchFocused)
-                .accessibilityLabel("Search records")
+
+            TextField(
+                "",
+                text: $model.query,
+                prompt: Text("Search records…").foregroundStyle(Theme.textTertiary)
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 15.5, weight: .regular))
+            .foregroundStyle(Theme.textPrimary)
+            .focused($searchFocused)
+            .accessibilityLabel("Search records")
+
+            if !model.query.isEmpty {
+                Button {
+                    model.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+            }
+
+            Keycap(text: "ESC", fontSize: 9.5)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .frame(height: 50)
     }
 
     @ViewBuilder
@@ -75,14 +95,15 @@ struct QuickAccessView: View {
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 1) {
+                    LazyVStack(spacing: 3) {
                         ForEach(model.results) { record in
                             QuickAccessRow(record: record, selected: record.ref == model.selection)
                                 .id(record.ref)
                                 .onTapGesture { model.select(record.ref) }
                         }
                     }
-                    .padding(6)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
                 }
                 .onChange(of: model.selection) { _, selection in
                     if let selection { proxy.scrollTo(selection) }
@@ -92,77 +113,81 @@ struct QuickAccessView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: store.records.isEmpty ? "key" : "magnifyingglass")
-                .font(.largeTitle)
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            if store.records.isEmpty {
-                Text("No records yet")
-                    .font(.headline)
-                Button("Add a Record…") { onOpenMain(nil) }
-            } else {
-                Text("No record matches")
-                    .font(.headline)
-                Text(verbatim: Shown.line(model.query, limit: 60))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        KasaEmptyState(
+            symbol: store.records.isEmpty ? "key.fill" : "magnifyingglass",
+            title: store.records.isEmpty ? "No Records Yet" : "No Matches",
+            message: store.records.isEmpty
+                ? "Add a key, token, or server to start using Kasa."
+                : "No record matches “\(Shown.line(model.query, limit: 40))”.",
+            actionTitle: store.records.isEmpty ? "Add a Record…" : nil,
+            action: store.records.isEmpty ? { onOpenMain(nil) } : nil
+        )
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            // Keyboard-first action strip
+            HStack(spacing: 4) {
+                paletteAction("Copy Value", key: "⏎", action: copyValue)
+                    .help("Copy the value. Asks for Touch ID or your password. The clipboard is cleared after 30 seconds.")
+                paletteAction("Copy Ref", key: "⇧⏎", action: copyReference)
+                    .help("Copy the kasa:// reference. It names the record and holds no secret.")
+                Spacer(minLength: 4)
+                paletteAction("Open", key: "⌘⏎", action: openSelected)
+                    .help("Open the record in the main window.")
             }
+            .disabled(model.selected == nil)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+
+            Hairline(color: Theme.subtleDivider)
+
+            // Quiet status + utility links
+            HStack(spacing: 10) {
+                if let flash = store.flash {
+                    FlashLine(flash: flash)
+                } else {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(store.grants.isEmpty ? Theme.textTertiary.opacity(0.45) : Theme.emerald)
+                            .frame(width: 6, height: 6)
+                        Text(verbatim: GrantListing.summary(count: store.grants.count))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                Button("Open \(Brand.displayName)") { onOpenMain(nil) }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .buttonStyle(.plain)
+                Text("·")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textTertiary)
+                Button("Quit") { AppController.shared.quit() }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
+        .background(Theme.panelFooterBg)
     }
 
-    private var actions: some View {
-        HStack(spacing: 8) {
-            actionButton("Copy Value", key: "⏎", action: copyValue)
-                .help("Copy the value. Asks for Touch ID or your password. The clipboard is cleared after 30 seconds.")
-            actionButton("Copy Reference", key: "⇧⏎", action: copyReference)
-                .help("Copy the kasa:// reference. It names the record and holds no secret.")
-            Spacer(minLength: 0)
-            actionButton("Open", key: "⌘⏎", action: openSelected)
-                .help("Open the record in the main window.")
-        }
-        .disabled(model.selected == nil)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-    }
-
-    /// A button that says which key does the same. Three of them share the
-    /// width of the panel, so they carry no symbol, and none gives up part
-    /// of its title to the others.
-    private func actionButton(_ title: String, key: String, action: @escaping () -> Void) -> some View {
+    private func paletteAction(_ title: String, key: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(verbatim: title)
-                Text(verbatim: key).foregroundStyle(.secondary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Keycap(text: key, fontSize: 10)
             }
             .lineLimit(1)
             .fixedSize()
         }
+        .kasaButton(.ghost, size: .compact)
         .accessibilityLabel(title)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let flash = store.flash {
-                FlashLine(flash: flash)
-            } else {
-                Label {
-                    Text(verbatim: GrantListing.summary(count: store.grants.count))
-                } icon: {
-                    Image(systemName: "checkmark.shield")
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Button("Open \(Brand.displayName)") { onOpenMain(nil) }
-            Button("Quit") { AppController.shared.quit() }
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 
     // MARK: Actions
@@ -219,41 +244,56 @@ private struct QuickAccessRow: View {
     let record: RecordInfo
     let selected: Bool
 
+    @State private var hovered = false
+
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: record.kind.symbol)
-                .frame(width: 20)
-                .foregroundStyle(selected ? AnyShapeStyle(selectedText) : AnyShapeStyle(.secondary))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: record.ref.path)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        HStack(spacing: 11) {
+            IconBadge(
+                symbol: record.kind.filledSymbol,
+                tint: record.kind.tint,
+                size: 28,
+                iconSize: 12.5
+            )
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                RefPathText(ref: record.ref, fontSize: 13)
                 Text(verbatim: RecordListModel.subtitle(of: record))
-                    .font(.caption)
-                    .foregroundStyle(selected ? AnyShapeStyle(selectedText.opacity(0.8)) : AnyShapeStyle(.secondary))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
-            Spacer(minLength: 0)
+
+            Spacer(minLength: 6)
+
             if record.level != .standard {
                 Image(systemName: LevelInfo.symbol(record.level))
-                    .foregroundStyle(selected ? AnyShapeStyle(selectedText) : AnyShapeStyle(.secondary))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(record.level.tint)
                     .help(LevelInfo.title(record.level))
                     .accessibilityLabel(LevelInfo.title(record.level))
             }
+
+            if selected {
+                Keycap(text: "⏎", fontSize: 10)
+            }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .foregroundStyle(selected ? selectedText : Color.primary)
+        .padding(.vertical, 7)
         .background(
-            selected ? Color(nsColor: .selectedContentBackgroundColor) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6))
-        .contentShape(Rectangle())
+            selected
+                ? Theme.rowSelectedBg
+                : (hovered ? Theme.hoverBg : .clear),
+            in: RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                .strokeBorder(selected ? Theme.rowSelectedBorder : .clear, lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .onHover { hovered = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
-
-    private var selectedText: Color { Color(nsColor: .alternateSelectedControlTextColor) }
 }
 
 /// What the menu bar item opens.
@@ -280,36 +320,45 @@ struct MenuBarContent: View {
                         controller.openMainWindow(record: ref)
                     })
             case .starting:
-                notice(symbol: "hourglass", title: "Opening the vault…", message: nil)
+                notice(symbol: "hourglass", tint: Theme.accent, title: "Opening the vault…", message: nil)
             case .failed(let message):
                 notice(
                     symbol: "exclamationmark.triangle.fill",
-                    title: "\(Brand.displayName) could not start", message: message)
+                    tint: Theme.amber,
+                    title: "\(Brand.displayName) could not start",
+                    message: message)
             }
         }
         .background(WindowReader { window = $0 })
     }
 
-    private func notice(symbol: String, title: String, message: String?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func notice(symbol: String, tint: Color, title: String, message: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             DevelopmentBanner(options: controller.store.options)
-            Label {
-                Text(verbatim: title).font(.headline)
-            } icon: {
-                Image(systemName: symbol)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    IconBadge(symbol: symbol, tint: tint, size: 30, iconSize: 13)
+                    Text(verbatim: title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                if let message {
+                    Text(verbatim: message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("Quit \(Brand.displayName)") { controller.quit() }
+                        .kasaButton(.secondary, size: .compact)
+                }
             }
-            if let message {
-                Text(verbatim: message)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Quit \(Brand.displayName)") { controller.quit() }
-            }
+            .padding(16)
         }
-        .padding(14)
         .frame(width: QuickAccessView.width)
+        .background(Theme.panelBg)
     }
 }
 
@@ -393,8 +442,9 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
                 self?.close()
                 self?.controller.openMainWindow(record: ref)
             })
-            .ignoresSafeArea()
         let host = NSHostingController(rootView: view)
+        host.safeAreaRegions = []
+        host.sizingOptions = []
         let panel = FloatingPanel.make(size: host.view.fittingSize, content: host)
         panel.delegate = self
         return panel

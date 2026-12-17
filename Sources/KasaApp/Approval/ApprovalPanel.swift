@@ -12,7 +12,7 @@ final class FloatingPanel: NSPanel {
     /// full-screen apps included.
     ///
     /// - Parameter title: shown in a title bar. Without one the panel has
-    ///   no title bar, and its content fills it.
+    ///   no visible title bar or window buttons, and its content fills it.
     static func make(size: NSSize, content: NSViewController, title: String? = nil) -> FloatingPanel {
         let panel = FloatingPanel(
             contentRect: NSRect(origin: .zero, size: size),
@@ -25,6 +25,9 @@ final class FloatingPanel: NSPanel {
         } else {
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                panel.standardWindowButton(button)?.isHidden = true
+            }
         }
         panel.isMovableByWindowBackground = true
         // Floating, not higher: the system's own dialog for Touch ID has
@@ -38,7 +41,11 @@ final class FloatingPanel: NSPanel {
         panel.isRestorable = false
         panel.animationBehavior = .utilityWindow
         panel.contentViewController = content
-        panel.setContentSize(size)
+        if title == nil {
+            panel.setFrame(NSRect(origin: .zero, size: size), display: false)
+        } else {
+            panel.setContentSize(size)
+        }
         return panel
     }
 
@@ -106,10 +113,12 @@ final class ApprovalPanelController {
     }
 
     private func makePanel() -> FloatingPanel {
-        let host = NSHostingController(rootView: ApprovalRootView(center: center, options: options))
+        let host = NSHostingController(
+            rootView: ApprovalRootView(center: center, options: options))
+        host.safeAreaRegions = []
         host.sizingOptions = []
         return FloatingPanel.make(
             size: NSSize(width: ApprovalLayout.width, height: ApprovalLayout.height), content: host,
-            title: "\(Brand.displayName): a request needs your answer")
+            title: nil)
     }
 }

@@ -3,6 +3,34 @@ import KasaCore
 import KasaDaemon
 import SwiftUI
 
+// MARK: Shared Page Header
+
+private struct PageHeader<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                if let subtitle {
+                    Text(verbatim: subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 24)
+        .frame(height: Theme.headerHeight)
+        .background(Theme.canvasBg)
+    }
+}
+
 // MARK: Approvals
 
 /// The approvals in effect: who may use what without being asked again,
@@ -12,25 +40,40 @@ struct ApprovalsPage: View {
     @State private var isConfirmingRevokeAll = false
 
     var body: some View {
-        Group {
-            if store.grants.isEmpty {
-                ContentUnavailableView {
-                    Label("No Approvals in Effect", systemImage: "checkmark.shield")
-                } description: {
-                    Text("When you allow an agent to use a record for a while, it is listed here until it ends or you end it.")
+        VStack(spacing: 0) {
+            PageHeader(
+                title: "Approvals",
+                subtitle: GrantListing.summary(count: store.grants.count)
+            ) {
+                if !store.grants.isEmpty {
+                    Button("Revoke All…") { isConfirmingRevokeAll = true }
+                        .kasaButton(.subtleDestructive, size: .compact)
+                        .help("End every approval now")
                 }
+            }
+            Hairline()
+
+            if store.grants.isEmpty {
+                KasaEmptyState(
+                    symbol: "checkmark.shield",
+                    title: "No Approvals in Effect",
+                    message: "When you allow an agent to use a record for a while, it appears here until it expires or you revoke it."
+                )
             } else {
-                list
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(store.grants) { grant in
+                            GrantCard(grant: grant) { store.revokeGrant(id: grant.id) }
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 22)
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
-        .navigationTitle("Approvals")
-        .toolbar {
-            ToolbarItem {
-                Button("Revoke All…") { isConfirmingRevokeAll = true }
-                    .disabled(store.grants.isEmpty)
-                    .help("End every approval now")
-            }
-        }
+        .background(Theme.canvasBg)
         .confirmationDialog("End every approval?", isPresented: $isConfirmingRevokeAll, titleVisibility: .visible) {
             Button("Revoke All", role: .destructive) { store.revokeAllGrants() }
             Button("Cancel", role: .cancel) {}
@@ -38,54 +81,64 @@ struct ApprovalsPage: View {
             Text("Agents will have to ask again before they use a record. Nothing else changes.")
         }
     }
-
-    private var list: some View {
-        List(store.grants) { grant in
-            GrantRow(grant: grant) { store.revokeGrant(id: grant.id) }
-        }
-        .listStyle(.inset)
-    }
 }
 
-/// One approval: the record, who may use it and how far that reaches, when
-/// it ends, and the button that ends it now.
-///
-/// A row and not the line of a table: the button stays in sight however
-/// narrow the window is, which a column at the end of a table does not.
-private struct GrantRow: View {
+/// One active approval card.
+private struct GrantCard: View {
     let grant: Grant
     var onRevoke: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: grant.ref.path)
-                    .font(.system(.body, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(verbatim: GrantListing.line(grant))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .help(GrantListing.coversExplanation(grant))
-            }
-            Spacer(minLength: 12)
-            // How long is left is what a person looks for. The clock time
-            // is under it, for the one who wants to be exact.
-            TimelineView(.periodic(from: .now, by: 20)) { context in
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(verbatim: "Ends \(Formatting.relative(grant.expiresAt, to: context.date))")
-                    Text(verbatim: Formatting.day(grant.expiresAt))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        KasaCard(padding: 14) {
+            HStack(alignment: .center, spacing: 13) {
+                IconBadge(
+                    symbol: grant.handsOver ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
+                    tint: grant.handsOver ? Theme.amber : Theme.emerald,
+                    size: 34,
+                    iconSize: 15
+                )
+
+                VStack(alignment: .leading, spacing: 5) {
+                    RefPathText(ref: grant.ref, fontSize: 13.5, monospaced: true)
+
+                    HStack(spacing: 6) {
+                        Text(verbatim: Shown.line(grant.requesterLabel, limit: 80))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+
+                        Chip(
+                            text: GrantListing.covers(grant),
+                            tint: grant.handsOver ? Theme.amber : Theme.emerald
+                        )
+                        .help(GrantListing.coversExplanation(grant))
+
+                        Text(verbatim: GrantListing.uses(grant))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                 }
-                .lineLimit(1)
-                .fixedSize()
+
+                Spacer(minLength: 12)
+
+                TimelineView(.periodic(from: .now, by: 20)) { context in
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(verbatim: "Ends \(Formatting.relative(grant.expiresAt, to: context.date))")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(verbatim: Formatting.day(grant.expiresAt))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .lineLimit(1)
+                    .fixedSize()
+                }
+
+                Button("Revoke", action: onRevoke)
+                    .kasaButton(.secondary, size: .compact)
+                    .help("End this approval now")
             }
-            Button("Revoke", action: onRevoke)
-                .help("End this approval now")
         }
-        .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
     }
 }
@@ -102,21 +155,39 @@ struct ActivityPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            verificationBar
-            Divider()
+            PageHeader(
+                title: "Activity",
+                subtitle: rows.count >= ActivityListing.limit
+                    ? "Showing latest \(ActivityListing.limit) entries"
+                    : (rows.isEmpty ? nil : Formatting.count(rows.count, "entry", plural: "entries"))
+            ) {
+                Button {
+                    Task { await check() }
+                } label: {
+                    Label("Check Integrity", systemImage: "checkmark.seal")
+                }
+                .kasaButton(.secondary, size: .compact)
+                .disabled(isChecking)
+            }
+            Hairline()
+            verificationStrip
+            Hairline(color: Theme.subtleDivider)
+
             if rows.isEmpty {
-                ContentUnavailableView(
-                    "Nothing Logged Yet", systemImage: "list.bullet.rectangle",
-                    description: Text("Every use of a record, every change and every refusal is written here."))
+                KasaEmptyState(
+                    symbol: "clock.arrow.circlepath",
+                    title: "Nothing Logged Yet",
+                    message: "Every use of a record, every vault change, and every refusal is recorded in this tamper-evident log."
+                )
             } else {
-                table
+                logTable
                 if let row = rows.first(where: { $0.id == selection }) {
-                    Divider()
+                    Hairline()
                     ActivityDetail(row: row)
                 }
             }
         }
-        .navigationTitle("Activity")
+        .background(Theme.canvasBg)
         .task(id: store.revision) { await load() }
         // Checking reads the whole log. It waits for a quiet moment.
         .task(id: store.revision) {
@@ -126,75 +197,64 @@ struct ActivityPage: View {
         }
     }
 
-    private var verificationBar: some View {
+    private var verificationStrip: some View {
         HStack(spacing: 8) {
             if let verification {
                 Image(systemName: verification.intact ? "checkmark.seal.fill" : "exclamationmark.octagon.fill")
-                    .foregroundStyle(verification.intact ? Color.green : Color.red)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(verification.intact ? Theme.emerald : Theme.crimson)
                     .accessibilityHidden(true)
                 Text(verbatim: ActivityListing.verificationLine(verification))
-                    .foregroundStyle(verification.intact ? Color.primary : Color.red)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(verification.intact ? Theme.textPrimary : Theme.crimson)
                     .lineLimit(2)
             } else {
                 ProgressView().controlSize(.small)
-                Text("Checking that the log was not altered…")
-                    .foregroundStyle(.secondary)
+                Text("Verifying log hash chain…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 8)
-            if rows.count >= ActivityListing.limit {
-                Text(verbatim: "Showing the latest \(ActivityListing.limit) entries")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Button("Check Again") {
-                Task { await check() }
-            }
-            .disabled(isChecking)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 9)
+        .background(verificationBackground)
     }
 
-    /// The columns before the last are as wide as what they usually hold,
-    /// and no wider: what is left goes to the last one. It says what was
-    /// done, the operation and then the command or the request, which is
-    /// the longest thing in a row. Picking a row shows all of it under the
-    /// table.
-    private var table: some View {
-        Table(rows, selection: $selection) {
-            TableColumn("Time") { row in
-                Text(verbatim: row.time).lineLimit(1)
+    private var verificationBackground: Color {
+        guard let verification else { return Theme.listBg }
+        return verification.intact ? Theme.emeraldSoft.opacity(0.6) : Theme.crimsonSoft
+    }
+
+    private var logTable: some View {
+        VStack(spacing: 0) {
+            // Column header
+            HStack(spacing: 12) {
+                Text("TIME").frame(width: 126, alignment: .leading)
+                Text("OUTCOME").frame(width: 96, alignment: .leading)
+                Text("WHO").frame(width: 150, alignment: .leading)
+                Text("RECORDS").frame(width: 145, alignment: .leading)
+                Text("WHAT").frame(maxWidth: .infinity, alignment: .leading)
             }
-            .width(min: 110, ideal: 135, max: 200)
-            TableColumn("Outcome") { row in
-                Label {
-                    Text(verbatim: ActivityListing.title(row.outcome))
-                } icon: {
-                    Image(systemName: ActivityListing.symbol(row.outcome))
+            .font(.system(size: 10.5, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(Theme.textTertiary)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .background(Theme.listBg)
+
+            Hairline(color: Theme.subtleDivider)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 { Hairline(color: Theme.subtleDivider, inset: 24) }
+                        ActivityTableRow(row: row, selected: selection == row.id) {
+                            selection = selection == row.id ? nil : row.id
+                        }
+                    }
                 }
-                .foregroundStyle(ActivityListing.color(row.outcome))
-            }
-            .width(min: 90, ideal: 100, max: 120)
-            TableColumn("Who") { row in
-                Text(verbatim: row.who).lineLimit(1)
-            }
-            .width(min: 100, ideal: 165, max: 260)
-            TableColumn("Records") { row in
-                Text(verbatim: row.records)
-                    .font(.system(.body, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .width(min: 100, ideal: 150, max: 260)
-            TableColumn("What") { row in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: row.operation)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                        .fixedSize()
-                    Text(verbatim: row.what)
-                        .lineLimit(2)
-                }
+                .padding(.bottom, 12)
             }
         }
     }
@@ -213,6 +273,89 @@ struct ActivityPage: View {
     }
 }
 
+private struct ActivityTableRow: View {
+    let row: ActivityRow
+    let selected: Bool
+    var onSelect: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(alignment: .center, spacing: 12) {
+                Text(verbatim: row.time)
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .frame(width: 126, alignment: .leading)
+
+                Chip(
+                    text: ActivityListing.title(row.outcome),
+                    symbol: ActivityListing.symbol(row.outcome),
+                    tint: outcomeTint(row.outcome)
+                )
+                .frame(width: 96, alignment: .leading)
+
+                Text(verbatim: row.who)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: 150, alignment: .leading)
+
+                Group {
+                    if row.records.isEmpty {
+                        Text("—")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textTertiary)
+                    } else {
+                        Text(verbatim: row.records)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .frame(width: 145, alignment: .leading)
+
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: row.operation)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.textPrimary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        .fixedSize()
+                    if !row.what.isEmpty {
+                        Text(verbatim: row.what)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 9)
+            .background(selected ? Theme.rowSelectedBg : (hovered ? Theme.hoverBg : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+
+    private func outcomeTint(_ outcome: AuditEntry.Outcome) -> Color {
+        switch outcome {
+        case .approved: return Theme.emerald
+        case .allowed: return Theme.accent
+        case .changed: return Theme.textSecondary
+        case .denied: return Theme.crimson
+        case .failed: return Theme.amber
+        }
+    }
+}
+
 /// One entry of the log in full.
 ///
 /// A command or an address is often longer than a table cell, and what a
@@ -223,27 +366,27 @@ struct ActivityDetail: View {
 
     var body: some View {
         ScrollView {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 5) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 6) {
                 line("Time", row.moment)
                 GridRow {
                     title("Outcome")
-                    Label {
-                        Text(verbatim: ActivityListing.title(row.outcome))
-                    } icon: {
-                        Image(systemName: ActivityListing.symbol(row.outcome))
-                    }
-                    .foregroundStyle(ActivityListing.color(row.outcome))
+                    Chip(
+                        text: ActivityListing.title(row.outcome),
+                        symbol: ActivityListing.symbol(row.outcome),
+                        tint: outcomeTint(row.outcome)
+                    )
                 }
-                line("Operation", row.operation)
+                line("Operation", row.operation, monospaced: true)
                 line("Who", row.who)
                 if !row.records.isEmpty { line("Records", row.records, monospaced: true) }
                 if !row.what.isEmpty { line("What", row.what, monospaced: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 14)
         }
-        .frame(maxHeight: 170)
+        .background(Theme.panelFooterBg)
+        .frame(maxHeight: 175)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("The selected entry")
@@ -251,7 +394,8 @@ struct ActivityDetail: View {
 
     private func title(_ text: String) -> some View {
         Text(verbatim: text)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Theme.textTertiary)
             .gridColumnAlignment(.trailing)
     }
 
@@ -259,9 +403,20 @@ struct ActivityDetail: View {
         GridRow {
             title(name)
             Text(verbatim: value)
-                .font(monospaced ? .system(.callout, design: .monospaced) : .body)
+                .font(monospaced ? .system(size: 12, design: .monospaced) : .system(size: 12.5))
+                .foregroundStyle(Theme.textPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func outcomeTint(_ outcome: AuditEntry.Outcome) -> Color {
+        switch outcome {
+        case .approved: return Theme.emerald
+        case .allowed: return Theme.accent
+        case .changed: return Theme.textSecondary
+        case .denied: return Theme.crimson
+        case .failed: return Theme.amber
         }
     }
 }
@@ -276,54 +431,150 @@ struct RulesPage: View {
     @State private var removing: GlobalRule?
 
     var body: some View {
-        Form {
-            Section {
-                Text("A rule for all records blocks a kind of request, asks you every time, or limits how often it may happen, whichever record is used. Such rules can only take access away, never give it.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            PageHeader(
+                title: "Rules",
+                subtitle: store.rules.isEmpty
+                    ? "Global restrictions across all records"
+                    : "\(Formatting.count(store.rules.count, "global rule")) active"
+            ) {
+                EmptyView()
             }
+            Hairline()
 
-            Section("Rules") {
-                if store.rules.isEmpty {
-                    Text("There are no rules for all records.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(store.rules) { rule in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: Shown.line(rule.rule.summary, limit: 600))
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                            Text(verbatim: rule.host == "*" ? "on every host" : "on \(Shown.line(rule.host, limit: 200))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Calm explanatory callout
+                    HStack(alignment: .top, spacing: 11) {
+                        IconBadge(symbol: "hand.raised.fill", tint: Theme.accent, size: 30, iconSize: 13)
+                        Text("Global rules block requests, force confirmation, or rate-limit traffic across every record. They can only restrict access, never widen it.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.cardBg, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
+                            .strokeBorder(Theme.cardBorder, lineWidth: 1)
+                    )
+
+                    // Active rules
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Active Rules")
+                        KasaCard {
+                            if store.rules.isEmpty {
+                                Text("No global rules yet.")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .padding(14)
+                            } else {
+                                ForEach(Array(store.rules.enumerated()), id: \.element.id) { index, rule in
+                                    if index > 0 { Hairline(color: Theme.subtleDivider) }
+                                    HStack(spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            RuleSyntaxLine(summary: Shown.line(rule.rule.summary, limit: 600))
+                                            Text(verbatim: rule.host == "*" ? "on every host" : "on \(Shown.line(rule.host, limit: 200))")
+                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .foregroundStyle(Theme.textTertiary)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Button("Remove…") { removing = rule }
+                                            .kasaButton(.subtleDestructive, size: .compact)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 11)
+                                }
+                            }
                         }
-                        Spacer(minLength: 8)
-                        Button("Remove…") { removing = rule }
+                    }
+
+                    // Add rule card
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Add a Rule")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text("Host")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(Theme.textSecondary)
+                                        KasaFieldBox {
+                                            TextField(
+                                                "",
+                                                text: $form.host,
+                                                prompt: Text(verbatim: "* or api.example.com").foregroundStyle(Theme.textTertiary)
+                                            )
+                                            .textFieldStyle(.plain)
+                                            .font(.system(size: 12.5, design: .monospaced))
+                                        }
+                                    }
+                                    .frame(width: 200)
+
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text("Rule")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(Theme.textSecondary)
+                                        KasaFieldBox {
+                                            TextField(
+                                                "",
+                                                text: $form.text,
+                                                prompt: Text(verbatim: "deny DELETE /v1/**").foregroundStyle(Theme.textTertiary)
+                                            )
+                                            .textFieldStyle(.plain)
+                                            .font(.system(size: 12.5, design: .monospaced))
+                                            .onSubmit(add)
+                                        }
+                                    }
+                                }
+
+                                // Quick-fill examples
+                                HStack(spacing: 6) {
+                                    Text("Examples:")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(Theme.textTertiary)
+                                    ForEach(RuleForm.examples, id: \.self) { example in
+                                        Button {
+                                            form.text = example
+                                        } label: {
+                                            Text(verbatim: example)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(Theme.textSecondary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .strokeBorder(Theme.subtleDivider, lineWidth: 1)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                ProblemText(message: problem)
+
+                                HStack {
+                                    Text("Start with deny, ask, or limit followed by method and path.")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.textTertiary)
+                                    Spacer()
+                                    Button("Add Rule", action: add)
+                                        .kasaButton(.primary, size: .regular)
+                                        .disabled(form.text.trimmingCharacters(in: .whitespaces).isEmpty)
+                                }
+                            }
+                        }
                     }
                 }
-            }
-
-            Section("Add a Rule") {
-                TextField("Host", text: $form.host, prompt: Text(verbatim: "* for every host, or api.example.com"))
-                TextField("Rule", text: $form.text, prompt: Text(verbatim: "deny DELETE /v1/**"))
-                    .font(.system(.body, design: .monospaced))
-                    .onSubmit(add)
-                Text(verbatim: RuleForm.help)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ProblemText(message: problem)
-                HStack {
-                    Spacer()
-                    Button("Add Rule", action: add)
-                        .disabled(form.text.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Rules")
+        .background(Theme.canvasBg)
         .confirmationDialog(
             "Remove this rule?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -374,102 +625,197 @@ struct SettingsPage: View {
     @State private var problem: String?
 
     var body: some View {
-        Form {
-            Section("Approvals") {
-                Picker(
-                    "“Allow for a while” lasts",
-                    selection: Binding(get: { store.grantDuration }, set: { setDuration($0) })
-                ) {
-                    ForEach(GrantListing.durationChoices(including: store.grantDuration), id: \.self) { seconds in
-                        Text(verbatim: Formatting.duration(seconds)).tag(seconds)
-                    }
-                }
-                Text("How long an agent may keep using a record after you chose to allow it for a while. Approvals already given keep the length they were given with.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ProblemText(message: problem)
+        VStack(spacing: 0) {
+            PageHeader(title: "Settings", subtitle: "Vault defaults, shortcut, and agent setup") {
+                EmptyView()
             }
+            Hairline()
 
-            Section("Shortcut") {
-                LabeledContent("Open the search panel") {
-                    HStack(spacing: 8) {
-                        if isRecording {
-                            Text("Press the new shortcut, or Escape to keep the old one")
-                                .foregroundStyle(.secondary)
-                        } else if let hotkey = hotkeys.setting.hotkey {
-                            Text(verbatim: hotkey.display)
-                                .font(.system(.body, design: .monospaced))
-                                .accessibilityLabel(hotkey.spokenDisplay)
-                        } else {
-                            Text("Off").foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Approvals duration
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Approvals")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("“Allow for a while” lasts")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(Theme.textPrimary)
+                                        Text("Existing approvals keep the duration they were granted with.")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                    Spacer(minLength: 10)
+                                    Picker(
+                                        "",
+                                        selection: Binding(get: { store.grantDuration }, set: { setDuration($0) })
+                                    ) {
+                                        ForEach(GrantListing.durationChoices(including: store.grantDuration), id: \.self) { seconds in
+                                            Text(verbatim: Formatting.duration(seconds)).tag(seconds)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 140)
+                                }
+                                ProblemText(message: problem)
+                            }
                         }
-                        Button(isRecording ? "Cancel" : "Change…") { toggleRecording() }
+                    }
+
+                    // Global shortcut
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Global Shortcut")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Open Quick Search")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(Theme.textPrimary)
+                                        Text("Works from any app. Needs Command, Control, or Option.")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                    Spacer(minLength: 10)
+
+                                    if isRecording {
+                                        Text("Press shortcut or Esc…")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(Theme.accent)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    } else if let hotkey = hotkeys.setting.hotkey {
+                                        Keycap(text: hotkey.display, fontSize: 12.5)
+                                            .accessibilityLabel(hotkey.spokenDisplay)
+                                    } else {
+                                        Chip(text: "Off", tint: Theme.textTertiary)
+                                    }
+
+                                    Button(isRecording ? "Cancel" : "Change…") { toggleRecording() }
+                                        .kasaButton(.secondary, size: .compact)
+                                }
+
+                                Hairline(color: Theme.subtleDivider)
+
+                                HStack(spacing: 8) {
+                                    Spacer()
+                                    Button("Reset to \(Hotkey.standard.display)") { hotkeys.change(to: .standard) }
+                                        .kasaButton(.ghost, size: .compact)
+                                        .disabled(hotkeys.setting == .standard || isRecording)
+                                        .accessibilityLabel("Use \(Hotkey.standard.spokenDisplay)")
+                                    Button("Turn Off") { hotkeys.change(to: .off) }
+                                        .kasaButton(.ghost, size: .compact)
+                                        .disabled(hotkeys.setting == .off || isRecording)
+                                }
+
+                                if hotkeys.isRefused {
+                                    ProblemText(message: "macOS did not accept this shortcut — another app may already be using it.")
+                                }
+                            }
+                        }
+                        .background(KeyDownMonitor(handler: record))
+                    }
+
+                    // Agents setup
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Connect Coding Agents")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Run once in a terminal to configure Claude Code, Codex, and Gemini CLI to request credentials through \(Brand.displayName).")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                CopyableLine(text: "\(Brand.cli) setup", what: "command", promptPrefix: "$")
+
+                                if let install = Self.installCommand {
+                                    Hairline(color: Theme.subtleDivider)
+                                    Text("Link the bundled \(Brand.cli) CLI onto your PATH:")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                    CopyableLine(text: install, what: "command", promptPrefix: "$")
+                                }
+                            }
+                        }
+                    }
+
+                    // Vault diagnostics
+                    if let status = store.status {
+                        VStack(alignment: .leading, spacing: 0) {
+                            KasaSectionHeader(title: "Vault Diagnostics")
+                            KasaCard {
+                                diagnosticRow("Vault folder", status.home)
+                                if let paths = store.paths {
+                                    Hairline(color: Theme.subtleDivider)
+                                    diagnosticRow("Client socket", paths.socket.path)
+                                }
+                                Hairline(color: Theme.subtleDivider)
+                                diagnosticRow(
+                                    "SSH agent socket",
+                                    status.sshAgentSocket ?? "Not running",
+                                    statusDot: status.sshAgentSocket != nil ? Theme.emerald : Theme.textTertiary
+                                )
+                                Hairline(color: Theme.subtleDivider)
+                                diagnosticRow(
+                                    "Proxy",
+                                    status.proxyPort.map { "127.0.0.1:\($0)" } ?? "Not running",
+                                    statusDot: status.proxyPort != nil ? Theme.emerald : Theme.textTertiary
+                                )
+                                Hairline(color: Theme.subtleDivider)
+                                diagnosticRow(
+                                    "Master key",
+                                    status.keyProvider == "keychain"
+                                        ? "macOS Keychain"
+                                        : "File next to vault (not safe)",
+                                    statusDot: status.keyProvider == "keychain" ? Theme.emerald : Theme.amber
+                                )
+                                Hairline(color: Theme.subtleDivider)
+                                diagnosticRow(
+                                    "Approvals",
+                                    status.approver == "app" ? "Answered in app" : status.approver
+                                )
+                                Hairline(color: Theme.subtleDivider)
+                                diagnosticRow("Version", "\(status.version) (pid \(status.processID))")
+                            }
+                        }
                     }
                 }
-                HStack {
-                    Spacer()
-                    Button("Use \(Hotkey.standard.display)") { hotkeys.change(to: .standard) }
-                        .disabled(hotkeys.setting == .standard || isRecording)
-                        .accessibilityLabel("Use \(Hotkey.standard.spokenDisplay)")
-                    Button("Turn Off") { hotkeys.change(to: .off) }
-                        .disabled(hotkeys.setting == .off || isRecording)
-                }
-                if hotkeys.isRefused {
-                    ProblemText(message: "The system did not accept this shortcut. Another app may be using it. Pick another one.")
-                }
-                Text("A shortcut needs Command, Control or Option. It works from any app.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .background(KeyDownMonitor(handler: record))
-
-            Section("Where Things Are") {
-                if let status = store.status {
-                    location("Vault folder", status.home)
-                    if let paths = store.paths {
-                        location("Socket for clients", paths.socket.path)
-                    }
-                    location("SSH agent socket", status.sshAgentSocket ?? "Not running")
-                    location("Proxy", status.proxyPort.map { "127.0.0.1:\($0)" } ?? "Not running")
-                    location("Master key", status.keyProvider == "keychain" ? "In the keychain" : "In a file next to the vault (not safe)")
-                    location("Approvals are answered", status.approver == "app" ? "Here, in the app" : status.approver)
-                    location("Version", "\(status.version) (process \(status.processID))")
-                }
-            }
-
-            Section("Agents") {
-                Text("Run this once in a terminal. It teaches your coding agents to ask \(Brand.displayName) for credentials instead of reading them from files.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                CopyableLine(text: "\(Brand.cli) setup", what: "command")
-                if let install = Self.installCommand {
-                    Text("The \(Brand.cli) command is inside the app. To use it from a terminal, link it into a folder on your PATH. This asks for your password:")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    CopyableLine(text: install, what: "command")
-                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Settings")
+        .background(Theme.canvasBg)
         .onDisappear {
             if isRecording { stopRecording() }
         }
     }
 
-    private func location(_ title: String, _ value: String) -> some View {
-        LabeledContent {
-            Text(verbatim: value)
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.middle)
-        } label: {
+    private func diagnosticRow(_ title: String, _ value: String, statusDot: Color? = nil) -> some View {
+        HStack(alignment: .center, spacing: 12) {
             Text(verbatim: title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+            Spacer(minLength: 16)
+            HStack(spacing: 6) {
+                if let statusDot {
+                    Circle()
+                        .fill(statusDot)
+                        .frame(width: 6.5, height: 6.5)
+                }
+                Text(verbatim: value)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     /// How to put the command line tool that ships inside the app on the

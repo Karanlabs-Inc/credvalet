@@ -2,36 +2,106 @@ import AppKit
 import KasaCore
 import SwiftUI
 
-// MARK: Shared parts
+// MARK: Shared form primitives
 
-/// Picks how a secret is attached to a request, and shows the recipe that
-/// results.
+/// A clean vertical field row inside a form card: crisp label above a recessed input.
+private struct FormRow<Content: View>: View {
+    let label: String
+    var hint: String? = nil
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+            content()
+            if let hint {
+                Text(verbatim: hint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// A bordered text input consistent across all Kasa forms.
+private struct KasaTextInput: View {
+    let placeholder: String
+    @Binding var text: String
+    var monospaced: Bool = false
+    var disabled: Bool = false
+    var onSubmit: (() -> Void)? = nil
+
+    var body: some View {
+        KasaFieldBox {
+            TextField("", text: $text, prompt: Text(verbatim: placeholder).foregroundStyle(Theme.textTertiary))
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: monospaced ? .monospaced : .default))
+                .foregroundStyle(Theme.textPrimary)
+                .disabled(disabled)
+                .onSubmit { onSubmit?() }
+        }
+        .opacity(disabled ? 0.6 : 1)
+    }
+}
+
+/// Picks how a secret is attached to a request, and shows the recipe that results.
 struct AuthEditor: View {
     @Binding var setting: AuthSetting
 
     var body: some View {
-        Picker("How it is sent", selection: $setting.form) {
-            ForEach(setting.availableForms) { form in
-                Text(verbatim: form.title).tag(form)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("How it is sent")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 10)
+                Picker("", selection: $setting.form) {
+                    ForEach(setting.availableForms) { form in
+                        Text(verbatim: form.title).tag(form)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 220)
             }
+
+            switch setting.form {
+            case .header:
+                HStack(spacing: 10) {
+                    FormRow(label: "Header name") {
+                        KasaTextInput(placeholder: "X-API-Key", text: $setting.headerName, monospaced: true)
+                    }
+                    FormRow(label: "Prefix before secret") {
+                        KasaTextInput(placeholder: "optional", text: $setting.headerPrefix, monospaced: true)
+                    }
+                }
+            case .query:
+                FormRow(label: "Parameter name") {
+                    KasaTextInput(placeholder: "api_key", text: $setting.queryName, monospaced: true)
+                }
+            case .basic:
+                FormRow(label: "User name") {
+                    KasaTextInput(placeholder: "the secret is the password", text: $setting.username)
+                }
+            case .pathPrefix:
+                FormRow(label: "Path before the secret") {
+                    KasaTextInput(placeholder: "/bot", text: $setting.pathPrefix, monospaced: true)
+                }
+            case .none, .bearer, .preset:
+                EmptyView()
+            }
+
+            Text(verbatim: Shown.line(setting.summary, limit: 600))
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        switch setting.form {
-        case .header:
-            TextField("Header name", text: $setting.headerName, prompt: Text(verbatim: "X-API-Key"))
-            TextField("Text before the secret", text: $setting.headerPrefix, prompt: Text(verbatim: "none"))
-        case .query:
-            TextField("Parameter name", text: $setting.queryName, prompt: Text(verbatim: "api_key"))
-        case .basic:
-            TextField("User name", text: $setting.username, prompt: Text(verbatim: "the secret is the password"))
-        case .pathPrefix:
-            TextField("Path before the secret", text: $setting.pathPrefix, prompt: Text(verbatim: "/bot"))
-        case .none, .bearer, .preset:
-            EmptyView()
-        }
-        Text(verbatim: Shown.line(setting.summary, limit: 600))
-            .font(.system(.caption, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -40,15 +110,23 @@ struct LevelPicker: View {
     @Binding var level: SecurityLevel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Picker("Level", selection: $level) {
-                ForEach(SecurityLevel.allCases, id: \.self) { level in
-                    Text(verbatim: LevelInfo.title(level)).tag(level)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Level")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 10)
+                Picker("", selection: $level) {
+                    ForEach(SecurityLevel.allCases, id: \.self) { level in
+                        Text(verbatim: LevelInfo.title(level)).tag(level)
+                    }
                 }
+                .labelsHidden()
+                .frame(maxWidth: 220)
             }
             Text(verbatim: LevelInfo.explanation(level))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -61,13 +139,17 @@ struct ExplainedToggle: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Toggle(isOn: $isOn) {
                 Text(verbatim: title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
             }
+            .toggleStyle(.switch)
+            .controlSize(.small)
             Text(verbatim: explanation)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -82,10 +164,17 @@ struct NeverSentNote: View {
     let hadDestination: Bool
 
     var body: some View {
-        Text(verbatim: LevelInfo.neverSent(kind, hadDestination: hadDestination))
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "network.slash")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            Text(verbatim: LevelInfo.neverSent(kind, hadDestination: hadDestination))
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -96,28 +185,40 @@ struct PlainFieldsEditor: View {
     var onRemove: (UUID) -> Void
 
     var body: some View {
-        ForEach($fields) { $field in
-            HStack(spacing: 8) {
-                TextField("Name", text: $field.name, prompt: Text(verbatim: "name"))
-                    .frame(width: 150)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach($fields) { $field in
+                HStack(spacing: 8) {
+                    KasaTextInput(placeholder: "name", text: $field.name, monospaced: true, disabled: field.required)
+                        .frame(width: 145)
+                    KasaTextInput(placeholder: field.required ? "required" : "value", text: $field.value, monospaced: true)
+                    Button {
+                        onRemove(field.id)
+                    } label: {
+                        Image(systemName: "minus.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(field.required ? Theme.textTertiary.opacity(0.4) : Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
                     .disabled(field.required)
-                TextField("Value", text: $field.value, prompt: Text(verbatim: field.required ? "needed" : "value"))
-                Button {
-                    onRemove(field.id)
-                } label: {
-                    Image(systemName: "minus.circle")
+                    .help("Remove this field")
+                    .accessibilityLabel("Remove the field \(field.name)")
                 }
-                .buttonStyle(.borderless)
-                .disabled(field.required)
-                .help("Remove this field")
-                .accessibilityLabel("Remove the field \(field.name)")
             }
-            .labelsHidden()
+
+            HStack(spacing: 10) {
+                Button {
+                    onAdd()
+                } label: {
+                    Label("Add Field", systemImage: "plus")
+                }
+                .kasaButton(.secondary, size: .compact)
+
+                Text("Plain fields are readable by agents (host, username, port).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.top, 2)
         }
-        Button("Add a Field", action: onAdd)
-        Text("Plain fields are not secret. A client can read them: a user name, a host, a port.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
     }
 }
 
@@ -142,88 +243,182 @@ struct RecordEditorView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                HStack {
-                    Text(verbatim: "Editing \(record.ref.path)")
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    Button("Cancel", role: .cancel) { onDone(nil) }
-                        .keyboardShortcut(.cancelAction)
-                    Button("Save", action: save)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(store.isChanging)
-                }
-                ProblemText(message: problem)
+        VStack(spacing: 0) {
+            // Sticky top bar
+            HStack(spacing: 10) {
+                IconBadge(symbol: draft.kind.filledSymbol, tint: draft.kind.tint, size: 26, iconSize: 12)
+                Text(verbatim: "Editing \(record.ref.path)")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                Button("Cancel", role: .cancel) { onDone(nil) }
+                    .kasaButton(.ghost, size: .compact)
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: save)
+                    .kasaButton(.primary, size: .compact)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(store.isChanging)
             }
+            .padding(.horizontal, 24)
+            .frame(height: Theme.headerHeight)
 
-            Section("Name and Kind") {
-                TextField("Name", text: $draft.name, prompt: Text(verbatim: "myapp/stripe"))
-                TextField("Title", text: $draft.title, prompt: Text(verbatim: "optional"))
-                Picker("Kind", selection: $draft.kind) {
-                    ForEach(RecordKind.allCases, id: \.self) { kind in
-                        Text(verbatim: kind.displayName).tag(kind)
+            Hairline()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    ProblemText(message: problem)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Identity")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 10) {
+                                    FormRow(label: "Name") {
+                                        KasaTextInput(placeholder: "myapp/stripe", text: $draft.name, monospaced: true)
+                                    }
+                                    FormRow(label: "Kind") {
+                                        Picker("", selection: $draft.kind) {
+                                            ForEach(RecordKind.allCases, id: \.self) { kind in
+                                                Text(verbatim: kind.displayName).tag(kind)
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .frame(width: 170)
+                                }
+
+                                FormRow(label: "Title") {
+                                    KasaTextInput(placeholder: "Short description (optional)", text: $draft.title)
+                                }
+
+                                HStack(spacing: 10) {
+                                    FormRow(label: "Service") {
+                                        KasaTextInput(placeholder: "optional", text: $draft.service)
+                                    }
+                                    FormRow(label: "Environment") {
+                                        KasaTextInput(placeholder: "prod, staging, dev", text: $draft.environment)
+                                    }
+                                    FormRow(label: "Tags") {
+                                        KasaTextInput(placeholder: "billing, ci", text: $draft.tags)
+                                    }
+                                }
+                            }
+                        }
                     }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Plain Fields")
+                        KasaCard(padding: 14) {
+                            PlainFieldsEditor(
+                                fields: $draft.fields,
+                                onAdd: { draft.addField() },
+                                onRemove: { draft.removeField(id: $0) }
+                            )
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Where the Secret May Be Sent")
+                        KasaCard(padding: 14) {
+                            if draft.kind.isSentInRequests {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    FormRow(label: "Allowed hosts") {
+                                        KasaTextInput(
+                                            placeholder: "api.example.com, *.example.org",
+                                            text: $draft.hosts,
+                                            monospaced: true
+                                        )
+                                    }
+                                    Hairline(color: Theme.subtleDivider)
+                                    AuthEditor(setting: $draft.auth)
+                                }
+                            } else {
+                                NeverSentNote(kind: draft.kind, hadDestination: !record.hosts.isEmpty || record.auth != nil)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "How Agents May Use It")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                LevelPicker(level: $draft.level)
+                                Hairline(color: Theme.subtleDivider)
+                                ExplainedToggle(
+                                    title: LevelInfo.handOverTitle,
+                                    explanation: LevelInfo.handOverExplanation,
+                                    isOn: $draft.allowEnvironment
+                                )
+                                Hairline(color: Theme.subtleDivider)
+                                ExplainedToggle(
+                                    title: LevelInfo.writeOnceTitle,
+                                    explanation: record.writeOnce
+                                        ? "This record is write once. That cannot be taken back."
+                                        : LevelInfo.writeOnceExplanation,
+                                    isOn: $draft.writeOnce
+                                )
+                                .disabled(record.writeOnce)
+                                Hairline(color: Theme.subtleDivider)
+                                FormRow(label: "Usual variable name") {
+                                    KasaTextInput(placeholder: "STRIPE_SECRET_KEY", text: $draft.envName, monospaced: true)
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Rules for This Record")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                TextEditor(text: $draft.rules)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .scrollContentBackground(.hidden)
+                                    .padding(8)
+                                    .frame(minHeight: 68)
+                                    .background(Theme.inputBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Theme.inputBorder, lineWidth: 1)
+                                    )
+                                Text(verbatim: RuleForm.recordHelp)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Notes")
+                        KasaCard(padding: 14) {
+                            TextEditor(text: $draft.notes)
+                                .font(.system(size: 12.5))
+                                .scrollContentBackground(.hidden)
+                                .padding(8)
+                                .frame(minHeight: 64)
+                                .background(Theme.inputBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Theme.inputBorder, lineWidth: 1)
+                                )
+                        }
+                    }
+
+                    Text("Changing hosts, auth recipe, security level, rules, or fields ends active approvals for this record.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textTertiary)
+                        .padding(.horizontal, 2)
                 }
-                TextField("Service", text: $draft.service, prompt: Text(verbatim: "optional"))
-                TextField("Environment", text: $draft.environment, prompt: Text(verbatim: "prod, staging, …"))
-                TextField("Tags", text: $draft.tags, prompt: Text(verbatim: "separated by commas"))
-            }
-
-            Section("Fields") {
-                PlainFieldsEditor(
-                    fields: $draft.fields, onAdd: { draft.addField() }, onRemove: { draft.removeField(id: $0) })
-            }
-
-            Section("Where the Secret May Be Sent") {
-                if draft.kind.isSentInRequests {
-                    TextField("Hosts", text: $draft.hosts, prompt: Text(verbatim: "api.example.com, *.example.org"))
-                    AuthEditor(setting: $draft.auth)
-                } else {
-                    NeverSentNote(kind: draft.kind, hadDestination: !record.hosts.isEmpty || record.auth != nil)
-                }
-            }
-
-            Section("How Agents May Use It") {
-                LevelPicker(level: $draft.level)
-                ExplainedToggle(
-                    title: LevelInfo.handOverTitle, explanation: LevelInfo.handOverExplanation,
-                    isOn: $draft.allowEnvironment)
-                ExplainedToggle(
-                    title: LevelInfo.writeOnceTitle,
-                    explanation: record.writeOnce
-                        ? "This record is write once. That cannot be taken back."
-                        : LevelInfo.writeOnceExplanation,
-                    isOn: $draft.writeOnce)
-                .disabled(record.writeOnce)
-                TextField("Usual variable name", text: $draft.envName, prompt: Text(verbatim: "STRIPE_SECRET_KEY"))
-            }
-
-            Section("Rules for This Record") {
-                TextEditor(text: $draft.rules)
-                    .font(.system(.callout, design: .monospaced))
-                    .frame(minHeight: 60)
-                Text(verbatim: RuleForm.recordHelp)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Section("Notes") {
-                TextEditor(text: $draft.notes)
-                    .frame(minHeight: 60)
-            }
-
-            Section {
-                Text("Changing the hosts, how the secret is sent, the level, the rules or a field ends the approvals given for this record. They were given for the record as it was.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
+        .background(Theme.canvasBg)
         .alert(
             "Make this record write once?",
             isPresented: Binding(
@@ -292,40 +487,108 @@ struct AddRecordSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                nameSection
-                secretSection
-                if form.isSentInRequests {
-                    destinationSection
-                } else if form.valueSource != .generateSSHKey {
-                    Section("Where the Secret May Be Sent") {
-                        NeverSentNote(kind: form.kind, hadDestination: false)
+            // Sheet Header
+            HStack(spacing: 11) {
+                IconBadge(symbol: form.kind.filledSymbol, tint: form.kind.tint, size: 32, iconSize: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("New Record")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("Store a credential in your vault so agents can use it without reading it.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 15)
+            .background(Theme.panelBg)
+
+            Hairline()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    nameSection
+                    secretSection
+
+                    if form.isSentInRequests {
+                        destinationSection
+                    } else if form.valueSource != .generateSSHKey {
+                        VStack(alignment: .leading, spacing: 0) {
+                            KasaSectionHeader(title: "Where the Secret May Be Sent")
+                            KasaCard(padding: 14) {
+                                NeverSentNote(kind: form.kind, hadDestination: false)
+                            }
+                        }
+                    }
+
+                    policySection
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Plain Fields")
+                        KasaCard(padding: 14) {
+                            PlainFieldsEditor(
+                                fields: $form.fields,
+                                onAdd: { form.addField() },
+                                onRemove: { form.removeField(id: $0) }
+                            )
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        KasaSectionHeader(title: "Details")
+                        KasaCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                FormRow(label: "Title") {
+                                    KasaTextInput(placeholder: "Short description (optional)", text: $form.title)
+                                }
+                                FormRow(label: "Notes") {
+                                    KasaFieldBox {
+                                        TextField(
+                                            "",
+                                            text: $form.notes,
+                                            prompt: Text("Optional notes").foregroundStyle(Theme.textTertiary),
+                                            axis: .vertical
+                                        )
+                                        .textFieldStyle(.plain)
+                                        .font(.system(size: 12.5))
+                                        .lineLimit(2...5)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                policySection
-                Section("Fields") {
-                    PlainFieldsEditor(
-                        fields: $form.fields, onAdd: { form.addField() }, onRemove: { form.removeField(id: $0) })
-                }
-                Section("More") {
-                    TextField("Title", text: $form.title, prompt: Text(verbatim: "optional"))
-                    TextField("Notes", text: $form.notes, prompt: Text(verbatim: "optional"), axis: .vertical)
-                        .lineLimit(2...5)
-                }
+                .padding(20)
             }
-            .formStyle(.grouped)
+            .background(Theme.canvasBg)
 
-            Divider()
+            Hairline()
+
             HStack(alignment: .center, spacing: 10) {
-                ProblemText(message: problem)
+                if let problem {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.crimson)
+                        Text(verbatim: problem)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.crimson)
+                            .lineLimit(2)
+                    }
+                }
                 Spacer(minLength: 8)
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .kasaButton(.ghost, size: .regular)
                     .keyboardShortcut(.cancelAction)
                 Button("Add Record", action: add)
+                    .kasaButton(.primary, size: .regular)
                     .keyboardShortcut(.defaultAction)
                     .disabled(store.isChanging)
             }
-            .padding(14)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 13)
+            .background(Theme.panelFooterBg)
         }
         .frame(width: 580, height: 660)
         .onAppear(perform: lookAtClipboard)
@@ -343,118 +606,221 @@ struct AddRecordSheet: View {
     // MARK: Sections
 
     private var nameSection: some View {
-        Section {
-            TextField(
-                "Name",
-                text: Binding(
-                    get: { form.name },
-                    set: {
-                        form.name = $0
-                        form.nameChanged()
-                    }),
-                prompt: Text(verbatim: "myapp/stripe"))
-            Picker(
-                "Service",
-                selection: Binding(get: { form.serviceID }, set: { form.choose(serviceID: $0) })
-            ) {
-                Text("None of these").tag(String?.none)
-                Divider()
-                ForEach(Self.services, id: \.id) { service in
-                    Text(verbatim: service.name).tag(Optional(service.id))
+        VStack(alignment: .leading, spacing: 0) {
+            KasaSectionHeader(title: "Record")
+            KasaCard(padding: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    FormRow(label: "Name", hint: nameHint) {
+                        KasaTextInput(
+                            placeholder: "myapp/stripe",
+                            text: Binding(
+                                get: { form.name },
+                                set: {
+                                    form.name = $0
+                                    form.nameChanged()
+                                }),
+                            monospaced: true
+                        )
+                    }
+
+                    HStack(spacing: 12) {
+                        FormRow(label: "Service") {
+                            Picker(
+                                "",
+                                selection: Binding(get: { form.serviceID }, set: { form.choose(serviceID: $0) })
+                            ) {
+                                Text("None of these").tag(String?.none)
+                                Divider()
+                                ForEach(Self.services, id: \.id) { service in
+                                    Text(verbatim: service.name).tag(Optional(service.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        FormRow(label: "Kind") {
+                            Picker("", selection: Binding(get: { form.kind }, set: { form.choose(kind: $0) })) {
+                                ForEach(RecordKind.allCases, id: \.self) { kind in
+                                    Text(verbatim: kind.displayName).tag(kind)
+                                }
+                            }
+                            .labelsHidden()
+                            .disabled(form.valueSource == .generateSSHKey)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+
+                    if form.service == nil, form.valueSource != .generateSSHKey {
+                        FormRow(label: "Custom service name") {
+                            KasaTextInput(placeholder: "optional", text: $form.customService)
+                        }
+                    }
                 }
             }
-            if form.service == nil, form.valueSource != .generateSSHKey {
-                TextField("Service name", text: $form.customService, prompt: Text(verbatim: "optional"))
-            }
-            Picker("Kind", selection: Binding(get: { form.kind }, set: { form.choose(kind: $0) })) {
-                ForEach(RecordKind.allCases, id: \.self) { kind in
-                    Text(verbatim: kind.displayName).tag(kind)
-                }
-            }
-            .disabled(form.valueSource == .generateSSHKey)
-        } header: {
-            Text("Record")
-        } footer: {
-            Text(verbatim: nameHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var nameHint: String {
         if let service = form.service {
-            return "The hosts and the way the key is sent below come from what \(Brand.displayName) knows about \(service.name)."
+            return "Hosts and auth recipe prefilled from Kasa's catalog for \(service.name)."
         }
-        return "Write the name as project/service. Records are listed under their project."
+        return "Format as project/service — records group automatically under their project."
     }
 
     private var secretSection: some View {
-        Section("Secret") {
-            Picker(
-                "Value",
-                selection: Binding(get: { form.valueSource }, set: { form.choose(source: $0) })
-            ) {
-                ForEach(form.availableSources) { source in
-                    Text(verbatim: source.title).tag(source)
+        VStack(alignment: .leading, spacing: 0) {
+            KasaSectionHeader(title: "Secret")
+            KasaCard(padding: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Clean segmented source selector
+                    HStack(spacing: 6) {
+                        ForEach(form.availableSources) { source in
+                            let selected = form.valueSource == source
+                            Button {
+                                form.choose(source: source)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: sourceSymbol(source))
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(verbatim: sourceShortTitle(source))
+                                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                }
+                                .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity)
+                                .background(
+                                    selected ? Theme.accentSoft : Theme.inputBg,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.inputBorder, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    switch form.valueSource {
+                    case .typed:
+                        KasaFieldBox {
+                            SecureField(
+                                "",
+                                text: $form.value,
+                                prompt: Text("Paste or type the key, token, or password").foregroundStyle(Theme.textTertiary)
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5, design: .monospaced))
+                        }
+                    case .clipboard:
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: clipboardHasText ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(clipboardHasText ? Theme.emerald : Theme.amber)
+                                .padding(.top, 1)
+                            Text(clipboardHasText
+                                ? "Clipboard text ready. It will be stored directly without being shown, and the clipboard cleared afterwards."
+                                : "No text on the clipboard right now. Copy the secret value, then return here.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(clipboardHasText ? Theme.textSecondary : Theme.amber)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            clipboardHasText ? Theme.emeraldSoft : Theme.amberSoft,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                    case .generateSSHKey:
+                        Text("A new Ed25519 key is generated inside the vault. The private half never leaves it; the public key is shown on the record.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    case .none:
+                        Text("No secret stored directly (for servers accessed via a key kept in another record).")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            .pickerStyle(.radioGroup)
+        }
+    }
 
-            switch form.valueSource {
-            case .typed:
-                SecureField("Value", text: $form.value, prompt: Text(verbatim: "the key, token or password"))
-            case .clipboard:
-                // Whether there is text is all that is looked at here.
-                // The daemon reads the clipboard when the record is added.
-                Text(clipboardHasText
-                    ? "There is text on the clipboard. It is stored when you add the record, without being shown, and the clipboard is cleared afterwards."
-                    : "There is no text on the clipboard right now. Copy the value, then come back.")
-                    .font(.callout)
-                    .foregroundStyle(clipboardHasText ? Color.secondary : Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .generateSSHKey:
-                Text("A new Ed25519 key is made inside the vault. The private half never leaves it; the public half is shown on the record for you to put on servers.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .none:
-                Text("The record holds no secret of its own, such as a server that is reached with a key kept in another record.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func sourceSymbol(_ source: AddRecordForm.ValueSource) -> String {
+        switch source {
+        case .typed: return "keyboard"
+        case .clipboard: return "doc.on.clipboard"
+        case .generateSSHKey: return "terminal"
+        case .none: return "minus.circle"
+        }
+    }
+
+    private func sourceShortTitle(_ source: AddRecordForm.ValueSource) -> String {
+        switch source {
+        case .typed: return "Type / Paste"
+        case .clipboard: return "Clipboard"
+        case .generateSSHKey: return "Generate SSH"
+        case .none: return "No Secret"
         }
     }
 
     private var destinationSection: some View {
-        Section("Where the Secret May Be Sent") {
-            TextField("Hosts", text: edited(\.hosts), prompt: Text(verbatim: "api.example.com, *.example.org"))
-            AuthEditor(setting: edited(\.auth))
+        VStack(alignment: .leading, spacing: 0) {
+            KasaSectionHeader(title: "Where the Secret May Be Sent")
+            KasaCard(padding: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    FormRow(label: "Allowed hosts") {
+                        KasaTextInput(
+                            placeholder: "api.example.com, *.example.org",
+                            text: edited(\.hosts),
+                            monospaced: true
+                        )
+                    }
+                    Hairline(color: Theme.subtleDivider)
+                    AuthEditor(setting: edited(\.auth))
+                }
+            }
         }
     }
 
     private var policySection: some View {
-        Section("How Agents May Use It") {
-            LevelPicker(level: $form.level)
-            ExplainedToggle(
-                title: LevelInfo.handOverTitle, explanation: LevelInfo.handOverExplanation,
-                isOn: $form.allowEnvironment)
-            ExplainedToggle(
-                title: LevelInfo.writeOnceTitle, explanation: LevelInfo.writeOnceExplanation,
-                isOn: Binding(
-                    get: { form.writeOnce },
-                    set: { isOn in
-                        // Turning it on is a promise that cannot be taken
-                        // back, so it is asked about first.
-                        if isOn {
-                            isConfirmingWriteOnce = true
-                        } else {
-                            form.writeOnce = false
+        VStack(alignment: .leading, spacing: 0) {
+            KasaSectionHeader(title: "How Agents May Use It")
+            KasaCard(padding: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    LevelPicker(level: $form.level)
+                    Hairline(color: Theme.subtleDivider)
+                    ExplainedToggle(
+                        title: LevelInfo.handOverTitle,
+                        explanation: LevelInfo.handOverExplanation,
+                        isOn: $form.allowEnvironment
+                    )
+                    Hairline(color: Theme.subtleDivider)
+                    ExplainedToggle(
+                        title: LevelInfo.writeOnceTitle,
+                        explanation: LevelInfo.writeOnceExplanation,
+                        isOn: Binding(
+                            get: { form.writeOnce },
+                            set: { isOn in
+                                // Turning it on is a promise that cannot be taken
+                                // back, so it is asked about first.
+                                if isOn {
+                                    isConfirmingWriteOnce = true
+                                } else {
+                                    form.writeOnce = false
+                                }
+                            })
+                    )
+                    if form.valueSource != .generateSSHKey {
+                        Hairline(color: Theme.subtleDivider)
+                        FormRow(label: "Usual variable name") {
+                            KasaTextInput(placeholder: "STRIPE_SECRET_KEY", text: edited(\.envName), monospaced: true)
                         }
-                    }))
-            if form.valueSource != .generateSSHKey {
-                TextField("Usual variable name", text: edited(\.envName), prompt: Text(verbatim: "STRIPE_SECRET_KEY"))
+                    }
+                }
             }
         }
     }
