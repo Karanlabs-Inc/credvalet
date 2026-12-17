@@ -88,6 +88,15 @@ pointed at `certificatePEM` accepts the proxy's certificates.
   path that is not origin-form is not sent; the client gets `502`. What the
   origin receives is always serialised by the proxy from parsed parts, never
   copied from the client's bytes.
+- **The proxy and its peers agree on where a message ends.** Names and
+  values of the protocol are compared and cut byte by byte, with only A to Z
+  folded and only space and tab trimmed. Swift's own text functions follow
+  Unicode, where the Kelvin sign lowercases to `k` and a no-break space is
+  white space, so they are not used for this. A response is passed on only
+  if its `Transfer-Encoding` is a plain list with `chunked` at most once and
+  last, and its `Content-Length` one plain number. The length goes out as
+  the number the proxy read (`010` as `10`) and never next to a
+  `Transfer-Encoding`.
 - **Nothing is buffered or logged.** Bodies are relayed chunk by chunk with
   back-pressure. There is no log statement in the module. The optional
   `ProxyConfiguration.eventHandler` receives a host, a port and an outcome
@@ -160,7 +169,7 @@ with `502`.
 | --- | --- |
 | the policy's | `.deny`, for a `CONNECT` or a request. Outside 400…599 it becomes 403. With 407 a `Proxy-Authenticate: Basic realm="kasa"` header is added. |
 | 400 | Malformed `CONNECT` target, request target or framing, a second `Host` header, a `Host` header for another destination. The policy is not asked. |
-| 502 | The origin cannot be reached, its certificate is not verified, the TLS handshake fails, it closes without answering, it sends something that is not HTTP or a `Transfer-Encoding` list that parsers read in different ways, a response cannot be redacted, or the policy returned a head that cannot be sent. |
+| 502 | The origin cannot be reached, its certificate is not verified, the TLS handshake fails, it closes without answering, it sends something that is not HTTP or framing headers that parsers read in different ways, a response cannot be redacted, or the policy returned a head that cannot be sent. |
 | 504 | Connecting (TLS handshake included) or waiting for the origin took longer than the configured timeouts. |
 | 505 | An HTTP version other than 1.0 or 1.1. |
 
@@ -178,9 +187,10 @@ complete. An HTTP/1.0 client cannot be told the difference.
 
 The client connection is also cut, without an answer, when a kept origin
 connection turns out to be dead (closed, reset, or ended without the
-closing message of TLS) before anything of a response has arrived. The client's own connection is a kept one too, so it
-sees what it would see without a proxy and repeats the request if that is
-safe. The proxy never repeats a request itself.
+closing message of TLS) before anything of a response has arrived. The
+client's own connection is a kept one too, so it sees what it would see
+without a proxy and repeats the request if that is safe. The proxy never
+repeats a request itself.
 
 ## Timeouts
 

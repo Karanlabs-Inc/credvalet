@@ -244,7 +244,7 @@ final class InterceptionTests: ProxyTestCase {
         // space is white space there.
         for value in [
             "chunked,", ",chunked", "chunked%20,%20", "chunked,%20chunked", "chunked,%20gzip", "chunked;x=1",
-            "chun%E2%84%AAed", "chunked%C2%A0",
+            "chunked%0D%0AContent-Length:%2099", "chun%E2%84%AAed", "chunked%C2%A0",
         ] {
             let result = try self.curl([
                 "--include", "--max-time", "5", "--write-out", "%{http_code}", self.originURL("/odd-coding?\(value)"),
@@ -259,6 +259,29 @@ final class InterceptionTests: ProxyTestCase {
         let plain = try self.curl([self.originURL("/odd-coding?chunked")])
         XCTAssertEqual(plain.exitCode, 0, plain.errors)
         XCTAssertEqual(plain.text, "hello")
+    }
+
+    func testALengthIsPassedOnAsTheNumberTheProxyRead() throws {
+        // Leading zeros and padding go: `010` is ten bytes to the proxy,
+        // and a client that knows octal could take it for eight.
+        for value in ["5", "05", "0005", "%205%09"] {
+            let result = try self.curl(["--include", "--max-time", "5", self.originURL("/odd-length?\(value)")])
+            XCTAssertEqual(result.exitCode, 0, "\(value): \(result.errors)")
+            XCTAssertEqual(result.text, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", value)
+        }
+
+        // A list, a sign, a second line or a coding next to the length:
+        // none of these says the same to every parser, and none of it
+        // reaches the client.
+        for value in [
+            "5,5", "5,%205", "%2B5", "5%205", "0x5", "5.0", "%C2%A05", "",
+            "5%0D%0AContent-Length:%205", "5%0D%0AContent-Length:%206", "5%0D%0ATransfer-Encoding:%20chunked",
+        ] {
+            let result = try self.curl(["--include", "--max-time", "5", self.originURL("/odd-length?\(value)")])
+            XCTAssertEqual(result.exitCode, 0, "\(value): \(result.errors)")
+            XCTAssertTrue(result.text.hasPrefix("HTTP/1.1 502 "), "\(value): \(result.text)")
+            XCTAssertFalse(result.text.contains("hello"), "\(value): \(result.text)")
+        }
     }
 
     func testLargeUploadArrivesIntact() throws {

@@ -285,6 +285,11 @@ final class TestOrigin: @unchecked Sendable {
                     context: context
                 )
 
+            case "/odd-length":
+                // Five bytes of body, with a length spelled as given.
+                let value = query.removingPercentEncoding ?? query
+                self.write("HTTP/1.1 200 OK\r\nContent-Length: \(value)\r\n\r\nhello", context: context)
+
             case "/until-close":
                 if query == "cut" {
                     // Nothing but the end of the connection says where this

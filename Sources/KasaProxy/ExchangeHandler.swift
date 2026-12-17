@@ -758,6 +758,20 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         else {
             return self.originFailed(.malformedResponse)
         }
+        // The length likewise: one plain number, and passed on the way it
+        // was read here. `010` is ten bytes to this proxy and could be eight
+        // to a client that knows octal.
+        let length = HTTPSyntax.contentLength(origin.headers)
+        switch length {
+        case .failure?:
+            return self.originFailed(.malformedResponse)
+        case .success(let value)?:
+            if origin.headers["content-length"] != [String(value)] {
+                head.headers.replaceOrAdd(name: "Content-Length", value: String(value))
+            }
+        case nil:
+            break
+        }
 
         // The connection survives this response only if the client, the
         // origin and the request itself all allow it.
@@ -802,6 +816,10 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 close = true
             }
         } else if codings.last == "chunked" {
+            // The coding says where the body ends. A length next to it
+            // could only say something else, so it is not passed on
+            // (RFC 9112, section 6.3).
+            head.headers.remove(name: "content-length")
             if clientIsHTTP11 {
                 framing = .chunked
             } else {
@@ -811,7 +829,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 framing = .identity
                 close = true
             }
-        } else if codings.isEmpty, origin.headers.contains(name: "content-length") {
+        } else if codings.isEmpty, length != nil {
             framing = .identity
         } else {
             // Nothing but the end of the origin's connection says where this
@@ -820,8 +838,8 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             // connection in good order either way. So an HTTP/1.1 client
             // gets the body in chunks, and the last-chunk only if the origin
             // closed in good order. HTTP/1.0 has no way of saying it.
+            head.headers.remove(name: "content-length")
             if clientIsHTTP11 {
-                head.headers.remove(name: "content-length")
                 head.headers.add(name: "Transfer-Encoding", value: "chunked")
                 framing = .chunked
             } else {
