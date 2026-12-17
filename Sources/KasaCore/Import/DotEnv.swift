@@ -70,6 +70,7 @@ public enum DotEnv {
             if index < characters.count, characters[index] == "\"" || characters[index] == "'" || characters[index] == "`" {
                 let quote = characters[index]
                 index += 1
+                let valueStart = index
                 var closed = false
                 while index < characters.count {
                     let character = characters[index]
@@ -100,8 +101,18 @@ public enum DotEnv {
                     index += 1
                 }
                 if !closed {
-                    // An unterminated quote: treat the first line as the value.
-                    value = value.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+                    // An unterminated quote. The search for its end ran to
+                    // the end of the file, so go back: the value is the
+                    // rest of this line as it stands, and the lines after
+                    // it are read as usual.
+                    index = valueStart
+                    line = startLine
+                    value = ""
+                    while index < characters.count, characters[index] != "\n" {
+                        value.append(characters[index])
+                        index += 1
+                    }
+                    value = value.trimmingCharacters(in: .whitespaces)
                 }
                 skipToEndOfLine()
             } else {

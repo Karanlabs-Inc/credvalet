@@ -163,8 +163,10 @@ final class DotEnvTests: XCTestCase {
     }
 
     func testUnterminatedQuoteDoesNotSwallowTheFile() {
-        let entries = DotEnv.parse("A=\"oops\nB=2\n")
-        XCTAssertEqual(entries.first?.value, "oops")
+        let entries = DotEnv.parse("A=\"oops\nB=2\n\nC='also open \nD=4")
+        XCTAssertEqual(entries.map(\.name), ["A", "B", "C", "D"])
+        XCTAssertEqual(entries.map(\.value), ["oops", "2", "also open", "4"])
+        XCTAssertEqual(entries.map(\.line), [1, 2, 4, 5])
     }
 
     func testSecretHeuristics() {
