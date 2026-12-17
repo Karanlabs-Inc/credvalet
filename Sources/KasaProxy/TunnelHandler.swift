@@ -21,6 +21,8 @@ final class TunnelHandler: ChannelDuplexHandler {
     private var outputClosing = false
     /// This end's output has been shut down.
     private var outputClosed = false
+    /// This end is being closed for good.
+    private var closing = false
 
     /// Connects two ends and starts the flow in both directions.
     static func link(_ first: TunnelHandler, _ second: TunnelHandler) {
@@ -71,7 +73,9 @@ final class TunnelHandler: ChannelDuplexHandler {
 
     func read(context: ChannelHandlerContext) {
         // Without a partner there is nowhere to put what would be read.
-        if self.partner?.context?.channel.isWritable ?? false {
+        // While this end is being closed reading goes on all the same: a TLS
+        // layer underneath waits for the peer's closing message.
+        if self.closing || (self.partner?.context?.channel.isWritable ?? false) {
             context.read()
         } else {
             self.readPending = true
@@ -127,6 +131,8 @@ final class TunnelHandler: ChannelDuplexHandler {
     }
 
     private func closeAfterPendingWrites() {
+        self.closing = true
         self.afterPendingWrites { context in context.close(promise: nil) }
+        self.resumeReading()
     }
 }
