@@ -16,7 +16,8 @@ enum OriginFailure: Error, Equatable {
     case untrustedCertificate
     /// The TLS handshake failed for another reason.
     case handshake
-    /// The origin closed the connection before answering.
+    /// The origin closed the connection before answering, or the connection
+    /// broke.
     case closed
     /// The origin stayed silent for too long.
     case idle
@@ -187,7 +188,13 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        if self.failure == nil { self.failure = OriginFailure(error) }
+        if self.failure == nil {
+            // Errors arrive here only once the connection exists. One that
+            // is neither about TLS nor about HTTP means it broke, a reset
+            // for example: the origin closed it, it was not unreachable.
+            let failure = OriginFailure(error)
+            self.failure = failure == .unreachable ? .closed : failure
+        }
         context.close(promise: nil)
     }
 

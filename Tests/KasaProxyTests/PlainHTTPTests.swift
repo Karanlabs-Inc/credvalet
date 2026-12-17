@@ -112,6 +112,21 @@ final class PlainHTTPTests: ProxyTestCase {
         XCTAssertEqual(received.trailers.count, 0, "the policy never saw the trailers, so they are dropped")
     }
 
+    func testAResetOnAKeptOriginConnectionLetsTheClientRetry() throws {
+        // The origin answers the second request on a connection with a
+        // reset, as a server does that had just given the connection up.
+        // Nothing of an answer has arrived, so the client is shown what it
+        // would see without a proxy, a kept connection that died, and curl
+        // repeats the request on a new one.
+        let result = try self.curl([
+            "--write-out", "%{http_code} %{num_connects}\n", self.plainURL("/hello"), "--next",
+            "--write-out", "%{http_code} %{num_connects}\n", self.plainURL("/hello?reset-if-reused"),
+        ])
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(result.text, "hello from the origin\n200 1\nhello from the origin\n200 1\n")
+        XCTAssertEqual(self.plain.requests.map(\.connection), [1, 1, 2], "the request met by the reset was sent again")
+    }
+
     func testARequestForAnotherDestinationGetsItsOwnOriginConnection() throws {
         let other = try TestOrigin(group: self.group, tls: nil)
         defer { other.stop() }

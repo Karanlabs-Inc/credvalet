@@ -101,6 +101,8 @@ final class TestOrigin: @unchecked Sendable {
         private let box: Box
         private let decoder: ByteToMessageHandler<HTTPRequestDecoder>
         private var connection = 0
+        /// Requests received on this connection so far.
+        private var served = 0
         private var head: HTTPRequestHead?
         private var hasher = SHA256()
         private var bodyLength = 0
@@ -140,6 +142,7 @@ final class TestOrigin: @unchecked Sendable {
                     trailers: (trailers ?? HTTPHeaders()).map { (name: $0.name, value: $0.value) }
                 )
                 self.box.origin?.record(request)
+                self.served += 1
                 self.respond(to: request, context: context)
             }
         }
@@ -189,6 +192,15 @@ final class TestOrigin: @unchecked Sendable {
 
             switch path {
             case "/hello":
+                if query == "reset-if-reused", self.served > 1 {
+                    // A server that gave up a kept connection in the moment
+                    // the next request was on its way: the request is met by
+                    // a reset. Lingering for zero seconds makes the close
+                    // send one. Only meaningful without TLS.
+                    _ = (context.channel as? SocketOptionProvider)?.setSoLinger(linger(l_onoff: 1, l_linger: 0))
+                    context.close(promise: nil)
+                    return
+                }
                 let body = "hello from the origin\n"
                 self.write(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Origin: test\r\nContent-Length: \(body.utf8.count)\r\n\r\n"

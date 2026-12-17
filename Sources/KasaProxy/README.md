@@ -168,6 +168,12 @@ Once a response has started to reach the client and the origin fails, the
 client connection is cut: that is the only way left to say that the response
 is incomplete.
 
+The client connection is also cut, without an answer, when a kept origin
+connection turns out to be dead (closed or reset) before anything of a
+response has arrived. The client's own connection is a kept one too, so it
+sees what it would see without a proxy and repeats the request if that is
+safe. The proxy never repeats a request itself.
+
 ## Timeouts
 
 `ProxyConfiguration` has three, in seconds, and zero turns each one off:
