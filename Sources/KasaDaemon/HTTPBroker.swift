@@ -206,6 +206,7 @@ struct HTTPBroker {
         // Values that must not come back to the client: every secret field
         // the recipe used, and the encoded forms we built from them.
         var sensitive: [Data] = []
+        var secrets: [String] = []
         let resolve: (String?) throws -> String = { name in
             let field = try record.resolveField(name)
             let value = try self.daemon.state.read { try $0.revealValue(of: record, field: field.name) }
@@ -216,7 +217,10 @@ struct HTTPBroker {
             guard !text.contains(where: { $0.isNewline || $0 == "\0" }) else {
                 throw KasaError.invalid("field '\(field.name)' of \(record.ref) contains a line break and cannot be sent in a request")
             }
-            if field.isSecret { sensitive.append(Data(text.utf8)) }
+            if field.isSecret {
+                sensitive.append(Data(text.utf8))
+                secrets.append(text)
+            }
             return text
         }
 
@@ -283,6 +287,14 @@ struct HTTPBroker {
             let encoded = Data("\(user):\(password)".utf8).base64EncodedString()
             sensitive.append(Data(encoded.utf8))
             request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
+        }
+        // A secret in the URL stands there in the form this code gave it,
+        // and a server that repeats the URL hands that form back. The one
+        // in a path is not a form the redactor knows by itself.
+        for secret in secrets {
+            for allowed in [Self.pathAllowed, Self.queryAllowed] {
+                sensitive += Redactor.escapedForms(of: secret, allowing: allowed)
+            }
         }
         return Prepared(request: request, redactor: Redactor(secrets: sensitive))
     }

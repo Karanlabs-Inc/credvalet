@@ -218,6 +218,23 @@ final class HTTPTests: XCTestCase {
         XCTAssertFalse(String(decoding: basicReply.body, as: UTF8.self).contains(expected))
     }
 
+    /// A path leaves more characters as they are than a query does, so a
+    /// credential in a path has a form of its own. A server that repeats
+    /// the path it was asked for must not hand that form back.
+    func testACredentialInThePathIsRemovedInTheFormItWasSentIn() throws {
+        let odd = "12345:AB+cd?ef#gh%ij"
+        let sent = "12345:AB+cd%3Fef%23gh%25ij"
+        var recipe = AuthRecipe()
+        recipe.pathPrefix = "/bot{secret}"
+        try harness.add("demo/odd", secret: odd, hosts: [server.origin], auth: recipe)
+        let reply = try call("GET", "/getMe", ref: "demo/odd")
+        XCTAssertEqual(server.received.last?.target, "/bot\(sent)/getMe")
+        let body = String(decoding: reply.body, as: UTF8.self)
+        XCTAssertFalse(body.contains(sent), body)
+        XCTAssertFalse(body.contains("cd%3Fef"), body)
+        XCTAssertTrue(body.contains("bot[redacted by kasa]"), body)
+    }
+
     /// A value can end with the line end of the file it was read from. A
     /// carriage return and a line feed together are one character to
     /// Swift, so the Windows form needs its own look.

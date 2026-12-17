@@ -26,7 +26,36 @@ final class RedactorTests: XCTestCase {
         let odd = "p@ss word/with+chars&more=1"
         let encoded = "p%40ss%20word%2Fwith%2Bchars%26more%3D1"
         XCTAssertFalse(redact("q=\(encoded)", secrets: [odd]).contains(encoded))
+        // Some servers write escapes in lower case, and a form body has a
+        // plus sign for a space.
+        let lower = "p%40ss%20word%2fwith%2bchars%26more%3d1"
+        XCTAssertEqual(redact("q=\(lower)", secrets: [odd]), "q=\(marker)")
+        let form = "p%40ss+word%2Fwith%2Bchars%26more%3D1"
+        XCTAssertEqual(redact("q=\(form)", secrets: [odd]), "q=\(marker)")
         XCTAssertFalse(redact(#"{"k":"quote\"and\\slash-long-enough"}"#, secrets: [#"quote"and\slash-long-enough"#]).contains("slash-long"))
+    }
+
+    /// A path escapes fewer characters than a query does. Whoever writes a
+    /// secret into one asks for the form it takes there.
+    func testEscapedFormsForACharacterSetOfTheCallersOwn() {
+        var path = CharacterSet.alphanumerics
+        path.insert(charactersIn: "-._~:+")
+        let forms = Redactor.escapedForms(of: "12345:AB+cd?ef#gh%ij", allowing: path)
+        XCTAssertEqual(
+            forms.map { String(decoding: $0, as: UTF8.self) },
+            ["12345:AB+cd%3Fef%23gh%25ij", "12345:AB+cd%3fef%23gh%25ij"])
+        // The redactor does not come to that form by itself.
+        let echoed = "GET /bot12345:AB+cd%3Fef%23gh%25ij/getMe"
+        XCTAssertEqual(redact(echoed, secrets: ["12345:AB+cd?ef#gh%ij"]), echoed)
+        XCTAssertEqual(
+            Redactor(secrets: [Data("12345:AB+cd?ef#gh%ij".utf8)] + forms).redacting(echoed), "GET /bot\(marker)/getMe")
+
+        // Nothing to add for a text that stays as it is.
+        XCTAssertTrue(Redactor.escapedForms(of: "plain-TOKEN_123", allowing: path).isEmpty)
+        // Escapes change case. The text around them does not, and what
+        // only looks like an escape is left alone.
+        XCTAssertEqual(Redactor.lowercasingEscapes("A%2FB%zzC%4"), "A%2fB%zzC%4")
+        XCTAssertEqual(Redactor.lowercasingEscapes("%C3%A9%"), "%c3%a9%")
     }
 
     func testBase64InsideALongerValue() {

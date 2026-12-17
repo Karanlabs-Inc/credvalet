@@ -273,6 +273,7 @@ final class ProxyService: @unchecked Sendable {
             }
             uses.append(IntendedUse(record: record, use: .proxy, request: shape))
             redact += Redactor.forms(of: Data(secret.utf8))
+            redact += Self.writtenForms(of: secret, recipe: recipe, in: head)
             summary = shape.summary
         }
 
@@ -406,6 +407,25 @@ final class ProxyService: @unchecked Sendable {
 
         // Anything left over stands where the recipe does not put it.
         return !mentions(placeholder, in: head)
+    }
+
+    /// The secret in the forms `substitute` wrote it in, where those are
+    /// not forms the redactor works out by itself: in a path, which
+    /// escapes fewer characters than a query, and inside a Basic
+    /// credential, behind a user name. A service that repeats the request
+    /// it was sent hands those back.
+    static func writtenForms(of secret: String, recipe: AuthRecipe, in head: ProxyRequestHead) -> [Data] {
+        var forms: [Data] = []
+        if recipe.pathPrefix != nil {
+            forms += Redactor.escapedForms(of: secret, allowing: pathAllowed)
+        }
+        if recipe.basic != nil {
+            for header in head.headers where header.name.lowercased() == "authorization" {
+                let words = header.value.split(separator: " ", omittingEmptySubsequences: true)
+                if words.count == 2, words[0].lowercased() == "basic" { forms.append(Data(words[1].utf8)) }
+            }
+        }
+        return forms.filter { $0.count >= Redactor.minimumSecretLength }
     }
 
     private static let pathAllowed: CharacterSet = {

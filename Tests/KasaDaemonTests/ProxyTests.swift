@@ -116,6 +116,37 @@ final class ProxyTests: XCTestCase {
         XCTAssertEqual(entry.target, "GET \(server.origin)/x")
     }
 
+    /// The proxy writes the secret into the request in forms of its own:
+    /// in a path, where fewer characters are escaped than elsewhere, and
+    /// inside a Basic credential. A server that repeats what it was sent
+    /// must not hand those back either.
+    func testTheFormsTheProxyWritesAreRemovedFromTheAnswer() throws {
+        let odd = "12345:AB+cd?ef#gh%ij"
+        let sent = "12345:AB+cd%3Fef%23gh%25ij"
+        try harness.add("demo/odd", secret: odd, hosts: [server.origin], auth: AuthRecipe(pathPrefix: "/bot{secret}"))
+        var result = try harness.run(
+            ["/bin/sh", "-c", "\(curl) -sS \"\(server.origin)/bot$KEY/getMe\""], bindings: ["KEY": "demo/odd"])
+        XCTAssertEqual(result.exitCode, 0, result.error)
+        XCTAssertEqual(server.received.last?.target, "/bot\(sent)/getMe")
+        XCTAssertFalse(result.output.contains(sent), result.output)
+        XCTAssertFalse(result.output.contains("cd%3Fef"), result.output)
+        XCTAssertTrue(result.output.contains("bot[redacted by kasa]"), result.output)
+
+        // A short password, with a user name in front of it.
+        var basic = AuthRecipe()
+        basic.basic = .init(username: "{field:user}", password: "{secret}")
+        _ = try harness.call(Add(
+            record: RecordDraft(ref: try Ref("demo/basic"), kind: .login, fields: ["user": "deploy"], hosts: [server.origin], auth: basic),
+            secrets: [SecretInput(value: Data("pw-12345".utf8))]))
+        result = try harness.run(
+            ["/bin/sh", "-c", "\(curl) -sS -i -u \"deploy:$KEY\" '\(server.origin)/login'"], bindings: ["KEY": "demo/basic"])
+        XCTAssertEqual(result.exitCode, 0, result.error)
+        let credential = Data("deploy:pw-12345".utf8).base64EncodedString()
+        XCTAssertEqual(server.received.last?.headers["authorization"], "Basic \(credential)")
+        XCTAssertFalse(result.output.contains(credential), result.output)
+        XCTAssertTrue(result.output.contains("Basic [redacted by kasa]"), result.output)
+    }
+
     /// What a command could try so that its requests leave no trace: take
     /// the log away, use the key, put the log back.
     func testARequestThatCannotBeRecordedIsNotPassedOn() throws {

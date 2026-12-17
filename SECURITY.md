@@ -231,8 +231,9 @@ not been proven yet.
   headers, a Basic credential, query parameters, the start of the path. A
   placeholder in a request body is sent as it is.
 - Removing a secret from responses is protection against echoes. It finds
-  the value and its usual encodings. A service that hands the key back in
-  another form is not caught.
+  the value, the forms kasa wrote it into the request in, and its usual
+  encodings: Base64, hex and percent-encoding. A service that hands the
+  key back in another form is not caught.
 - HTTP/1.1 only. WebSocket connections are not available on requests that
   carry a secret.
 - `kasad --proxy-trust` adds certificate authorities that the proxy

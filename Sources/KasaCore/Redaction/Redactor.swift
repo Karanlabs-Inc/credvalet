@@ -151,6 +151,42 @@ public struct Redactor: Sendable {
         variants(of: secret).map { Data($0) }
     }
 
+    /// A percent-encoded text and the same with its escapes in lower case
+    /// (`%2f` for `%2F`), which is how some servers write them when they
+    /// repeat a URL. Nothing if the encoding changes nothing: that text is
+    /// searched for as it is.
+    ///
+    /// For code that writes a secret into a URL with a character set of
+    /// its own. A path escapes fewer characters than a query does, so the
+    /// form a secret takes there is not one that can be worked out here.
+    public static func escapedForms(of text: String, allowing allowed: CharacterSet) -> [Data] {
+        guard let encoded = text.addingPercentEncoding(withAllowedCharacters: allowed), encoded != text else { return [] }
+        return [Data(encoded.utf8), Data(lowercasingEscapes(encoded).utf8)]
+    }
+
+    /// `text` with the two hex digits of each percent escape in lower case.
+    static func lowercasingEscapes(_ text: String) -> String {
+        var bytes = Array(text.utf8)
+        var index = 0
+        while index + 2 < bytes.count {
+            if bytes[index] == UInt8(ascii: "%"), isHexDigit(bytes[index + 1]), isHexDigit(bytes[index + 2]) {
+                for offset in 1...2 where bytes[index + offset] >= UInt8(ascii: "A") && bytes[index + offset] <= UInt8(ascii: "F") {
+                    bytes[index + offset] += 0x20
+                }
+                index += 3
+            } else {
+                index += 1
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func isHexDigit(_ byte: UInt8) -> Bool {
+        (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+            || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
+            || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
+    }
+
     /// The byte strings searched for on behalf of one secret.
     static func variants(of secret: Data) -> [[UInt8]] {
         var trimmed = [UInt8](secret)
@@ -198,8 +234,10 @@ public struct Redactor: Sendable {
             var unreserved = CharacterSet.alphanumerics
             unreserved.insert(charactersIn: "-._~")
             if let encoded = text.addingPercentEncoding(withAllowedCharacters: unreserved), encoded != text {
-                result.append(Array(encoded.utf8))
-                result.append(Array(encoded.replacingOccurrences(of: "%20", with: "+").utf8))
+                for form in [encoded, encoded.replacingOccurrences(of: "%20", with: "+")] {
+                    result.append(Array(form.utf8))
+                    result.append(Array(lowercasingEscapes(form).utf8))
+                }
             }
             // JSON string escaping, when it changes the value.
             if let json = try? JSONEncoder().encode([text]),
