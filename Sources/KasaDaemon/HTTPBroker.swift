@@ -128,13 +128,10 @@ struct HTTPBroker {
             throw KasaError.failed("the request failed: \(reason)")
         }
 
-        // A body that arrives in a coding nobody asked for has not been
-        // decoded, so an echo of the credential in it would not be found.
-        let codings = outcome.headers.filter { $0.0.lowercased() == "content-encoding" }
-            .flatMap { $0.1.lowercased().split(separator: ",") }
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0 != "identity" }
-        guard outcome.body.isEmpty || (codings.count <= 1 && codings.allSatisfy(Self.decodedCodings.contains)) else {
+        // The bytes that are searched must be the readable ones. What is
+        // still packed when it gets here would carry an echo of the
+        // credential past the search.
+        guard outcome.body.isEmpty || !Self.isStillEncoded(outcome) else {
             let reason = "the response is encoded in a way \(Brand.name) cannot check for the credential, so it is not passed on"
             daemon.state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "http",
@@ -173,8 +170,30 @@ struct HTTPBroker {
     /// and readable.
     static let representationHeaders: Set<String> = ["accept-encoding", "accept-charset", "range", "if-range"]
 
-    /// The content codings that are asked for, and that arrive decoded.
-    static let decodedCodings: Set<String> = ["gzip", "x-gzip", "deflate"]
+    /// The one content coding that is asked for.
+    static let acceptedCoding = "gzip"
+
+    /// Whether a response body is, or may be, still in a content coding.
+    ///
+    /// URLSession undoes gzip and leaves the header in place, so the header
+    /// alone does not say. This does not take its word for it: a body that
+    /// is said to be gzip counts as decoded only if it no longer starts the
+    /// way gzip data does. Any other coding was not asked for and cannot be
+    /// told apart from its decoded form, so it always counts as encoded.
+    static func isStillEncoded(_ outcome: Collector.Outcome) -> Bool {
+        let codings = outcome.headers.filter { $0.0.lowercased() == "content-encoding" }
+            .flatMap { $0.1.lowercased().split(separator: ",") }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "identity" }
+        switch codings {
+        case []:
+            return false
+        case ["gzip"], ["x-gzip"]:
+            return outcome.body.starts(with: [0x1f, 0x8b])
+        default:
+            return true
+        }
+    }
 
     func prepare(_ call: HTTPCall, parsed: ParsedURL, record: Record, recipe: AuthRecipe) throws -> Prepared {
         // Values that must not come back to the client: every secret field
@@ -222,8 +241,8 @@ struct HTTPBroker {
         request.httpMethod = parsed.shape.method
         request.httpBody = call.body
         request.setValue("\(Brand.name)/\(Brand.version)", forHTTPHeaderField: "User-Agent")
-        // Only codings that are undone before the response is searched.
-        request.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
+        // Only a coding that is undone before the response is searched.
+        request.setValue(Self.acceptedCoding, forHTTPHeaderField: "Accept-Encoding")
 
         let reserved = recipe.reservedHeaderNames
         for header in call.headers {

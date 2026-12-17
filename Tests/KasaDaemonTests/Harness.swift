@@ -346,7 +346,8 @@ final class EchoServer: @unchecked Sendable {
             // `/encoded/<name>` answers in that content coding, asked for or
             // not. Only gzip is really applied.
             if request.target.hasPrefix("/encoded/") {
-                let coding = String(request.target.dropFirst("/encoded/".count).prefix { $0 != "?" })
+                let named = String(request.target.dropFirst("/encoded/".count).prefix { $0 != "?" })
+                let coding = named.removingPercentEncoding ?? named
                 if coding == "gzip" { payload = Self.gzip(payload) }
                 answer += "Content-Encoding: \(coding)\r\n"
             }

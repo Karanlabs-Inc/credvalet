@@ -131,12 +131,24 @@ final class HTTPTests: XCTestCase {
         let text = String(decoding: reply.body, as: UTF8.self)
         XCTAssertTrue(text.contains("Bearer [redacted by kasa]"), text)
         XCTAssertFalse(text.contains(secret))
-        XCTAssertEqual(server.received.last?.headers["accept-encoding"], "gzip, deflate")
+        XCTAssertEqual(server.received.last?.headers["accept-encoding"], "gzip")
 
-        // One in a coding that was not asked for is not passed on at all.
+        // One in a coding that was not asked for is not passed on at all,
+        // whatever it really holds.
         let message = assertFails(.failed) { try call("GET", "/encoded/x-odd") }
         XCTAssertTrue(message.contains("cannot check for the credential"), message)
         XCTAssertEqual(try harness.call(ReadAudit(limit: 1)).entries.last?.outcome, .failed)
+        // For codings URLSession knows, it may also fail to unpack what
+        // the server sent, or unpack it to nothing. Each of these is fine.
+        // What must not happen is that bytes come through.
+        for coding in ["br", "zstd", "deflate", "compress", "gzip,%20gzip", "gzip,%20br"] {
+            do {
+                let reply = try call("GET", "/encoded/\(coding)")
+                XCTAssertTrue(reply.body.isEmpty, "\(coding): \(reply.body.count) bytes came through")
+            } catch let error as KasaError {
+                XCTAssertEqual(error.code, .failed, "\(coding): \(error.message)")
+            }
+        }
 
         // And the client cannot ask for the response compressed, in
         // another character set, or in pieces.
@@ -147,6 +159,27 @@ final class HTTPTests: XCTestCase {
             }
             XCTAssertTrue(message.contains("whole and readable"), message)
             XCTAssertEqual(server.received.count, before)
+        }
+    }
+
+    func testABodyThatIsStillPackedIsRecognized() {
+        func outcome(_ coding: String?, _ body: Data) -> HTTPBroker.Collector.Outcome {
+            HTTPBroker.Collector.Outcome(
+                status: 200, headers: coding.map { [("Content-Encoding", $0)] } ?? [], body: body, truncated: false)
+        }
+        let plain = Data(#"{"ok":true}"#.utf8)
+        let packed = EchoServer.gzip(plain)
+        XCTAssertFalse(HTTPBroker.isStillEncoded(outcome(nil, plain)))
+        XCTAssertFalse(HTTPBroker.isStillEncoded(outcome("identity", plain)))
+        // URLSession leaves the header in place after unpacking.
+        XCTAssertFalse(HTTPBroker.isStillEncoded(outcome("gzip", plain)))
+        XCTAssertFalse(HTTPBroker.isStillEncoded(outcome("X-GZip", plain)))
+        // The header is not taken at its word.
+        XCTAssertTrue(HTTPBroker.isStillEncoded(outcome("gzip", packed)))
+        XCTAssertTrue(HTTPBroker.isStillEncoded(outcome("x-gzip", packed)))
+        // Nothing else was asked for, and nothing else can be told apart.
+        for coding in ["deflate", "br", "zstd", "compress", "gzip, gzip", "gzip, br", "x-odd"] {
+            XCTAssertTrue(HTTPBroker.isStillEncoded(outcome(coding, plain)), coding)
         }
     }
 
