@@ -49,12 +49,16 @@ final class AppStore {
     /// Goes up each time the daemon reports a change. Pages that read the
     /// audit log reload when it does.
     private(set) var revision = 0
+    /// The names of the records used last, newest first. Read from the
+    /// audit log away from the main thread, so a moment behind.
+    private(set) var recentlyUsed: [String] = []
     private(set) var flash: Flash?
 
     @ObservationIgnored private(set) var owner: OwnerAccess?
     @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private var grantTimer: Timer?
     @ObservationIgnored private var flashTimer: Task<Void, Never>?
+    @ObservationIgnored private var recentReading: Task<Void, Never>?
 
     init(options: LaunchOptions = LaunchOptions()) {
         self.options = options
@@ -87,6 +91,8 @@ final class AppStore {
         observer = nil
         grantTimer?.invalidate()
         grantTimer = nil
+        recentReading?.cancel()
+        recentReading = nil
         owner = nil
     }
 
@@ -105,7 +111,22 @@ final class AppStore {
         if duration != grantDuration { grantDuration = duration }
         status = owner.status()
         refreshGrants()
+        refreshRecentlyUsed()
         revision += 1
+    }
+
+    /// The log is a file, and reading it can take a moment that the main
+    /// thread does not have while a panel is coming up.
+    private func refreshRecentlyUsed() {
+        guard let owner else { return }
+        recentReading?.cancel()
+        recentReading = Task { [weak self] in
+            let names = await Task.detached {
+                RecentRecords.names(in: owner.auditEntries(limit: RecentRecords.window))
+            }.value
+            guard !Task.isCancelled, let self, self.owner != nil else { return }
+            if names != self.recentlyUsed { self.recentlyUsed = names }
+        }
     }
 
     private func refreshGrants() {

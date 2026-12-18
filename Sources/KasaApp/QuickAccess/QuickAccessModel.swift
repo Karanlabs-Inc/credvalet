@@ -17,8 +17,17 @@ final class QuickAccessModel {
         }
     }
 
-    /// The matches, best first. All records, by name, for an empty search.
+    /// The matches in the order they are listed: best first for a search.
+    /// For an empty search, the records used last and then the rest by
+    /// name.
     private(set) var results: [RecordInfo] = []
+    /// How many of `results`, from the top, are listed first because they
+    /// were used recently. None of them for a search.
+    private(set) var recentCount = 0
+    /// True if an empty search lists recently used records first. A panel
+    /// that keeps its size through a search asks this, and not what is
+    /// listed at the moment.
+    private(set) var listsRecent = false
     /// The record the arrow keys are on.
     private(set) var selection: Ref?
 
@@ -26,11 +35,17 @@ final class QuickAccessModel {
     static let limit = 60
 
     @ObservationIgnored private let search: (String) -> [RecordInfo]
+    @ObservationIgnored private let recent: () -> [String]
+    /// The recently used records as they were when the panel came up.
+    @ObservationIgnored private var recentNames: [String] = []
 
-    /// - Parameter search: finds the records that match a query, best
-    ///   first, and returns all of them for an empty one.
-    init(search: @escaping (String) -> [RecordInfo]) {
+    /// - Parameters:
+    ///   - search: finds the records that match a query, best first, and
+    ///     returns all of them for an empty one.
+    ///   - recent: the names of the records used last, newest first.
+    init(search: @escaping (String) -> [RecordInfo], recent: @escaping () -> [String] = { [] }) {
         self.search = search
+        self.recent = recent
     }
 
     var selected: RecordInfo? {
@@ -38,8 +53,18 @@ final class QuickAccessModel {
         return results.first { $0.ref == selection }
     }
 
+    /// The records listed as recently used.
+    var recentResults: ArraySlice<RecordInfo> { results.prefix(recentCount) }
+    /// The records listed after them.
+    var otherResults: ArraySlice<RecordInfo> { results.dropFirst(recentCount) }
+
     /// The panel was opened: start from an empty search, at the top.
+    ///
+    /// Which records count as recent is settled here and stays so until
+    /// the panel comes up again. An agent that uses a record while the
+    /// panel is open must not move the rows under the pointer.
     func opened() {
+        recentNames = recent()
         if query.isEmpty {
             load()
             selection = results.first?.ref
@@ -74,6 +99,14 @@ final class QuickAccessModel {
     }
 
     private func load() {
-        results = Array(search(query).prefix(Self.limit))
+        let all = RecentRecords.arrange(search(""), recent: recentNames)
+        listsRecent = all.recentCount > 0
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            results = Array(search(query).prefix(Self.limit))
+            recentCount = 0
+            return
+        }
+        results = Array(all.records.prefix(Self.limit))
+        recentCount = min(all.recentCount, results.count)
     }
 }
