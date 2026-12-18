@@ -15,7 +15,7 @@ struct KasaApp: App {
         MenuBarExtra {
             MenuBarContent(controller: AppController.shared)
         } label: {
-            MenuBarLabel(store: AppController.shared.store)
+            MenuBarLabel(store: AppController.shared.store, approvals: AppController.shared.approvals)
         }
         .menuBarExtraStyle(.window)
     }

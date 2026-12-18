@@ -64,14 +64,20 @@ final class WindowPictures: XCTestCase {
         center.denyShown()
         _ = try await asking.value
 
-        // A real request, answered with "for a while", so that there is an
-        // approval in effect and a use in the log for the pages below.
-        let running = inBackground {
-            try vault.run(["/usr/bin/true"], binding: "STRIPE_SECRET_KEY", to: "myapp/stripe")
+        // Real requests, so that there are uses in the log for the pages
+        // below and for the records the search panel lists first. The
+        // last is answered with "for a while", which leaves an approval
+        // in effect.
+        for (name, ref, remember) in [
+            ("GITHUB_TOKEN", "shop/github", false), ("ANTHROPIC_API_KEY", "myapp/anthropic", false),
+            ("STRIPE_SECRET_KEY", "myapp/stripe", true),
+        ] {
+            let running = inBackground { try vault.run(["/usr/bin/true"], binding: name, to: ref) }
+            await eventually("the request reaches the panel") { center.current != nil }
+            center.allowShown(remember: remember)
+            _ = try await running.value
+            await eventually("the panel is put away") { center.current == nil }
         }
-        await eventually("the request reaches the panel") { center.current != nil }
-        center.allowShown(remember: true)
-        _ = try await running.value
         store.refresh()
 
         // A program asks the person to type a value.
@@ -133,21 +139,36 @@ final class WindowPictures: XCTestCase {
             AddRecordSheet { _ in }.environment(store),
             size: NSSize(width: 580, height: 660), to: "add-record", in: folder)
 
-        // Search and copy from the menu bar.
-        let quick = QuickAccessModel(search: { store.search($0) })
+        // Search and copy: under the menu bar, and in the panel the
+        // shortcut opens. Neither paints a background. On screen the
+        // system's material is behind them; here it is the window's own
+        // plain colour, which is close to it.
+        await eventually("the uses are read from the log") { !store.recentlyUsed.isEmpty }
+        let quick = QuickAccessModel(search: { store.search($0) }, recent: { store.recentlyUsed })
         quick.opened()
+        let menuBar = NSSize(
+            width: QuickAccessStyle.menuBar.width,
+            height: 44 + 37 + QuickAccessLayout.menuListHeight(
+                records: store.records.count, listsRecent: quick.listsRecent) + 42)
+        let palette = NSSize(width: QuickAccessStyle.palette.width, height: 430)
         for dark in [false, true] {
             try await draw(
-                QuickAccessView(store: store, model: quick, onClose: {}, onOpenMain: { _ in }),
-                size: NSSize(width: QuickAccessView.width, height: 422), to: "quick-access", dark: dark,
-                frameless: true, in: folder)
+                QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
+                size: menuBar, to: "quick-access", dark: dark, frameless: true, in: folder)
+            try await draw(
+                QuickAccessView(store: store, model: quick, style: .palette, onClose: {}, onOpen: { _ in }),
+                size: palette, to: "quick-access-palette", dark: dark, frameless: true, in: folder)
         }
         // The panel starts over each time it comes up, so the search is
         // typed once it is there.
         try await draw(
-            QuickAccessView(store: store, model: quick, onClose: {}, onOpenMain: { _ in }),
-            size: NSSize(width: QuickAccessView.width, height: 422), to: "quick-access-search",
+            QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
+            size: menuBar, to: "quick-access-search",
             frameless: true, then: { quick.query = "stripe" }, in: folder)
+        try await draw(
+            QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
+            size: menuBar, to: "quick-access-no-match",
+            frameless: true, then: { quick.query = "nothing like this" }, in: folder)
 
         // What the development switches look like, and a failed start.
         let unsafe = LaunchOptions(insecureFileKey: true, noPresence: true)

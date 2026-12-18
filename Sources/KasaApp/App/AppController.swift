@@ -159,6 +159,24 @@ final class AppController {
         bringForward(window)
     }
 
+    /// Goes where the search panel sends the person.
+    func open(_ destination: QuickAccessDestination) {
+        switch destination {
+        case .main:
+            openMainWindow()
+        case .record(let ref):
+            openMainWindow(record: ref)
+        case .newRecord:
+            openMainWindow(section: .records)
+            // Only a vault that is open can take a record.
+            if store.phase == .running { navigation.isAdding = true }
+        case .approvals:
+            openMainWindow(section: .approvals)
+        case .settings:
+            openMainWindow(section: .settings)
+        }
+    }
+
     func toggleQuickAccess() {
         quickPanel?.toggle()
     }
