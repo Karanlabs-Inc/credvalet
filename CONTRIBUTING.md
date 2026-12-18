@@ -89,6 +89,11 @@ The windows are filled from a throwaway vault with made-up records and are
 drawn off screen. Nothing appears on your display, nothing is captured
 from it, and no permission is needed.
 
+The two search panels paint no background of their own. On screen the
+system's translucent material is behind them, and it takes its colour from
+what is behind the window. Off screen nothing is, so their pictures have a
+plain background. Look at those two on a real screen as well.
+
 If you change a view, look at its picture in light and dark, and attach
 the ones that changed to your pull request. The pictures in the README
 come from this tool.

@@ -263,15 +263,19 @@ The app is a key in the menu bar. It has no Dock icon and no window until
 you ask for one.
 
 **Search and copy.** Click the key, or press ⌃⌥K in any app, and type.
-The shortcut can be changed in Settings.
+The records you used last are at the top. The shortcut can be changed in
+Settings.
 
-<img src="docs/images/quick-access.png" width="468" alt="The search panel lists records such as myapp/stripe and ops/web1. Below the list: Copy Value, Copy Ref and Open.">
+<img src="docs/images/quick-access.png" width="348" alt="The panel under the menu bar: a search field, a line that says one approval is in effect with a Revoke All button next to it, three records under Recently Used, and the others under All Records.">
 
-| Key | Does |
+| Do this | And Kasa |
 | --- | --- |
-| ⏎ | Copies the value, after Touch ID. The clipboard is cleared after 30 seconds. |
-| ⇧⏎ | Copies the reference, `kasa://myapp/stripe`, to paste to an agent. |
-| ⌘⏎ | Opens the record in the main window. |
+| Click a record, or press ⏎ | Copies the value, after Touch ID. The clipboard is cleared after 30 seconds. |
+| ⇧⏎, or the link button on a row | Copies the reference, `kasa://myapp/stripe`, to paste to an agent. |
+| ⌘⏎, or the arrow button on a row | Opens the record in the main window. |
+
+While an agent holds an approval, the panel says so, and **Revoke All**
+ends every approval with one click.
 
 **Approvals.** When a program needs your answer, a panel comes up in front
 of whatever you are doing. It says who is asking, for which record, and
