@@ -174,12 +174,7 @@ struct RecordDetailView: View {
 
     private var heroHeader: some View {
         HStack(alignment: .top, spacing: 14) {
-            IconBadge(
-                symbol: record.kind.filledSymbol,
-                tint: record.kind.tint,
-                size: 44,
-                iconSize: 19
-            )
+            RecordBadge(record: record, size: 44, iconSize: 19)
             .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 7) {

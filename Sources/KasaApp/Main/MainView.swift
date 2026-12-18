@@ -507,12 +507,7 @@ private struct RecordRow: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 10) {
-                IconBadge(
-                    symbol: record.kind.filledSymbol,
-                    tint: record.kind.tint,
-                    size: 28,
-                    iconSize: 12.5
-                )
+                RecordBadge(record: record, size: 28, iconSize: 12.5)
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(verbatim: name)

@@ -73,6 +73,14 @@ enum Theme {
     static let coral = dynamic(light: hex(0xC2410C), dark: hex(0xFB923C))
     static let slate = dynamic(light: hex(0x475569), dark: hex(0x94A3B8))
 
+    /// The colours a service's letter stands on, in white. As many as
+    /// `RecordEmblem.tones`, and in an order that must not change: a
+    /// service keeps its colour for as long as this list stays as it is.
+    /// The same in light and dark, each deep enough for a white letter.
+    static let monogramTones: [Color] = [
+        0x3451D1, 0x6D28D9, 0x0F766E, 0xC2410C, 0x15803D, 0xB45309, 0xB91C1C, 0x475569,
+    ].map { Color(nsColor: hex($0)) }
+
     // MARK: Radii
 
     static let radiusSmall: CGFloat = 6
@@ -276,6 +284,37 @@ struct IconBadge: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+/// What stands in front of a record: the letter of its service, or the
+/// picture of its kind.
+struct RecordBadge: View {
+    let record: RecordInfo
+    var size: CGFloat = 28
+    var iconSize: CGFloat = 12.5
+
+    var body: some View {
+        switch RecordEmblem.of(record) {
+        case .monogram(let letter, let tone):
+            // A solid tile, where a kind has a tinted one: a service is
+            // told from a kind before either is read.
+            let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            ZStack {
+                shape.fill(Theme.monogramTones[tone % Theme.monogramTones.count])
+                shape.fill(LinearGradient(
+                    colors: [Color.white.opacity(0.16), Color.white.opacity(0)],
+                    startPoint: .top, endPoint: .bottom))
+                shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+                Text(verbatim: letter)
+                    .font(.system(size: size * 0.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+        case .kind:
+            IconBadge(symbol: record.kind.filledSymbol, tint: record.kind.tint, size: size, iconSize: iconSize)
+        }
     }
 }
 
