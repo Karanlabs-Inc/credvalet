@@ -1037,6 +1037,18 @@ final class SetupTests: XCTestCase {
             "{\"env\": {\"A\": \"…\", \"B\": \"short\", \"C\": [\"…\"], \"D\": {\"E\": \"…\"}}, \"note\": \"\(plain)\"}")
         XCTAssertEqual(AgentSetup.masked("{\n  \"env\" : {\n    \"A\": \"\(plain)\\\"x\"\n  }\n}"), "{\n  \"env\" : {\n    \"A\": \"…\"\n  }\n}")
         XCTAssertEqual(AgentSetup.masked("nothing of the kind"), "nothing of the kind")
+        XCTAssertEqual(AgentSetup.masked("{\"mcpServers\": {\"x\": {\"headers\": {\"X-Api-Key\": \"\(plain)\"}}}}"), "{\"mcpServers\": {\"x\": {\"headers\": {\"X-Api-Key\": \"…\"}}}}")
+
+        // Where a value begins is told from the beginning of the file, not
+        // from the piece that is shown. Here the piece that leaves begins
+        // inside a name, with its quotes out of step from there on.
+        let ours = "\"hooks\":{\"env\":{\"A\":\"\(plain)\"},\"b\":\"\(plain)-shown\"}"
+        let piece = AgentSetup.difference(from: "{\(ours),\"x\":1}", to: "{\"x\":1}")
+        XCTAssertEqual(piece, ["- …hooks\":{\"env\":{\"A\":\"…\"},\"b\":\"\(plain)-shown\"},\"…"])
+        // And the same for what comes.
+        XCTAssertEqual(
+            AgentSetup.difference(from: "{\"x\":1}", to: "{\(ours),\"x\":1}"),
+            ["+ …hooks\":{\"env\":{\"A\":\"…\"},\"b\":\"\(plain)-shown\"},\"…"])
     }
 
     func testWhatSetupShowsHasNoneOfThePersonsSecrets() throws {
@@ -1112,6 +1124,13 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(try outcome(report, .claude, .pasteGuard).status, .changed)
         assertNoSecret(report)
         XCTAssertTrue(shown(report).contains("\"ANTHROPIC_API_KEY\":\"…\""), shown(report))
+        // With something of the person's own beside it, the file stays, and
+        // what leaves it is a piece from the middle of its one line.
+        try machine.write("{\"model\":\"opus\"," + added.dropFirst(), to: ".claude/settings.json")
+        report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true, dryRun: true)
+        XCTAssertEqual(try outcome(report, .claude, .pasteGuard).status, .changed)
+        assertNoSecret(report)
+        XCTAssertTrue(shown(report).contains("\"DB\":\"…\""), shown(report))
     }
 
     func testWordsForAShell() {
