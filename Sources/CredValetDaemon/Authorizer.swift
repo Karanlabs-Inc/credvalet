@@ -33,7 +33,13 @@ extension Daemon {
     ) throws -> AuditEntry.Outcome {
         let settings = state.read { $0.contents.settings }
         let refs = uses.map(\.record.ref.path)
-        var limitKeys: [String] = []
+        // A place under each limit the uses fall under, taken when the
+        // limit is looked at and given back unless the uses go ahead.
+        // One action counts once against a limit, whatever the number of
+        // records in it.
+        var places: [String: UUID] = [:]
+        var wentAhead = false
+        defer { if !wentAhead { state.releaseRates(places) } }
         var toAsk: [(use: IntendedUse, rememberable: Bool)] = []
 
         for use in uses {
@@ -44,8 +50,10 @@ extension Daemon {
                 levelSatisfied: levelSatisfied,
                 globalRules: settings.rules,
                 overLimit: { key, limit in
-                    limitKeys.append(key)
-                    return self.state.isOverLimit(key, limit: limit)
+                    if places[key] != nil { return false }
+                    guard let place = self.state.holdRate(key, limit: limit) else { return true }
+                    places[key] = place
+                    return false
                 })
             switch decision {
             case .allow:
@@ -104,7 +112,8 @@ extension Daemon {
                 record: use.record, requester: requester, duration: settings.grantDuration,
                 handsOver: use.use.handsOver, purpose: use.purpose)
         }
-        for key in Set(limitKeys) { state.noteRateEvent(key) }
+        state.settleRates(places)
+        wentAhead = true
         for use in uses { state.noteUse(recordID: use.record.id, scope: requester.scope) }
         return outcome
     }

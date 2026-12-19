@@ -219,9 +219,27 @@ final class VaultState: @unchecked Sendable {
         return rates.count(key) >= limit
     }
 
-    func noteRateEvent(_ key: String) {
+    /// Takes a place under a limit for a request that is being decided,
+    /// or returns nil if the limit is used up. Looking and taking are one
+    /// step, so requests made at the same moment cannot all find room.
+    /// The place has to be settled or released.
+    func holdRate(_ key: String, limit: Int) -> UUID? {
         lock.lock()
         defer { lock.unlock() }
-        rates.record(key)
+        return rates.hold(key, limit: limit)
+    }
+
+    /// The requests went ahead: their places count for the next minute.
+    func settleRates(_ places: [String: UUID]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (key, place) in places { rates.settle(key, place: place) }
+    }
+
+    /// The requests did not go ahead: their places are free again.
+    func releaseRates(_ places: [String: UUID]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (key, place) in places { rates.release(key, place: place) }
     }
 }

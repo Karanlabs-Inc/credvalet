@@ -352,6 +352,45 @@ final class HTTPTests: XCTestCase {
         _ = try call("GET", "/other")
     }
 
+    /// A limit is looked at when a request is decided and counted when it
+    /// goes ahead. Requests made at the same moment must not all find room
+    /// in between.
+    func testRequestsMadeAtTheSameMomentDoNotAllFitUnderALimit() throws {
+        _ = try harness.call(AddRule(host: "*", rule: try AccessRule(parsing: "limit * /v1/** 3/min")))
+        // The approval is given before, so that nothing waits on a person.
+        _ = try call("GET", "/other")
+        let before = server.received.count
+
+        let lock = NSLock()
+        var sent = 0
+        var refusals: [String] = []
+        DispatchQueue.concurrentPerform(iterations: 24) { _ in
+            do {
+                _ = try self.call("GET", "/v1/models")
+                lock.withLock { sent += 1 }
+            } catch {
+                lock.withLock { refusals.append(CredValetError.wrap(error).message) }
+            }
+        }
+        XCTAssertEqual(sent, 3, "requests beyond the limit were sent")
+        XCTAssertEqual(server.received.count - before, 3)
+        XCTAssertEqual(refusals.count, 21)
+        XCTAssertTrue(refusals.allSatisfy { $0.contains("rate limit reached") }, refusals.first ?? "")
+
+        // A place that was taken for a request that did not go ahead is
+        // given back: a refusal for another reason uses up nothing.
+        _ = try harness.call(AddRule(host: "*", rule: try AccessRule(parsing: "limit * /v2/** 2/min")))
+        try harness.add("demo/strict", secret: "sk-test-FAKE-fedcba9876543210", hosts: [server.origin], auth: .bearer, level: .strict)
+        harness.approver.denyAll()
+        for _ in 0..<5 {
+            assertFails(.denied) { try call("GET", "/v2/x", ref: "demo/strict") }
+        }
+        harness.approver.approveAll()
+        _ = try call("GET", "/v2/x")
+        _ = try call("GET", "/v2/x")
+        assertFails(.denied) { try call("GET", "/v2/x") }
+    }
+
     /// Saying yes to a request the daemon sends is not saying yes to
     /// handing the secret to a program.
     func testAnApprovalForRequestsDoesNotCoverHandingTheSecretOut() throws {

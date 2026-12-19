@@ -328,21 +328,58 @@ public enum Policy {
     }
 }
 
-/// Counts events per key over the last minute.
+/// Counts events per key over the last minute, for rate limits.
+///
+/// A request is decided first and counted when it goes ahead, and a
+/// person may be asked in between. Looking at the count and adding to it
+/// later would let any number of requests made at the same moment all see
+/// room under the limit. So a request takes a place when it is decided:
+/// `hold` gives one out only while there is room, counting the places
+/// others hold. The place becomes an event when the request goes ahead
+/// (`settle`), and is given back when it does not (`release`).
 public struct RateWindow: Sendable {
     private var events: [String: [Date]] = [:]
+    private var held: [String: Set<UUID>] = [:]
 
     public init() {}
 
-    /// Number of events recorded for `key` in the minute before `now`.
+    /// Number of events recorded for `key` in the minute before `now`,
+    /// and of places held for requests that are still being decided.
     public mutating func count(_ key: String, now: Date = Date()) -> Int {
         prune(key, now: now)
-        return events[key]?.count ?? 0
+        return (events[key]?.count ?? 0) + (held[key]?.count ?? 0)
     }
 
     public mutating func record(_ key: String, now: Date = Date()) {
         prune(key, now: now)
         events[key, default: []].append(now)
+    }
+
+    /// Takes a place under `limit` for a request that is being decided.
+    ///
+    /// - Returns: the place, or nil if the limit leaves no room.
+    public mutating func hold(_ key: String, limit: Int, now: Date = Date()) -> UUID? {
+        guard count(key, now: now) < limit else { return nil }
+        let place = UUID()
+        held[key, default: []].insert(place)
+        return place
+    }
+
+    /// The request went ahead: its place becomes an event at `now`.
+    public mutating func settle(_ key: String, place: UUID, now: Date = Date()) {
+        guard drop(key, place: place) else { return }
+        record(key, now: now)
+    }
+
+    /// The request did not go ahead: its place is free again.
+    public mutating func release(_ key: String, place: UUID) {
+        _ = drop(key, place: place)
+    }
+
+    private mutating func drop(_ key: String, place: UUID) -> Bool {
+        guard held[key]?.remove(place) != nil else { return false }
+        if held[key]?.isEmpty == true { held[key] = nil }
+        return true
     }
 
     private mutating func prune(_ key: String, now: Date) {

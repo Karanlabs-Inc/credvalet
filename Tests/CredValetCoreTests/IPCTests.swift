@@ -296,6 +296,34 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(window.count("other", now: start), 0)
     }
 
+    func testAPlaceUnderALimitIsTakenWhenItIsLookedAt() throws {
+        var window = RateWindow()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let first = try XCTUnwrap(window.hold("k", limit: 2, now: start))
+        let second = try XCTUnwrap(window.hold("k", limit: 2, now: start))
+        // Two requests are being decided. A third finds no room, though
+        // nothing has been counted yet.
+        XCTAssertNil(window.hold("k", limit: 2, now: start))
+        XCTAssertEqual(window.count("k", now: start), 2)
+        XCTAssertNotNil(window.hold("other", limit: 1, now: start))
+
+        // One does not go ahead, and its place is free again.
+        window.release("k", place: first)
+        let third = try XCTUnwrap(window.hold("k", limit: 2, now: start))
+        // One that goes ahead counts from then on, however long the
+        // decision took, and for a minute.
+        window.settle("k", place: second, now: start.addingTimeInterval(300))
+        window.settle("k", place: third, now: start.addingTimeInterval(310))
+        XCTAssertNil(window.hold("k", limit: 2, now: start.addingTimeInterval(320)))
+        XCTAssertEqual(window.count("k", now: start.addingTimeInterval(361)), 1)
+        XCTAssertNotNil(window.hold("k", limit: 2, now: start.addingTimeInterval(361)))
+
+        // A place is settled or released once.
+        window.settle("k", place: second, now: start.addingTimeInterval(362))
+        window.release("k", place: first)
+        XCTAssertEqual(window.count("k", now: start.addingTimeInterval(362)), 2)
+    }
+
     func testRequestSummaryDropsTheQuery() {
         XCTAssertEqual(request("post", "/v1/x?token=abc").summary, "POST https://api.example.com/v1/x")
         XCTAssertEqual(RequestShape(scheme: "http", host: "localhost", port: 3000, method: "GET", path: "").summary, "GET http://localhost:3000/")
