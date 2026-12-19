@@ -604,4 +604,4 @@ It is worth knowing where it stops.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE).
