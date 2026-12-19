@@ -326,10 +326,12 @@ final class SSHTests: XCTestCase {
         setenv("CREDVALET_HOME", harness.home.path, 1)
         defer { unsetenv("CREDVALET_HOME") }
         let arguments = try SSHCommand.arguments(for: info, rest: ["-v", "--", "uptime"], ref: server)
-        XCTAssertEqual(Array(arguments.prefix(5)), ["ssh", "-o", "IdentityAgent=\(socket)", "-o", "IdentitiesOnly=yes"])
-        XCTAssertEqual(Array(arguments.suffix(5)), ["-p", "2222", "-v", "deploy@203.0.113.7", "uptime"])
+        XCTAssertEqual(Array(arguments.prefix(5)), ["ssh", "-o", "IdentityAgent=\"\(socket)\"", "-o", "IdentitiesOnly=yes"])
+        // Where to connect comes after `--`, so that ssh reads it as that and nothing else.
+        XCTAssertEqual(Array(arguments.suffix(6)), ["-p", "2222", "-v", "--", "deploy@203.0.113.7", "uptime"])
         // The file ssh is pointed at holds the public key only.
-        let keyFile = arguments[arguments.firstIndex(of: "-i")! + 1]
+        let option = try XCTUnwrap(arguments.first { $0.hasPrefix("IdentityFile=") })
+        let keyFile = String(option.dropFirst("IdentityFile=\"".count).dropLast())
         XCTAssertEqual(try String(contentsOfFile: keyFile, encoding: .utf8), publicKey + "\n")
 
         // A key on its own needs to be told where to go.
@@ -337,8 +339,151 @@ final class SSHTests: XCTestCase {
         let alone = try harness.call(SSHInfo(ref: key))
         XCTAssertEqual(alone.host, "")
         XCTAssertEqual(try SSHCommand.arguments(for: alone, rest: ["root@198.51.100.4"], ref: key).last, "root@198.51.100.4")
+        // What follows `--` is the command for the server, and is kept apart from ssh's own options.
+        XCTAssertEqual(
+            Array(try SSHCommand.arguments(for: alone, rest: ["root@198.51.100.4", "--", "ls", "-la"], ref: key).suffix(4)),
+            ["root@198.51.100.4", "--", "ls", "-la"])
         assertFails(.invalid) { try SSHCommand.arguments(for: alone, rest: [], ref: key) }
         assertFails(.invalid) { try harness.call(SSHInfo(ref: try Ref(try harness.add("demo/api").ref.path))) }
+    }
+
+    /// What the system's ssh makes of a command line, without connecting
+    /// anywhere: `-G` prints the settings and stops. No file of the
+    /// person's is read.
+    private func settings(_ arguments: [String]) throws -> (status: Int32, lines: [String], error: String) {
+        let result = try tool("/usr/bin/ssh", ["-F", "/dev/null", "-G"] + arguments.dropFirst())
+        return (result.status, result.output.split(separator: "\n").map(String.init), result.error)
+    }
+
+    func testAVaultInAFolderWithASpaceInItsName() throws {
+        // The usual place is ~/Library/Application Support/credvalet. This
+        // one has a quote, a backslash and a percent sign as well.
+        let home = scratch.appendingPathComponent("Application Support/it's \"100%\" \\ mine")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        setenv("CREDVALET_HOME", home.path, 1)
+        defer { unsetenv("CREDVALET_HOME") }
+        let agent = home.appendingPathComponent("ssh-agent.sock").path
+        let publicKey = try generate("keys/spaced")
+        let info = SSHInfo.Reply(
+            host: "203.0.113.7", port: 2222, user: "deploy", agentSocket: agent, publicKey: publicKey,
+            keyRef: try Ref("keys/spaced"))
+
+        let arguments = try SSHCommand.arguments(for: info, rest: [], ref: try Ref("hetzner/web1"))
+        XCTAssertEqual(arguments[1], "-o")
+        XCTAssertEqual(arguments[2], "IdentityAgent=\"" + agent
+            .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "%", with: "%%") + "\"")
+
+        // ssh reads the path back whole. It used to stop at the space:
+        // "keyword identityagent extra arguments at end of line".
+        let read = try settings(arguments)
+        XCTAssertEqual(read.status, 0, read.error)
+        XCTAssertTrue(read.lines.contains("identityagent " + agent), "\(read.lines.filter { $0.hasPrefix("identity") })")
+        // The listing shows a key file as it was given, its percent sign still written twice.
+        let keyFile = home.appendingPathComponent("public-keys").path.replacingOccurrences(of: "%", with: "%%")
+        XCTAssertTrue(read.lines.contains { $0.hasPrefix("identityfile " + keyFile + "/") }, "\(read.lines.filter { $0.hasPrefix("identity") })")
+        XCTAssertTrue(read.lines.contains("hostname 203.0.113.7"))
+        XCTAssertTrue(read.lines.contains("user deploy"))
+        XCTAssertTrue(read.lines.contains("port 2222"))
+
+        // A path ssh would read a variable into cannot be written for it at all.
+        var odd = info
+        odd.agentSocket = "/tmp/${HOME}/ssh-agent.sock"
+        let message = assertFails(.invalid) { try SSHCommand.arguments(for: odd, rest: [], ref: try Ref("hetzner/web1")) }
+        XCTAssertTrue(message.contains("${"), message)
+    }
+
+    func testAHostOrUserFromARecordIsNeverAnOption() throws {
+        setenv("CREDVALET_HOME", harness.home.path, 1)
+        defer { unsetenv("CREDVALET_HOME") }
+        let server = try Ref("hetzner/web1")
+        func info(host: String, user: String?) -> SSHInfo.Reply {
+            SSHInfo.Reply(host: host, port: nil, user: user, agentSocket: socket, publicKey: nil, keyRef: nil)
+        }
+
+        // The record that was reproduced: its host would have run a program here.
+        let planted = scratch.appendingPathComponent("planted").path
+        let hostile = "-oProxyCommand=touch \(planted)"
+        for (host, user) in [
+            (hostile, nil), ("-v", "deploy"), ("203.0.113.7", "-oProxyCommand=x"), ("203.0.113.7", "-l"),
+            ("two words", nil), ("203.0.113.7", "de ploy"), ("host\tname", nil), ("host\nname", nil),
+            ("203.0.113.7\u{1B}[2J", nil), ("203.0.113.7", "root\u{7}"), ("host\u{200B}", nil), ("host\u{A0}name", nil),
+        ] as [(String, String?)] {
+            let message = assertFails(.invalid) { try SSHCommand.arguments(for: info(host: host, user: user), rest: ["--", "uptime"], ref: server) }
+            XCTAssertTrue(message.contains("hetzner/web1"), message)
+            // What is shown of it cannot drive a terminal.
+            XCTAssertFalse(message.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F || $0.value == 0x200B }, message)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: planted))
+
+        // An ordinary one, and what ssh takes each word for.
+        let arguments = try SSHCommand.arguments(
+            for: info(host: "web1.example.com", user: "deploy"), rest: ["-v", "--", "-oProxyCommand=echo", "--print"], ref: server)
+        XCTAssertEqual(Array(arguments.suffix(5)), ["-v", "--", "deploy@web1.example.com", "-oProxyCommand=echo", "--print"])
+        let read = try settings(arguments)
+        XCTAssertEqual(read.status, 0, read.error)
+        XCTAssertTrue(read.lines.contains("hostname web1.example.com"))
+        XCTAssertTrue(read.lines.contains("user deploy"))
+        // The words after the destination are the command, not options of ssh.
+        XCTAssertFalse(read.lines.contains { $0.hasPrefix("proxycommand ") }, "\(read.lines.filter { $0.hasPrefix("proxy") })")
+        // A record without a user leaves the user to ssh.
+        XCTAssertEqual(try SSHCommand.arguments(for: info(host: "web1.example.com", user: ""), rest: [], ref: server).suffix(2), ["--", "web1.example.com"])
+        // IPv6 and names with dots, dashes and underscores inside are fine.
+        for host in ["2001:db8::7", "web-1.internal_net.example", "xn--bcher-kva.example"] {
+            XCTAssertEqual(try SSHCommand.arguments(for: info(host: host, user: "root"), rest: [], ref: server).last, "root@\(host)")
+        }
+    }
+
+    func testPrintIsOursOnlyBeforeTheSeparator() throws {
+        XCTAssertTrue(SSHCommand.takingPrintFlag(from: ["-v", "--print"]) == (["-v"], true))
+        XCTAssertTrue(SSHCommand.takingPrintFlag(from: ["--print", "-v", "--", "uptime"]) == (["-v", "--", "uptime"], true))
+        // After `--` the word belongs to the command for the server.
+        XCTAssertTrue(SSHCommand.takingPrintFlag(from: ["--", "deploy.sh", "--print"]) == (["--", "deploy.sh", "--print"], false))
+        XCTAssertTrue(SSHCommand.takingPrintFlag(from: ["-v", "--", "--print"]) == (["-v", "--", "--print"], false))
+        XCTAssertTrue(SSHCommand.takingPrintFlag(from: []) == ([], false))
+
+        // As the parser hands the words over.
+        let after = try XCTUnwrap(try CredValet.parseAsRoot(["ssh", "hetzner/web1", "--", "deploy.sh", "--print"]) as? SSHCommand)
+        XCTAssertFalse(after.printOnly)
+        XCTAssertFalse(SSHCommand.takingPrintFlag(from: after.rest).asked)
+        let before = try XCTUnwrap(try CredValet.parseAsRoot(["ssh", "hetzner/web1", "-v", "--print", "--", "uptime"]) as? SSHCommand)
+        XCTAssertTrue(before.printOnly || SSHCommand.takingPrintFlag(from: before.rest).asked)
+
+        // What is printed can be pasted into a shell as it is.
+        let line = SSHCommand.shellLine([
+            "ssh", "-o", "IdentityAgent=\"/Users/sam/Library/Application Support/credvalet/ssh-agent.sock\"",
+            "-p", "22", "--", "deploy@203.0.113.7", "echo", "it's", "$(id)", "a;b", "",
+        ])
+        XCTAssertEqual(line, #"ssh -o 'IdentityAgent="/Users/sam/Library/Application Support/credvalet/ssh-agent.sock"' -p 22 -- deploy@203.0.113.7 echo 'it'\''s' '$(id)' 'a;b' ''"#)
+        let shell = try tool("/bin/sh", ["-c", "printf '%s\\n' " + SSHCommand.shellLine(["a b", "it's", "$HOME", "`id`", "x\"y"])])
+        XCTAssertEqual(shell.output, "a b\nit's\n$HOME\n`id`\nx\"y\n")
+        // Nothing in it drives the terminal it is shown on.
+        XCTAssertEqual(SSHCommand.shellLine(["ssh", "--", "host", "printf", "\u{1B}]0;owned\u{7}"]), #"ssh -- host printf '\u{1B}]0;owned\u{7}'"#)
+    }
+
+    func testKeysWithTheSameCommentGetAFileEach() throws {
+        setenv("CREDVALET_HOME", harness.home.path, 1)
+        defer { unsetenv("CREDVALET_HOME") }
+        // Two made-up keys with one comment, as two keys made on one machine have.
+        func line(_ seed: UInt8) -> String {
+            let blob = Data([0, 0, 0, 11]) + Data("ssh-ed25519".utf8) + Data([0, 0, 0, 32]) + Data(repeating: seed, count: 32)
+            return "ssh-ed25519 \(blob.base64EncodedString()) sam@macbook-pro.local"
+        }
+        let first = try SSHCommand.writePublicKey(line(1))
+        let second = try SSHCommand.writePublicKey(line(2))
+        XCTAssertNotEqual(first, second, "one file for two keys: ssh would be handed the wrong one")
+        XCTAssertEqual(try String(contentsOfFile: first, encoding: .utf8), line(1) + "\n")
+        XCTAssertEqual(try String(contentsOfFile: second, encoding: .utf8), line(2) + "\n")
+        // The same key again is the same file, whatever it is labelled.
+        XCTAssertEqual(try SSHCommand.writePublicKey(line(1)), first)
+        XCTAssertEqual(try SSHCommand.writePublicKey(line(1).replacingOccurrences(of: "sam@macbook-pro.local", with: "work")), first)
+        // The name is the SHA-256 of the key, in hex.
+        let name = URL(fileURLWithPath: first).deletingPathExtension().lastPathComponent
+        XCTAssertEqual(name.count, 64)
+        XCTAssertTrue(name.allSatisfy { $0.isHexDigit })
+        // A line that is not a key still gets a file of its own.
+        XCTAssertNotEqual(try SSHCommand.writePublicKey("not a key"), try SSHCommand.writePublicKey("not a key either"))
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: first)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
 
     func testGitSignsACommitWithAKeyItNeverHolds() throws {
