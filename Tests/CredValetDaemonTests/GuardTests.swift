@@ -25,6 +25,10 @@ final class GuardedKeys: MasterKeyProvider, @unchecked Sendable {
     func store(_ key: MasterKey) throws {
         lock.withLock { self.key = key }
     }
+
+    func hasKey() throws -> Bool {
+        lock.withLock { key != nil }
+    }
 }
 
 /// What a program running as the person can do to the daemon's own
@@ -103,6 +107,42 @@ final class GuardTests: XCTestCase {
             keys: keys, approver: PresenceBackedApprover(RecordingApprover(), presence: asking()),
             presence: asking())))
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.vaultFile.path))
+    }
+
+    /// A new vault gets a key that was made for it.
+    ///
+    /// A program that is there before the vault can put a key of its own
+    /// where the vault's key will be looked for. Taken over, that key
+    /// would open everything the vault is ever given, to the one program
+    /// it was meant to keep out.
+    func testANewVaultDoesNotTakeOverAKeyThatWasWaitingForIt() throws {
+        let keys = GuardedKeys()
+        let planted = MasterKey.generate()
+        try keys.store(planted)
+        let message = assertFails(.storage) {
+            try Daemon(configuration: configuration(
+                keys: keys, approver: PresenceBackedApprover(FixedApprover(.all), presence: asking()), presence: asking()))
+        }
+        XCTAssertTrue(message.contains("does not start a vault with a key it did not just make"), message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.vaultFile.path), "a vault was made with the key")
+        XCTAssertEqual(keys.loads, 0, "the waiting key was read")
+        // And the key is left where it is: it may belong to a vault that
+        // was moved aside.
+        XCTAssertEqual(try keys.load()?.rawRepresentation, planted.rawRepresentation)
+
+        // Nothing waiting: a key is made, and it opens the vault from
+        // then on.
+        let fresh = GuardedKeys()
+        let made = try fresh.loadOrCreate(vaultExists: false)
+        XCTAssertEqual(try fresh.loadOrCreate(vaultExists: true).rawRepresentation, made.rawRepresentation)
+        // A vault without its key is not given a new one.
+        assertFails(.storage) { try GuardedKeys().loadOrCreate(vaultExists: true) }
+
+        // A key in a file is readable by every program anyway, and is
+        // kept as before.
+        let file = FileKeyProvider(file: paths.keyFile)
+        let first = try file.loadOrCreate(vaultExists: false)
+        XCTAssertEqual(try file.loadOrCreate(vaultExists: false).rawRepresentation, first.rawRepresentation)
     }
 
     func testAKeyInAFileIsServedWithStandIns() throws {

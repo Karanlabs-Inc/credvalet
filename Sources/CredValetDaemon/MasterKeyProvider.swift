@@ -15,20 +15,46 @@ public protocol MasterKeyProvider: Sendable {
     /// The stored key, or nil if there is none yet.
     func load() throws -> MasterKey?
     func store(_ key: MasterKey) throws
+    /// Whether a key is stored, found out without reading it.
+    func hasKey() throws -> Bool
+    /// Where a person finds the stored key, to remove it by hand.
+    var location: String { get }
 }
 
 extension MasterKeyProvider {
+    public func hasKey() throws -> Bool { try load() != nil }
+    public var location: String { "the \(name) provider" }
+
     /// Returns the stored key, creating one for a new vault.
     ///
     /// If a vault exists and its key does not, this fails instead of making
     /// a new key: a fresh key could never open the existing vault, and
     /// carrying on would look like data loss.
+    ///
+    /// If there is no vault and a guarded key is already there, this fails
+    /// too. A new vault gets a key made for it. One that was waiting for
+    /// it may have been put there by a program that kept a copy, and that
+    /// program could read everything the vault will ever hold. Nor is the
+    /// waiting key removed here: it may be the only key of a vault that
+    /// was moved aside and will be put back.
     public func loadOrCreate(vaultExists: Bool) throws -> MasterKey {
-        if let key = try load() { return key }
-        guard !vaultExists else {
+        if vaultExists {
+            if let key = try load() { return key }
             throw CredValetError.storage(
                 "a vault exists but its master key was not found in the \(name) provider. "
-                + "Restore the key, or move the vault aside to start a new one.")
+                + "Restore the key, or move the vault aside and remove what is left of its key to start a new one.")
+        }
+        if guardsKey {
+            guard try !hasKey() else {
+                throw CredValetError.storage(
+                    "there is no vault yet, but a master key for one is already stored: \(location). "
+                    + "\(Brand.displayName) does not start a vault with a key it did not just make, because whoever "
+                    + "put that key there may have kept a copy. If you have the vault this key belongs to, put it "
+                    + "back. If you removed that vault for good or never had one, delete the item and start again.")
+            }
+        } else if let key = try load() {
+            // A key in a file is readable by every program anyway.
+            return key
         }
         let key = MasterKey.generate()
         try store(key)
@@ -99,6 +125,28 @@ public struct KeychainKeyProvider: MasterKeyProvider {
         ]
     }
 
+    public var location: String {
+        "the item '\(Self.label)' in the login keychain (Keychain Access, account '\(account)')"
+    }
+
+    static var label: String { "\(Brand.displayName) master key" }
+
+    /// Asks for the item's attributes and not its data, which the keychain
+    /// gives without asking the person anything.
+    public func hasKey() throws -> Bool {
+        var query = baseQuery
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default:
+            throw CredValetError.storage("cannot look for the master key in the keychain: \(Self.describe(status))")
+        }
+    }
+
     public func load() throws -> MasterKey? {
         var query = baseQuery
         query[kSecReturnData as String] = true
@@ -121,7 +169,7 @@ public struct KeychainKeyProvider: MasterKeyProvider {
     public func store(_ key: MasterKey) throws {
         var attributes = baseQuery
         attributes[kSecValueData as String] = key.rawRepresentation
-        attributes[kSecAttrLabel as String] = "\(Brand.displayName) master key"
+        attributes[kSecAttrLabel as String] = Self.label
         attributes[kSecAttrDescription as String] = "Encrypts the \(Brand.displayName) vault. Deleting it makes the vault unreadable."
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else {
