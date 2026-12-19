@@ -613,11 +613,7 @@ private struct SecretFieldRow: View {
     private var value: some View {
         switch reveal.values[field.name] {
         case .text(let text):
-            Text(verbatim: Shown.block(text))
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .lineLimit(8)
+            RevealedSecretText(text: text)
         case .binary(let size):
             Text(verbatim: "Not text (\(Formatting.count(size, "byte")))")
                 .font(.system(size: 12.5))
@@ -689,6 +685,41 @@ private struct SecretFieldRow: View {
         let ref = record.ref
         let name = field.name
         Task { await store.copyValue(of: ref, field: name) }
+    }
+}
+
+/// A secret value while it is on screen.
+///
+/// It is there for the eyes of the person in front of the window and for
+/// nothing else. The Copy button is the way to take it anywhere: that one
+/// asks for a fingerprint, marks what it copies and clears it again.
+struct RevealedSecretText: View {
+    let text: String
+
+    /// What a screen reader, and anything else that reads windows through
+    /// accessibility, is given in place of the value.
+    static let spokenLabel = "Secret value, shown on screen"
+
+    var body: some View {
+        Text(verbatim: Shown.block(text))
+            .font(.system(size: 12.5, design: .monospaced))
+            .foregroundStyle(Theme.textPrimary)
+            .lineLimit(8)
+            // Not selectable, and said here so that a view further out
+            // cannot make it so. Text that can be selected can be copied
+            // with Command-C, unmarked and never cleared, dragged out of
+            // the window, and sent to Look Up, Services and Share. It is
+            // also handed to accessibility as it stands, whatever is said
+            // below.
+            .textSelection(.disabled)
+            // A program that operates the Mac for the person reads
+            // windows through accessibility. The window is hidden from
+            // screen capture while a value is shown, and that would be
+            // worth little if the value could be read here instead. So
+            // the text is replaced by an element that only says what it
+            // is.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.spokenLabel)
     }
 }
 
