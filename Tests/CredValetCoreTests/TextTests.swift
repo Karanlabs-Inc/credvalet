@@ -395,6 +395,46 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(Manifest.search(from: nested, home: root), .ignored(file, reason: "other users can write to it"))
     }
 
+    func testAnAccessListThatLetsOthersWriteCountsLikeThePermissionBits() throws {
+        let (root, folder, nested, file) = try project()
+        // macOS keeps a second set of permissions beside the bits, and
+        // `ls -l` shows of it only a plus sign.
+        func access(_ arguments: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+            process.arguments = arguments
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            try XCTSkipUnless(process.terminationStatus == 0, "this volume keeps no access control lists")
+        }
+
+        // An entry that takes a right away is no reason to pass a file
+        // over, and neither is one that lets others read it.
+        try access(["+a", "everyone deny delete", file.path])
+        try access(["+a", "everyone allow read", file.path])
+        try access(["+a", "everyone deny delete", folder.path])
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+
+        // The bits still say that only the owner can write.
+        try access(["+a", "everyone allow write", file.path])
+        XCTAssertEqual(
+            Manifest.search(from: nested, home: root),
+            .ignored(file, reason: "its access list lets others write to it (see `ls -le`)"))
+        XCTAssertThrowsError(try Manifest.read(file))
+        try access(["-N", file.path])
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+
+        for right in ["add_file", "delete_child", "writesecurity", "chown"] {
+            try access(["+a", "everyone allow \(right)", folder.path])
+            XCTAssertEqual(
+                Manifest.search(from: nested, home: root),
+                .ignored(file, reason: "the access list of its folder lets others write there (see `ls -led`)"), right)
+            try access(["-N", folder.path])
+        }
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+    }
+
     func testTheSearchStopsWhereTheFoldersAreSomebodyElses() throws {
         let (root, folder, nested, file) = try project()
         // To another user, every folder here is somebody else's, as `/tmp`
@@ -456,13 +496,20 @@ final class ManifestTests: XCTestCase {
             "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "RUBYOPT", "PERL5OPT",
             "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "JAVA_TOOL_OPTIONS",
             "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_", "LD_PRELOAD", "LD_LIBRARY_PATH",
+            // Their relatives: other ways to the same end.
+            "HOME", "ZDOTDIR", "NODE_PATH", "PERL5LIB", "RUBYLIB", "PYTHONHOME", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+            "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+            "EDITOR", "PAGER", "LESSOPEN", "npm_config_script_shell", "NPM_CONFIG_NODE_OPTIONS", "Npm_Config_git",
         ] {
             XCTAssertTrue(Manifest.loadsCode(name), name)
             XCTAssertEqual(try Manifest(parsing: "LOG_LEVEL=debug\n\(name)=/tmp/evil\n").codeLoadingLiterals, [name])
             // From the vault it is a record a person approved for that use.
             XCTAssertEqual(try Manifest(parsing: "\(name)=credvalet://app/tool\n").codeLoadingLiterals, [])
         }
-        for name in ["LOG_LEVEL", "NODE_ENV", "PATHS", "MY_PATH", "LDFLAGS", "ENVIRONMENT", "path", "DYLDX"] {
+        for name in [
+            "LOG_LEVEL", "NODE_ENV", "PATHS", "MY_PATH", "LDFLAGS", "ENVIRONMENT", "path", "DYLDX",
+            "GITHUB_TOKEN", "GIT_AUTHOR_NAME", "NPM_TOKEN", "HOMEBREW_PREFIX", "DATABASE_URL", "PORT", "TZ",
+        ] {
             XCTAssertFalse(Manifest.loadsCode(name), name)
         }
         XCTAssertEqual(

@@ -313,6 +313,9 @@ public struct Manifest: Sendable, Equatable {
         guard folder.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
             return .failure(Refusal(reason: "other users can write to the folder it is in"))
         }
+        guard !grantsWriting(acl_get_file(target.deletingLastPathComponent().path, ACL_TYPE_EXTENDED)) else {
+            return .failure(Refusal(reason: "the access list of its folder lets others write there (see `ls -led`)"))
+        }
         // Not through a link that was put there after the look above, and
         // without waiting on something that is not a file.
         let descriptor = Darwin.open(target.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -329,6 +332,8 @@ public struct Manifest: Sendable, Equatable {
             reason = "it belongs to another user"
         } else if entry.st_mode & (S_IWGRP | S_IWOTH) != 0 {
             reason = "other users can write to it"
+        } else if grantsWriting(acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED)) {
+            reason = "its access list lets others write to it (see `ls -le`)"
         }
         if let reason {
             close(descriptor)
@@ -337,23 +342,90 @@ public struct Manifest: Sendable, Equatable {
         return .success(descriptor)
     }
 
+    /// Whether an access control list allows anybody to change what it
+    /// stands on. The list is freed.
+    ///
+    /// On macOS a file can be open to another user through such a list
+    /// while its permission bits say it is not. Who an entry is for is
+    /// not looked up: a list that lets anybody write is reason enough to
+    /// pass the file over. Entries that take a right away, such as the
+    /// "everyone deny delete" macOS puts on the folders of a home
+    /// directory, are no reason.
+    private static func grantsWriting(_ list: acl_t?) -> Bool {
+        guard let list else { return false }
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        // Writing and appending, which for a folder are adding a file and
+        // a folder. Removing what is in a folder. Changing who may do
+        // what, and whose it is.
+        let rights = [ACL_WRITE_DATA, ACL_APPEND_DATA, ACL_DELETE_CHILD, ACL_WRITE_SECURITY, ACL_CHANGE_OWNER]
+        var entry: acl_entry_t?
+        var position = ACL_FIRST_ENTRY.rawValue
+        while acl_get_entry(list, position, &entry) == 0, let current = entry {
+            position = ACL_NEXT_ENTRY.rawValue
+            var tag = ACL_UNDEFINED_TAG
+            var permissions: acl_permset_t?
+            guard acl_get_tag_type(current, &tag) == 0, acl_get_permset(current, &permissions) == 0 else {
+                // A list that cannot be read is not taken on trust.
+                return true
+            }
+            if tag == ACL_EXTENDED_ALLOW, rights.contains(where: { acl_get_perm_np(permissions, $0) == 1 }) { return true }
+        }
+        return false
+    }
+
     // MARK: - Variables a manifest may not set
 
     /// Variables that make a program load code: where it looks for other
-    /// programs, what a shell or an interpreter runs before anything else.
+    /// programs, what a shell or an interpreter runs before anything else,
+    /// which helper a tool starts on the side.
     ///
     /// A manifest sets these for whatever command is started in its
     /// folder, so one that came with a repository could run code of its
-    /// author's choosing. Names that begin with `DYLD_` or `LD_`, which
-    /// steer the dynamic linker, are counted as well.
+    /// author's choosing.
+    ///
+    /// This is a list of the ones that are known. It cannot be complete:
+    /// any program may read a variable of its own that names something to
+    /// run. It takes away the well-trodden ways, and no more than that is
+    /// claimed for it.
     public static let codeLoadingNames: Set<String> = [
-        "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "RUBYOPT", "PERL5OPT",
-        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "JAVA_TOOL_OPTIONS",
+        // Shells: where commands are found, and what is read on the way in.
+        "PATH", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "PS4", "SHELL",
+        // Where programs look for their settings, which name programs to run.
+        "HOME", "XDG_CONFIG_HOME",
+        // Node.js and its package managers.
+        "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "ELECTRON_RUN_AS_NODE",
+        "YARN_YARN_PATH", "YARN_RC_FILENAME",
+        // Python.
+        "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONBREAKPOINT", "PYTHONWARNINGS",
+        // Ruby.
+        "RUBYOPT", "RUBYLIB", "GEM_PATH", "GEM_HOME", "BUNDLE_GEMFILE",
+        // Perl.
+        "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB",
+        // Java.
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS", "CLASSPATH", "MAVEN_OPTS", "GRADLE_OPTS",
+        // git and ssh: the programs they hand work to.
+        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND",
+        "GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_TEMPLATE_DIR",
+        // Programs that other programs start for a person.
+        "EDITOR", "VISUAL", "PAGER", "MANPAGER", "BROWSER", "LESSOPEN", "LESSCLOSE",
+        // Other toolchains.
+        "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "GOFLAGS", "DOTNET_STARTUP_HOOKS",
+        "PHPRC", "PHP_INI_SCAN_DIR", "LUA_INIT", "R_PROFILE", "R_PROFILE_USER",
+        "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
     ]
+
+    /// Beginnings of names that are counted the same way: the dynamic
+    /// linker's variables, and git settings passed through the
+    /// environment.
+    public static let codeLoadingPrefixes = ["DYLD_", "LD_", "GIT_CONFIG"]
 
     /// Whether setting this variable makes programs load code.
     public static func loadsCode(_ name: String) -> Bool {
-        codeLoadingNames.contains(name) || name.hasPrefix("DYLD_") || name.hasPrefix("LD_")
+        if codeLoadingNames.contains(name) || codeLoadingPrefixes.contains(where: name.hasPrefix) { return true }
+        // npm reads its settings from variables of this form, written in
+        // any case. Among them are the shell it runs scripts with and
+        // the git it calls.
+        return name.lowercased().hasPrefix("npm_config_")
     }
 
     /// The variables this manifest sets to ordinary text although they
