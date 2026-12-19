@@ -338,11 +338,11 @@ credvalet add myapp/resend --ask         # credvalet asks you to type it
 
 ```console
 $ credvalet import .env.local
-Left in the file (not credentials): PORT
-Wrote /Users/sam/Projects/shop/.credvalet.env. Run commands with `credvalet run -- <command>`.
-The values are still in .env.local. Remove them from the file once the vault copy works for you.
 added     credvalet://shop/openai
 added     credvalet://shop/database-url
+Left in the file (not credentials): PORT
+Wrote /Users/sam/Projects/shop/.credvalet.env. Run commands with `credvalet run -- <command>`.
+The values are still in .env.local. Once the vault copy works for you, remove these from the file: OPENAI_API_KEY, DATABASE_URL
 ```
 
 `.credvalet.env` maps each variable to its record. It holds no secrets and can
@@ -355,6 +355,12 @@ DATABASE_URL=credvalet://shop/database-url
 
 With it in place, `credvalet run -- npm run dev` gives the program what it
 needs. `credvalet import --dry-run` shows what would happen first.
+
+Only variables whose value was stored get a line. A `.credvalet.env` that is
+there already keeps every line and comment it has, and new lines go at
+its end. A record that already exists is left as it is and its variable
+is not added: the vault may hold another value than the file. credvalet says
+which those are, and `--overwrite` replaces them.
 
 ### Find things
 

@@ -109,6 +109,253 @@ final class WriteCommandTests: XCTestCase {
         XCTAssertTrue(harness.approver.requests[0].details.contains { $0.contains("replaces the current value") })
         XCTAssertEqual(try length(of: "myapp/stripe"), 34)
     }
+
+    // MARK: import
+
+    /// A made-up value of a given length, so that a test can tell which
+    /// one a record holds without ever reading it.
+    private func made(_ length: Int) -> String {
+        let start = "tok-FAKE-"
+        return start + String(repeating: "x", count: length - start.count)
+    }
+
+    /// A project folder with an environment file in it.
+    private func project(_ lines: [String], name: String = "shop") throws -> URL {
+        let folder = tool.directory.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        try (lines.joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
+        return folder
+    }
+
+    private func manifest(in folder: URL) -> String? {
+        try? String(contentsOf: folder.appendingPathComponent(Manifest.fileName), encoding: .utf8)
+    }
+
+    /// The length of each variable a command in this folder is started with.
+    private func lengths(_ names: [String], in folder: URL) throws -> String {
+        let script = "printf '%s' \"" + names.map { "${#\($0)}" }.joined(separator: " ") + "\""
+        let result = try tool.run(["run", "--mode", "environment", "--", "/bin/sh", "-c", script], in: folder)
+        XCTAssertEqual(result.status, 0, result.error)
+        return result.output
+    }
+
+    private let header = """
+        # Managed by credvalet. References only: this file contains no secrets and can be committed.
+        # Run a command with these variables: credvalet run -- <command>
+
+        """
+
+    func testVariablesThatAskForOneRecordNameEachGetTheirOwn() throws {
+        // Three spellings of one name, and two variables of one service.
+        let folder = try project([
+            "SERVICE_TOKEN=\(made(31))", "service_token=\(made(32))", "SERVICE__TOKEN=\(made(33))",
+            "GITHUB_TOKEN=\(made(40))", "GH_TOKEN=\(made(41))", "PORT=3000",
+        ])
+        let result = try tool.run(["import", ".env"], in: folder)
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(result.output, """
+            added     credvalet://shop/service-token
+            added     credvalet://shop/service-token-2
+            added     credvalet://shop/service-token-3
+            added     credvalet://shop/github
+            added     credvalet://shop/gh-token
+
+            """)
+        // The person is told which names were in each other's way.
+        XCTAssertTrue(result.error.contains("service_token and SERVICE_TOKEN would both be shop/service-token. service_token is stored as shop/service-token-2"), result.error)
+        XCTAssertTrue(result.error.contains("SERVICE__TOKEN and SERVICE_TOKEN would both be shop/service-token. SERVICE__TOKEN is stored as shop/service-token-3"), result.error)
+        XCTAssertTrue(result.error.contains("GH_TOKEN and GITHUB_TOKEN would both be shop/github. GH_TOKEN is stored as shop/gh-token"), result.error)
+        XCTAssertTrue(result.error.contains("Left in the file (not credentials): PORT"), result.error)
+
+        XCTAssertEqual(manifest(in: folder), header + """
+            SERVICE_TOKEN=credvalet://shop/service-token
+            service_token=credvalet://shop/service-token-2
+            SERVICE__TOKEN=credvalet://shop/service-token-3
+            GITHUB_TOKEN=credvalet://shop/github
+            GH_TOKEN=credvalet://shop/gh-token
+
+            """)
+        // Each record holds its own variable's value…
+        XCTAssertEqual(try length(of: "shop/service-token"), 31)
+        XCTAssertEqual(try length(of: "shop/service-token-2"), 32)
+        XCTAssertEqual(try length(of: "shop/service-token-3"), 33)
+        XCTAssertEqual(try length(of: "shop/github"), 40)
+        XCTAssertEqual(try length(of: "shop/gh-token"), 41)
+        // …and a command gets each variable with the value it had in the
+        // file. All of them used to come out as the first one's.
+        XCTAssertEqual(
+            try lengths(["SERVICE_TOKEN", "service_token", "SERVICE__TOKEN", "GITHUB_TOKEN", "GH_TOKEN"], in: folder),
+            "31 32 33 40 41")
+        // All five are in the vault, so all five may go from the file.
+        XCTAssertTrue(result.error.contains("remove these from the file: SERVICE_TOKEN, service_token, SERVICE__TOKEN, GITHUB_TOKEN, GH_TOKEN\n"), result.error)
+        XCTAssertFalse(result.error.contains("Keep these"), result.error)
+    }
+
+    func testANameNoVariableCanHaveIsNotWrittenToTheManifest() throws {
+        let folder = try project(["my-odd.name_TOKEN=\(made(30))", "GOOD_TOKEN=\(made(31))"])
+        harness.approver.forget()
+        let result = try tool.run(["import", ".env"], in: folder)
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(result.output, "added     credvalet://shop/good-token\n")
+        XCTAssertEqual(harness.approver.requests.map(\.action), ["import 1 record with values it sent"])
+
+        XCTAssertEqual(manifest(in: folder), header + "GOOD_TOKEN=credvalet://shop/good-token\n")
+        XCTAssertTrue(result.error.contains("Not stored: my-odd.name_TOKEN (not a valid environment variable name)"), result.error)
+        // What was not stored is not called safe to remove.
+        XCTAssertTrue(result.error.contains("remove these from the file: GOOD_TOKEN\n"), result.error)
+        XCTAssertTrue(result.error.contains("Keep these in .env, they are not in the vault from this import: my-odd.name_TOKEN\n"), result.error)
+
+        // The manifest reads, so commands in this folder still run. One
+        // bad name in it used to stop every one of them.
+        XCTAssertEqual(try lengths(["GOOD_TOKEN"], in: folder), "31")
+
+        // With nothing else in the file there is nothing to import, and no manifest.
+        let only = try project(["my-odd.name_TOKEN=\(made(30))"], name: "other")
+        let nothing = try tool.run(["import", ".env"], in: only)
+        XCTAssertEqual(nothing.status, 0)
+        XCTAssertEqual(nothing.output, "")
+        XCTAssertNil(manifest(in: only))
+    }
+
+    func testAManifestThatIsThereKeepsItsLinesAndItsComments() throws {
+        let folder = try project([
+            "OPENAI_API_KEY=\(made(50))", "STRIPE_SECRET_KEY=\(made(60))", "RESEND_API_KEY=\(made(30))", "SESSION_SECRET=\(made(44))",
+        ])
+        let mine = """
+            # Ours. The OpenAI key is the team's, not this project's.
+            OPENAI_API_KEY=credvalet://team/openai   # ask Sam before changing
+
+            LOG_LEVEL=debug
+            STRIPE_SECRET_KEY=credvalet://shop/stripe
+            SESSION_SECRET="only for development"
+            """
+        let file = folder.appendingPathComponent(Manifest.fileName)
+        try mine.write(to: file, atomically: true, encoding: .utf8)
+
+        let result = try tool.run(["import", ".env"], in: folder)
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(result.output.split(separator: "\n").count, 4)
+
+        // Every line of the person's is where it was. One was added at the end.
+        XCTAssertEqual(manifest(in: folder), mine + "\nRESEND_API_KEY=credvalet://shop/resend\n")
+        XCTAssertTrue(result.error.contains("Added RESEND_API_KEY to \(file.path)."), result.error)
+        // A variable that points elsewhere still does, and the person is told.
+        XCTAssertTrue(result.error.contains(
+            "\(file.path) already points OPENAI_API_KEY at credvalet://team/openai, and that line was left as it is. The imported value is in credvalet://shop/openai."), result.error)
+        XCTAssertTrue(result.error.contains(
+            "\(file.path) already sets SESSION_SECRET to a text of its own, and that line was left as it is. The imported value is in credvalet://shop/session-secret."), result.error)
+        // The text of such a line is not repeated: it could be a secret.
+        XCTAssertFalse(result.error.contains("only for development"), result.error)
+        // One that pointed at the same record already is nothing to talk about.
+        XCTAssertFalse(result.error.contains("STRIPE_SECRET_KEY at"), result.error)
+
+        // A manifest that cannot be read stops the import before anything is stored.
+        let broken = try project(["RESEND_API_KEY=\(made(30))"], name: "broken")
+        try "RESEND_API_KEY=credvalet://not a ref\n".write(to: broken.appendingPathComponent(Manifest.fileName), atomically: true, encoding: .utf8)
+        harness.approver.forget()
+        let refused = try tool.run(["import", ".env"], in: broken)
+        XCTAssertEqual(refused.status, 64)
+        XCTAssertTrue(refused.error.contains("Nothing was imported"), refused.error)
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+        XCTAssertNil(try? harness.call(Describe(ref: try Ref("broken/resend"))))
+        // Without a manifest it goes through, and the file is left as it is.
+        XCTAssertEqual(try tool.run(["import", ".env", "--no-manifest"], in: broken).status, 0)
+        XCTAssertEqual(manifest(in: broken), "RESEND_API_KEY=credvalet://not a ref\n")
+    }
+
+    func testARecordThatIsThereAlreadyIsNotBoundWithoutAWord() throws {
+        // The vault has a key under this name, and not the one in the file.
+        try harness.add("shop/openai", secret: made(20))
+        let folder = try project(["OPENAI_API_KEY=\(made(50))", "RESEND_API_KEY=\(made(30))"])
+
+        let result = try tool.run(["import", ".env"], in: folder)
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(result.output, "added     credvalet://shop/resend\nskipped   credvalet://shop/openai  (exists)\n")
+        // The variable is not pointed at a record that may hold something else.
+        XCTAssertEqual(manifest(in: folder), header + "RESEND_API_KEY=credvalet://shop/resend\n")
+        XCTAssertEqual(try length(of: "shop/openai"), 20)
+        XCTAssertTrue(result.error.contains("Already in the vault, and not changed: shop/openai (OPENAI_API_KEY)"), result.error)
+        XCTAssertTrue(result.error.contains("run the import again with --overwrite"), result.error)
+        XCTAssertTrue(result.error.contains("add the lines yourself:\n  OPENAI_API_KEY=credvalet://shop/openai\n"), result.error)
+        // Only what was stored is called safe to take out of the file.
+        XCTAssertTrue(result.error.contains("remove these from the file: RESEND_API_KEY\n"), result.error)
+        XCTAssertTrue(result.error.contains("Keep these in .env, they are not in the vault from this import: OPENAI_API_KEY\n"), result.error)
+
+        // Replacing it is the person's decision, and then the variable is bound.
+        let replaced = try tool.run(["import", ".env", "--overwrite"], in: folder)
+        XCTAssertEqual(replaced.status, 0, replaced.error)
+        XCTAssertEqual(replaced.output, "replaced  credvalet://shop/openai\nreplaced  credvalet://shop/resend\n")
+        XCTAssertEqual(try length(of: "shop/openai"), 50)
+        XCTAssertEqual(manifest(in: folder), header + "RESEND_API_KEY=credvalet://shop/resend\nOPENAI_API_KEY=credvalet://shop/openai\n")
+        XCTAssertFalse(replaced.error.contains("Keep these"), replaced.error)
+
+        // A third time there is nothing to store and nothing to add.
+        let again = try tool.run(["import", ".env"], in: folder)
+        XCTAssertEqual(again.status, 0, again.error)
+        XCTAssertTrue(again.error.contains("Already in the vault, and not changed: shop/openai (OPENAI_API_KEY), shop/resend (RESEND_API_KEY)"), again.error)
+        XCTAssertFalse(again.error.contains("add the lines yourself"), again.error)
+        XCTAssertFalse(again.error.contains("remove these"), again.error)
+        XCTAssertEqual(manifest(in: folder), header + "RESEND_API_KEY=credvalet://shop/resend\nOPENAI_API_KEY=credvalet://shop/openai\n")
+    }
+
+    func testADryRunShowsNamesOnlyAndWritesNothing() throws {
+        let values = [made(31), made(32), made(40), made(41), made(30)]
+        let folder = try project([
+            "SERVICE_TOKEN=\(values[0])", "service_token=\(values[1])", "GITHUB_TOKEN=\(values[2])", "GH_TOKEN=\(values[3])",
+            "my-odd.name_TOKEN=\(values[4])", "PORT=3000",
+        ])
+        harness.approver.forget()
+        for options in [["--dry-run"], ["--dry-run", "--json"], ["--dry-run", "--all"]] {
+            let result = try tool.run(["import", ".env"] + options, in: folder)
+            XCTAssertEqual(result.status, 0, result.error)
+            for value in values + ["tok-FAKE"] {
+                XCTAssertFalse(result.output.contains(value), "a value was printed")
+                XCTAssertFalse(result.error.contains(value), "a value was printed")
+            }
+            // The names an import would give, the ones kept apart included.
+            for expected in ["shop/service-token", "shop/service-token-2", "shop/github", "shop/gh-token"] {
+                XCTAssertTrue(result.output.contains(expected), result.output)
+            }
+            XCTAssertTrue(result.error.contains("Would not be stored: my-odd.name_TOKEN (not a valid environment variable name)"), result.error)
+        }
+        XCTAssertNil(manifest(in: folder))
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+        XCTAssertEqual(try harness.call(Find()).records.count, 0)
+    }
+
+    func testWhatAnImportMakesOfAFile() throws {
+        func plan(_ text: String, all: Bool = false, environment: String? = nil) -> ImportPlan {
+            ImportPlan(entries: DotEnv.parse(text), project: "shop", environment: environment, all: all, level: nil)
+        }
+        // A variable set twice has its last value, as for a program that reads the file.
+        let twice = plan("API_TOKEN=first-FAKE-0000\nOTHER_KEY=k-FAKE-000000\nAPI_TOKEN=second-FAKE-11111111\n")
+        XCTAssertEqual(twice.items.map(\.variable), ["API_TOKEN", "OTHER_KEY"])
+        XCTAssertEqual(twice.items[0].add.secrets.first?.value, Data("second-FAKE-11111111".utf8))
+        XCTAssertEqual(twice.notes.count, 1)
+        XCTAssertTrue(twice.notes[0].hasPrefix("API_TOKEN is set more than once"))
+        XCTAssertFalse(twice.notes[0].contains("FAKE"))
+
+        // No two items share a record, with an environment in the name as well.
+        let many = plan((1...5).map { "A\(String(repeating: "_", count: $0))KEY=v-FAKE-\($0)" }.joined(separator: "\n"), environment: "prod")
+        XCTAssertEqual(many.items.map(\.ref.path), ["shop/a-key/prod", "shop/a-key-2/prod", "shop/a-key-3/prod", "shop/a-key-4/prod", "shop/a-key-5/prod"])
+        XCTAssertEqual(Set(many.items.map(\.ref)).count, 5)
+        XCTAssertEqual(many.items.map(\.add.record.envName), ["A_KEY", "A__KEY", "A___KEY", "A____KEY", "A_____KEY"])
+
+        // A second variable of a known service keeps what is known about the service.
+        let github = plan("GH_TOKEN=a-FAKE-000000\nGITHUB_TOKEN=b-FAKE-111111\n")
+        XCTAssertEqual(github.items.map(\.ref.path), ["shop/github", "shop/github-token"])
+        XCTAssertEqual(github.items.map(\.add.record.service), ["github", "github"])
+
+        // What cannot be a variable or a record name is set aside, with the reason.
+        let odd = plan("a.b-TOKEN=x-FAKE-0\n1ST_TOKEN=x-FAKE-1\n___=x-FAKE-2\nPLAIN=text\nEMPTY_TOKEN=\n", all: true)
+        XCTAssertEqual(odd.items.map(\.variable), ["PLAIN"])
+        XCTAssertEqual(odd.unusable.map(\.variable), ["a.b-TOKEN", "1ST_TOKEN", "___"])
+        XCTAssertEqual(odd.unusable.map(\.reason), [
+            "not a valid environment variable name", "not a valid environment variable name", "no record name could be made for it",
+        ])
+        XCTAssertEqual(odd.left, ["EMPTY_TOKEN"])
+    }
 }
 
 /// `credvalet run` and the manifest it picks up on the way.

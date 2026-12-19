@@ -295,6 +295,51 @@ final class ManifestTests: XCTestCase {
         XCTAssertNil(Manifest.locate(from: nested, home: root.appendingPathComponent("a/b")))
     }
 
+    // MARK: Adding to a manifest
+
+    func testAddingToAManifestChangesNoLineThatIsThere() throws {
+        func binding(_ name: String, _ ref: String) throws -> EnvBinding {
+            EnvBinding(name: name, pointer: try SecretPointer(ref))
+        }
+        // No file yet: the comment at the top and the lines.
+        let fresh = try Manifest.adding([try binding("A_KEY", "app/a"), try binding("B_KEY", "app/b#token")], to: nil)
+        XCTAssertEqual(fresh.added, ["A_KEY", "B_KEY"])
+        XCTAssertEqual(fresh.text?.split(separator: "\n").suffix(2).map(String.init), ["A_KEY=credvalet://app/a", "B_KEY=credvalet://app/b#token"])
+        XCTAssertEqual(try Manifest(parsing: try XCTUnwrap(fresh.text)).bindings, [try binding("A_KEY", "app/a"), try binding("B_KEY", "app/b#token")])
+        XCTAssertEqual(try Manifest.adding([try binding("A_KEY", "app/a")], to: " \n").text, try Manifest.adding([try binding("A_KEY", "app/a")], to: nil).text)
+        // Nothing to add, nothing to write.
+        XCTAssertNil(try Manifest.adding([], to: nil).text)
+        XCTAssertNil(try Manifest.adding([], to: "# mine\nX=1\n").text)
+
+        // A file of the person's: every byte of it stays, and new lines come after it.
+        let mine = "# mine\nexport A_KEY = credvalet://team/a  # theirs\n\nLITERAL='some text'\nSAME_KEY=credvalet://app/same"
+        let added = try Manifest.adding(
+            [try binding("A_KEY", "app/a"), try binding("LITERAL", "app/literal"), try binding("SAME_KEY", "app/same"), try binding("NEW_KEY", "app/new")],
+            to: mine)
+        XCTAssertEqual(added.text, mine + "\nNEW_KEY=credvalet://app/new\n")
+        XCTAssertEqual(added.added, ["NEW_KEY"])
+        XCTAssertEqual(added.unchanged, ["SAME_KEY"])
+        XCTAssertEqual(added.kept, [
+            Manifest.Addition.Kept(name: "A_KEY", pointer: try SecretPointer("team/a")),
+            // The text of an ordinary line is not handed on.
+            Manifest.Addition.Kept(name: "LITERAL", pointer: nil),
+        ])
+        // Nothing new: nothing to write.
+        XCTAssertNil(try Manifest.adding([try binding("SAME_KEY", "app/same"), try binding("A_KEY", "app/a")], to: mine).text)
+        // A variable set twice is what its last line says.
+        XCTAssertEqual(try Manifest.adding([try binding("K", "app/k")], to: "K=credvalet://old/k\nK=credvalet://app/k\n").unchanged, ["K"])
+        XCTAssertEqual(try Manifest.adding([try binding("K", "app/k")], to: "K=credvalet://app/k\nK=other\n").kept.map(\.name), ["K"])
+        // Lines that end the way Windows ends them.
+        XCTAssertEqual(try Manifest.adding([try binding("N", "app/n")], to: "# mine\r\nX=1\r\n").text, "# mine\r\nX=1\r\nN=credvalet://app/n\r\n")
+        XCTAssertEqual(try Manifest.adding([try binding("N", "app/n")], to: "# mine\r\nX=1").text, "# mine\r\nX=1\r\nN=credvalet://app/n\r\n")
+
+        // A name a manifest cannot hold is never written, and a file that does not read is not added to.
+        for name in ["my-odd.name_TOKEN", "1ST", "", "A B", "A=B"] {
+            XCTAssertThrowsError(try Manifest.adding([EnvBinding(name: name, pointer: try SecretPointer("app/x"))], to: nil), name)
+        }
+        XCTAssertThrowsError(try Manifest.adding([try binding("N", "app/n")], to: "BAD=credvalet://not a ref\n"))
+    }
+
     // MARK: Whose file it is
 
     /// A project folder with a manifest in it and a folder below.

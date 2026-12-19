@@ -80,11 +80,98 @@ public struct Manifest: Sendable, Equatable {
         }
     }
 
+    /// The entry that decides what a variable is: the last one of that
+    /// name, as for a program that reads the file from top to bottom.
+    public func entry(named name: String) -> Entry? {
+        entries.last { $0.name == name }
+    }
+
+    /// The comment a new manifest begins with.
+    private static let header = [
+        "# Managed by \(Brand.name). References only: this file contains no secrets and can be committed.",
+        "# Run a command with these variables: \(Brand.cli) run -- <command>",
+    ]
+
+    // MARK: - Adding to a manifest that is there
+
+    /// What adding variables to a manifest came to.
+    public struct Addition: Equatable, Sendable {
+        /// A variable the file already gives a value of its own.
+        public struct Kept: Equatable, Sendable {
+            public var name: String
+            /// The record its line names. Nil if the line holds ordinary
+            /// text, which is not repeated anywhere: it may be a secret
+            /// that somebody put there by mistake.
+            public var pointer: SecretPointer?
+        }
+
+        /// The text of the file afterwards, or nil if nothing has to be
+        /// written.
+        public var text: String?
+        /// The variables that got a line.
+        public var added: [String] = []
+        /// The variables that pointed at the same record already.
+        public var unchanged: [String] = []
+        /// The variables the file sets to something else. Their lines
+        /// stay as they are.
+        public var kept: [Kept] = []
+    }
+
+    /// Adds variables to the text of a manifest.
+    ///
+    /// The file belongs to the person: it can have their comments in it
+    /// and lines they wrote by hand. So nothing that is there is changed
+    /// or put in another order. A variable that is new gets a line at the
+    /// end. One the file already sets is left alone, and the caller is
+    /// told, so that it can say so instead of pointing the variable at
+    /// another record without a word.
+    ///
+    /// - Parameter existing: the text of the file, or nil if there is none.
+    /// - Throws: if the file cannot be read as a manifest, or a name is
+    ///   not one a manifest can hold.
+    public static func adding(_ bindings: [EnvBinding], to existing: String?) throws -> Addition {
+        for binding in bindings { try Record.validateEnvironmentName(binding.name) }
+        var result = Addition()
+        var lines: [String] = []
+        let current = try existing.map { try Manifest(parsing: $0) } ?? Manifest()
+        for binding in bindings where !result.added.contains(binding.name) {
+            guard let entry = current.entry(named: binding.name) else {
+                result.added.append(binding.name)
+                lines.append("\(binding.name)=\(binding.pointer)")
+                continue
+            }
+            if entry.pointer == binding.pointer {
+                result.unchanged.append(binding.name)
+            } else {
+                result.kept.append(Addition.Kept(name: binding.name, pointer: entry.pointer))
+            }
+        }
+        guard !lines.isEmpty else { return result }
+
+        var text: String
+        if let existing, existing.contains(where: { !$0.isWhitespace }) {
+            let newline = existing.contains("\r\n") ? "\r\n" : "\n"
+            text = existing
+            // Asked of the bytes: to Swift, a text that ends in a return
+            // and a line feed does not end in a line feed.
+            if text.utf8.last != 0x0A { text += newline }
+            text += lines.joined(separator: newline) + newline
+        } else {
+            text = (header + lines).joined(separator: "\n") + "\n"
+        }
+        // What is written has to read back as what was meant.
+        let written = try Manifest(parsing: text)
+        for binding in bindings where result.added.contains(binding.name) {
+            guard written.entry(named: binding.name)?.pointer == binding.pointer else {
+                throw CredValetError.failed("\(fileName) would not read back as it was written")
+            }
+        }
+        result.text = text
+        return result
+    }
+
     public var serialized: String {
-        var lines = [
-            "# Managed by \(Brand.name). References only: this file contains no secrets and can be committed.",
-            "# Run a command with these variables: \(Brand.cli) run -- <command>",
-        ]
+        var lines = Self.header
         for entry in entries {
             if let pointer = entry.pointer {
                 lines.append("\(entry.name)=\(pointer)")

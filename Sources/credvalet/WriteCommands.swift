@@ -371,9 +371,14 @@ struct ImportCommand: ParsableCommand {
             <project>/<name>. Everything else is left where it is. Nothing in the \
             file is changed.
 
-            A \(Manifest.fileName) is written next to the file. It maps each variable to \
-            its record, holds no secrets, is safe to commit, and makes \
-            `\(Brand.cli) run -- <command>` work in that directory.
+            A \(Manifest.fileName) is written next to the file. It maps each variable that \
+            was stored to its record, holds no secrets, is safe to commit, and makes \
+            `\(Brand.cli) run -- <command>` work in that directory. If the file is \
+            there already, lines are added at its end and none is changed.
+
+            A record that already exists is not touched, and its variable is not \
+            added to \(Manifest.fileName): the vault may hold another value than the \
+            file. Use --overwrite to replace it.
             """)
 
     @Argument(help: "The file to import, for example .env.local.", completion: .file())
@@ -412,65 +417,219 @@ struct ImportCommand: ParsableCommand {
             let projectSlug = Ref.slug(project ?? directory.lastPathComponent)
             guard !projectSlug.isEmpty else { throw CredValetError.invalid("cannot derive a project name; pass --project") }
             let environmentName = environment ?? SecretHeuristics.environment(fromFileName: url.lastPathComponent)
+            let source = Printable.clean(url.lastPathComponent)
 
-            var items: [Add] = []
-            var names: [(variable: String, ref: Ref)] = []
-            var left: [String] = []
-            for entry in DotEnv.parse(text) {
-                guard !entry.value.isEmpty, all || SecretHeuristics.looksSecret(name: entry.name, value: entry.value) else {
-                    left.append(entry.name)
-                    continue
-                }
-                let definition = ServiceCatalog.definition(forEnvironmentName: entry.name)
-                // A known variable is named after its service; anything else
-                // after the variable itself.
-                var path = projectSlug + "/" + (definition?.id ?? Ref.slug(entry.name))
-                if let environmentName { path += "/" + environmentName }
-                let ref = try Ref(path)
-                let isURL = SecretHeuristics.urlCarriesCredentials(entry.value)
-                let draft = RecordDraft(
-                    ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey),
-                    service: definition?.id, environment: environmentName,
-                    envName: entry.name, level: level)
-                items.append(Add(record: draft, secrets: [SecretInput(value: Data(entry.value.utf8))]))
-                names.append((entry.name, ref))
-            }
+            let plan = ImportPlan(
+                entries: DotEnv.parse(text), project: projectSlug, environment: environmentName, all: all, level: level)
+            for note in plan.notes { warn(note) }
 
             if dryRun {
                 if output.json {
-                    return try Output.json(names.map { ["variable": $0.variable, "ref": $0.ref.path] })
+                    try Output.json(plan.items.map { ["variable": $0.variable, "ref": $0.ref.path] })
+                } else {
+                    Output.table(plan.items.map { [$0.variable, "→", $0.ref.url] })
                 }
-                Output.table(names.map { [$0.variable, "→", $0.ref.url] })
-                if !left.isEmpty { warn("Left in the file (not credentials): \(left.joined(separator: ", "))") }
+                if !plan.left.isEmpty { warn("Left in the file (not credentials): \(Self.list(plan.left))") }
+                if !plan.unusable.isEmpty {
+                    warn("Would not be stored: " + Self.list(plan.unusable.map { "\($0.variable) (\($0.reason))" }))
+                }
                 return
             }
-            guard !items.isEmpty else {
-                return warn("Nothing in \(url.lastPathComponent) looks like a credential. Use --all to import everything.")
+            guard !plan.items.isEmpty else {
+                if !plan.unusable.isEmpty {
+                    warn("Not stored: " + Self.list(plan.unusable.map { "\($0.variable) (\($0.reason))" }))
+                }
+                return warn("Nothing in \(source) looks like a credential \(Brand.cli) can store. Use --all to import everything.")
             }
 
-            let reply = try connect().call(ImportRecords(items: items, overwrite: overwrite))
+            // Read before anything is stored: a manifest that cannot be
+            // added to should stop the import, not be found out after it.
+            let target = directory.appendingPathComponent(Manifest.fileName, isDirectory: false)
+            var existing: String?
+            var bound = Manifest()
+            if manifest, FileManager.default.fileExists(atPath: target.path) {
+                guard let current = try? String(contentsOf: target, encoding: .utf8) else {
+                    throw CredValetError.invalid(
+                        "cannot read \(target.path), so nothing was imported. Correct the file, or pass --no-manifest.")
+                }
+                do {
+                    bound = try Manifest(parsing: current)
+                } catch let error as CredValetError {
+                    throw CredValetError.invalid("\(error.message). Nothing was imported. Correct the file, or pass --no-manifest.")
+                }
+                existing = current
+            }
+
+            let reply = try connect().call(ImportRecords(items: plan.items.map(\.add), overwrite: overwrite))
             if output.json {
                 try Output.json(reply)
             } else {
                 for ref in reply.added { print("added     \(ref.url)") }
                 for ref in reply.replaced { print("replaced  \(ref.url)") }
                 for skipped in reply.skipped { print("skipped   \(skipped.ref.url)  (\(skipped.reason))") }
-                if !left.isEmpty { warn("Left in the file (not credentials): \(left.joined(separator: ", "))") }
+            }
+            if !plan.left.isEmpty { warn("Left in the file (not credentials): \(Self.list(plan.left))") }
+
+            // Each variable has a record of its own, so what the service
+            // says of a record it says of one variable.
+            let stored = Set(reply.added + reply.replaced)
+            var reasons: [Ref: String] = [:]
+            for skipped in reply.skipped { reasons[skipped.ref] = skipped.reason }
+            let kept = plan.items.filter { stored.contains($0.ref) }
+            let existed = plan.items.filter { !stored.contains($0.ref) && reasons[$0.ref] == "exists" }
+            var missing = plan.unusable
+            for item in plan.items where !stored.contains(item.ref) && reasons[item.ref] != "exists" {
+                missing.append((item.variable, reasons[item.ref] ?? "the service did not say what became of it"))
             }
 
             if manifest {
-                let target = directory.appendingPathComponent(Manifest.fileName)
-                var current = Manifest()
-                if let existing = try? String(contentsOf: target, encoding: .utf8) {
-                    current = try Manifest(parsing: existing)
+                // Only what this import stored. Any other variable in the
+                // manifest would hand a command a value from somewhere else.
+                let addition = try Manifest.adding(
+                    kept.map { EnvBinding(name: $0.variable, pointer: SecretPointer(ref: $0.ref)) }, to: existing)
+                if let text = addition.text {
+                    do {
+                        try text.write(to: target, atomically: true, encoding: .utf8)
+                        // A new file is the person's alone to write to.
+                        // `\(Brand.cli) run` uses no other kind.
+                        if existing == nil {
+                            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+                        }
+                    } catch {
+                        throw CredValetError.storage("cannot write \(target.path): \(error.localizedDescription)")
+                    }
+                    warn(existing == nil
+                        ? "Wrote \(target.path). Run commands with `\(Brand.cli) run -- <command>`."
+                        : "Added \(Self.list(addition.added)) to \(target.path). Run commands with `\(Brand.cli) run -- <command>`.")
+                    if let reason = Manifest.distrust(of: target) {
+                        warn("`\(Brand.cli) run` will pass that file over until this is put right: \(reason).")
+                    }
                 }
-                for (variable, ref) in names { current.set(variable, pointer: SecretPointer(ref: ref)) }
-                try current.serialized.write(to: target, atomically: true, encoding: .utf8)
-                warn("Wrote \(target.path). Run commands with `\(Brand.cli) run -- <command>`.")
+                for line in addition.kept {
+                    let now = line.pointer.map { "points \(line.name) at \($0)" } ?? "sets \(line.name) to a text of its own"
+                    let record = kept.first { $0.variable == line.name }?.ref.url ?? ""
+                    warn("\(target.path) already \(now), and that line was left as it is. The imported value is in \(record).")
+                }
             }
-            if !reply.added.isEmpty || !reply.replaced.isEmpty {
-                warn("The values are still in \(url.lastPathComponent). Remove them from the file once the vault copy works for you.")
+
+            if !existed.isEmpty {
+                warn("Already in the vault, and not changed: " + Self.list(existed.map { "\($0.ref.path) (\($0.variable))" }))
+                warn("The vault may hold other values for these than \(source) does. To replace them, run the import again with --overwrite.")
+                let unbound = existed.filter { bound.entry(named: $0.variable)?.pointer != SecretPointer(ref: $0.ref) }
+                if manifest, !unbound.isEmpty {
+                    warn("They were not added to \(Manifest.fileName). To use what the vault holds, add the lines yourself:")
+                    for item in unbound { warn("  \(item.variable)=\(item.ref.url)") }
+                }
             }
+            if !missing.isEmpty {
+                warn("Not stored: " + Self.list(missing.map { "\($0.variable) (\($0.reason))" }))
+            }
+            if !kept.isEmpty {
+                warn("The values are still in \(source). Once the vault copy works for you, remove these from the file: \(Self.list(kept.map(\.variable)))")
+            }
+            let staying = existed.map(\.variable) + missing.map(\.variable)
+            if !staying.isEmpty {
+                warn("Keep these in \(source), they are not in the vault from this import: \(Self.list(staying))")
+            }
+        }
+    }
+
+    /// Names from a file somebody else may have written, for a line on a terminal.
+    static func list(_ names: [String]) -> String {
+        names.map { Printable.clean($0) }.joined(separator: ", ")
+    }
+}
+
+/// What an import makes of the entries of an environment file: which
+/// become records, under which names, and which are left out and why.
+///
+/// Every variable gets a record of its own. Two variables can ask for the
+/// same record name: `SERVICE_TOKEN` and `service_token`, or `GITHUB_TOKEN`
+/// and `GH_TOKEN`, which are both the token of one service. Stored under
+/// one name, the first would be kept and the others bound to it, and a
+/// program would be handed another variable's value. So the later one is
+/// given a name of its own.
+struct ImportPlan {
+    struct Item {
+        var variable: String
+        var ref: Ref
+        var add: Add
+    }
+
+    /// The records to make, in the order of the file. No two share a ref
+    /// or a variable.
+    var items: [Item] = []
+    /// Entries that do not look like credentials.
+    var left: [String] = []
+    /// Entries that look like credentials and cannot be stored.
+    var unusable: [(variable: String, reason: String)] = []
+    /// What a person should be told about the names that were chosen.
+    var notes: [String] = []
+
+    init(entries: [DotEnv.Entry], project: String, environment: String?, all: Bool, level: SecurityLevel?) {
+        // A variable that is set twice has the value a program reading
+        // the file would end up with: the last one.
+        var order: [String] = []
+        var values: [String: String] = [:]
+        for entry in entries {
+            if values[entry.name] == nil {
+                order.append(entry.name)
+            } else if !notes.contains(where: { $0.hasPrefix("\(Printable.clean(entry.name)) is set more than once") }) {
+                notes.append("\(Printable.clean(entry.name)) is set more than once. Its last value is the one that counts, as for a program that reads the file.")
+            }
+            values[entry.name] = entry.value
+        }
+
+        var taken: [String: String] = [:]
+        for name in order {
+            let value = values[name] ?? ""
+            guard !value.isEmpty, all || SecretHeuristics.looksSecret(name: name, value: value) else {
+                left.append(name)
+                continue
+            }
+            // The record remembers the variable, and the manifest is
+            // made of such names. One that neither can hold is left out
+            // here, before anything is sent.
+            guard (try? Record.validateEnvironmentName(name)) != nil else {
+                unusable.append((name, "not a valid environment variable name"))
+                continue
+            }
+            let definition = ServiceCatalog.definition(forEnvironmentName: name)
+            // A known variable is named after its service; anything else
+            // after the variable itself.
+            let own = Ref.slug(name)
+            var candidates = [definition?.id ?? own]
+            if !own.isEmpty {
+                if own != candidates[0] { candidates.append(own) }
+                candidates += (2...99).map { "\(own)-\($0)" }
+            }
+            func path(_ part: String) -> String {
+                project + "/" + part + (environment.map { "/" + $0 } ?? "")
+            }
+            guard let part = candidates.first(where: { !$0.isEmpty && taken[path($0)] == nil }) else {
+                unusable.append((name, "no record name could be made for it"))
+                continue
+            }
+            let ref: Ref
+            do {
+                ref = try Ref(path(part))
+            } catch {
+                unusable.append((name, (error as? CredValetError)?.message ?? "no record name could be made for it"))
+                continue
+            }
+            if part != candidates[0], let other = taken[path(candidates[0])] {
+                notes.append(
+                    "\(name) and \(other) would both be \(path(candidates[0])). "
+                    + "\(name) is stored as \(ref.path), so that each keeps its own value.")
+            }
+            taken[ref.path] = name
+
+            let isURL = SecretHeuristics.urlCarriesCredentials(value)
+            let draft = RecordDraft(
+                ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey),
+                service: definition?.id, environment: environment,
+                envName: name, level: level)
+            items.append(Item(variable: name, ref: ref, add: Add(record: draft, secrets: [SecretInput(value: Data(value.utf8))])))
         }
     }
 }
