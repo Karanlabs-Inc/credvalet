@@ -258,7 +258,7 @@ Not a secret? Send the message again with credvalet-allow as its first or last w
 ## The app
 
 The app is a key in the menu bar. It has no Dock icon and no window until
-you ask for one.
+you ask for one. Its windows are light, on a Mac set to dark as well.
 
 **Search and copy.** Click the key, or press ⌃⌥K in any app, and type.
 The records you used last are at the top. The shortcut can be changed in

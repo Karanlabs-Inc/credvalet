@@ -88,10 +88,9 @@ struct RecordDetailView: View {
     private var summary: some View {
         VStack(spacing: 0) {
             topBar
-            Hairline()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     heroHeader
 
                     if let message = problem ?? reveal.error {
@@ -113,8 +112,9 @@ struct RecordDetailView: View {
                     usageSection
                     timestampsFooter
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 24)
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -132,78 +132,79 @@ struct RecordDetailView: View {
                     copiedRef = false
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: copiedRef ? "checkmark" : "link")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(copiedRef ? Theme.emerald : Theme.textTertiary)
+                HStack(spacing: 8) {
+                    Glyph(.link, size: 14)
+                        .foregroundStyle(Theme.accent)
                     Text(verbatim: UsageHints.reference(record.ref))
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    Glyph(copiedRef ? .check : .copy, size: 13)
+                        .foregroundStyle(copiedRef ? Theme.good : Theme.textTertiary)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
             }
             .buttonStyle(.plain)
             .help("Copy safe credvalet:// reference")
+            .accessibilityLabel("Copy the reference")
 
             Spacer(minLength: 12)
 
             Button {
                 isEditing = true
             } label: {
-                Label("Edit", systemImage: "pencil")
+                GlyphLabel("Edit", .editPencil)
             }
-            .credValetButton(.secondary, size: .compact)
+            .credValetButton(.secondary, size: .regular)
 
             Button {
                 isConfirmingDelete = true
             } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 12, weight: .medium))
+                Glyph(.trash, size: 14)
             }
-            .credValetButton(.subtleDestructive, size: .compact)
+            .credValetButton(.subtleDestructive, size: .regular)
             .help("Delete \(record.ref.path)…")
             .accessibilityLabel("Delete…")
         }
-        .padding(.horizontal, 24)
+        .padding(.leading, 24)
+        .padding(.trailing, 20)
         .frame(height: Theme.headerHeight)
     }
 
     private var heroHeader: some View {
         HStack(alignment: .top, spacing: 14) {
-            RecordBadge(record: record, size: 44, iconSize: 19)
-            .padding(.top, 2)
+            RecordBadge(record: record, size: 52, iconSize: 24)
 
-            VStack(alignment: .leading, spacing: 7) {
-                RefPathText(ref: record.ref, fontSize: 19)
+            VStack(alignment: .leading, spacing: 0) {
+                RefPathText(ref: record.ref, fontSize: 22, weight: .bold)
+                    .tracking(-0.4)
                     .textSelection(.enabled)
 
                 if let title = record.title, !title.isEmpty {
                     Text(verbatim: Shown.line(title, limit: 200))
-                        .font(.system(size: 13))
+                        .font(.system(size: 13.5))
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
                 }
 
                 HStack(spacing: 6) {
-                    Chip(text: record.kind.displayName, symbol: record.kind.symbol, tint: record.kind.tint)
+                    Chip(text: record.kind.displayName, icon: record.kind.icon, tone: .accent)
                     if let service = record.service, !service.isEmpty {
-                        Chip(
-                            text: ServiceCatalog.definition(id: service)?.name ?? Shown.line(service, limit: 60),
-                            tint: Theme.textSecondary
-                        )
+                        Chip(text: ServiceCatalog.definition(id: service)?.name ?? Shown.line(service, limit: 60))
                     }
                     if let environment = record.environment, !environment.isEmpty {
-                        Chip(text: Shown.line(environment, limit: 40), tint: Theme.emerald)
+                        Chip(text: Shown.line(environment, limit: 40), tone: .good)
                     }
                     ForEach(record.tags.prefix(6), id: \.self) { tag in
-                        Chip(text: Shown.line(tag, limit: 40), symbol: "tag", tint: Theme.textSecondary)
+                        Chip(text: Shown.line(tag, limit: 40), icon: .label)
                     }
                 }
-                .padding(.top, 1)
+                .padding(.top, 10)
             }
         }
     }
@@ -219,7 +220,7 @@ struct RecordDetailView: View {
                         .padding(14)
                 } else {
                     ForEach(Array(record.fields.enumerated()), id: \.element.name) { index, field in
-                        if index > 0 { Hairline(color: Theme.subtleDivider) }
+                        if index > 0 { Hairline() }
                         if field.secret {
                             SecretFieldRow(
                                 record: record, field: field, reveal: reveal,
@@ -242,8 +243,7 @@ struct RecordDetailView: View {
             CredValetCard {
                 if !hasHosts && !hasAuth {
                     HStack(spacing: 9) {
-                        Image(systemName: "network.slash")
-                            .font(.system(size: 12.5, weight: .medium))
+                        Glyph(.wifiOff, size: 15)
                             .foregroundStyle(Theme.textTertiary)
                             .accessibilityHidden(true)
                         Text("Never sent in HTTP requests.")
@@ -256,23 +256,13 @@ struct RecordDetailView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .center, spacing: 12) {
                             Text("Allowed hosts")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.textSecondary)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
                             Spacer(minLength: 12)
                             if hasHosts {
                                 HStack(spacing: 6) {
                                     ForEach(record.hosts, id: \.self) { host in
-                                        Text(verbatim: host)
-                                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(Theme.textPrimary)
-                                            .textSelection(.enabled)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .strokeBorder(Theme.subtleDivider, lineWidth: 1)
-                                            )
+                                        CodeTag(text: host)
                                     }
                                 }
                             } else {
@@ -284,20 +274,15 @@ struct RecordDetailView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
 
-                        Hairline(color: Theme.subtleDivider)
+                        Hairline()
 
                         HStack(alignment: .center, spacing: 12) {
                             Text("Attached as")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.textSecondary)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
                             Spacer(minLength: 12)
                             if let auth = record.auth, !auth.isEmpty {
-                                Text(verbatim: Shown.line(auth.summary, limit: 600))
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(Theme.textPrimary)
-                                    .textSelection(.enabled)
-                                    .lineLimit(2)
-                                    .truncationMode(.middle)
+                                CodeTag(text: Shown.line(auth.summary, limit: 600))
                             } else {
                                 Text("Not attached")
                                     .font(.system(size: 12.5))
@@ -322,12 +307,12 @@ struct RecordDetailView: View {
                 ) {
                     Chip(
                         text: LevelInfo.title(record.level),
-                        symbol: LevelInfo.symbol(record.level),
-                        tint: record.level.tint
+                        icon: LevelInfo.icon(record.level),
+                        tone: record.level.tone
                     )
                 }
 
-                Hairline(color: Theme.subtleDivider)
+                Hairline()
 
                 policyRow(
                     title: LevelInfo.handOverTitle,
@@ -335,12 +320,12 @@ struct RecordDetailView: View {
                 ) {
                     Chip(
                         text: record.allowEnvironment ? "Yes" : "Vault only",
-                        symbol: record.allowEnvironment ? "terminal" : "lock.shield",
-                        tint: record.allowEnvironment ? Theme.amber : Theme.emerald
+                        icon: record.allowEnvironment ? .terminal : .lock,
+                        tone: record.allowEnvironment ? .caution : .good
                     )
                 }
 
-                Hairline(color: Theme.subtleDivider)
+                Hairline()
 
                 policyRow(
                     title: LevelInfo.writeOnceTitle,
@@ -348,29 +333,19 @@ struct RecordDetailView: View {
                 ) {
                     Chip(
                         text: record.writeOnce ? "Enabled" : "No",
-                        symbol: record.writeOnce ? "eye.slash" : nil,
-                        tint: record.writeOnce ? Theme.accent : Theme.textTertiary
+                        icon: record.writeOnce ? .eyeClosed : nil,
+                        tone: record.writeOnce ? .accent : .neutral
                     )
                 }
 
                 if let envName = record.envName, !envName.isEmpty {
-                    Hairline(color: Theme.subtleDivider)
+                    Hairline()
                     HStack(spacing: 12) {
                         Text("Usual variable name")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
                         Spacer(minLength: 12)
-                        Text(verbatim: envName)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Theme.textPrimary)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Theme.subtleDivider, lineWidth: 1)
-                            )
+                        CodeTag(text: envName)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
@@ -384,21 +359,21 @@ struct RecordDetailView: View {
         explanation: String,
         @ViewBuilder badge: () -> Badge
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Spacer(minLength: 8)
-                badge()
+                Text(verbatim: explanation)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(verbatim: explanation)
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            badge()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
 
     private var rulesSection: some View {
@@ -406,7 +381,7 @@ struct RecordDetailView: View {
             CredValetSectionHeader(title: "Rules for This Record")
             CredValetCard {
                 ForEach(Array(record.rules.enumerated()), id: \.offset) { index, rule in
-                    if index > 0 { Hairline(color: Theme.subtleDivider) }
+                    if index > 0 { Hairline() }
                     VStack(alignment: .leading, spacing: 4) {
                         RuleSyntaxLine(summary: Shown.line(rule.summary, limit: 600))
                         if let note = rule.note, !note.isEmpty {
@@ -442,7 +417,7 @@ struct RecordDetailView: View {
             CredValetCard {
                 let hints = UsageHints.hints(for: record)
                 ForEach(Array(hints.enumerated()), id: \.element.id) { index, hint in
-                    if index > 0 { Hairline(color: Theme.subtleDivider) }
+                    if index > 0 { Hairline() }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: hint.title)
                             .font(.system(size: 11.5, weight: .medium))
@@ -483,12 +458,13 @@ struct RuleSyntaxLine: View {
             let verb = String(first)
             let rest = parts.count > 1 ? String(parts[1]) : ""
             HStack(spacing: 8) {
+                let tone = verbTone(verb)
                 Text(verbatim: verb.uppercased())
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(verbTint(verb))
+                    .foregroundStyle(tone.ink)
                     .padding(.horizontal, 6.5)
                     .padding(.vertical, 2.5)
-                    .background(verbTint(verb).opacity(0.13), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .background(tone.soft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 if !rest.isEmpty {
                     Text(verbatim: rest)
                         .font(.system(size: 12.5, design: .monospaced))
@@ -506,13 +482,12 @@ struct RuleSyntaxLine: View {
         }
     }
 
-    private func verbTint(_ verb: String) -> Color {
+    private func verbTone(_ verb: String) -> Tone {
         switch verb.lowercased() {
-        case "allow": return Theme.emerald
-        case "ask": return Theme.amber
-        case "deny": return Theme.crimson
-        case "limit": return Theme.accent
-        default: return Theme.textSecondary
+        case "allow": return .good
+        case "ask": return .accent
+        case "deny": return .danger
+        default: return .neutral
         }
     }
 }
@@ -529,7 +504,7 @@ private struct PlainFieldRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: name)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Spacer(minLength: 8)
                 Button {
@@ -540,13 +515,11 @@ private struct PlainFieldRow: View {
                         copied = false
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
+                    HStack(spacing: 5) {
+                        Glyph(copied ? .check : .copy, size: 14)
                         Text(copied ? "Copied" : "Copy")
-                            .font(.system(size: 11.5, weight: .medium))
                     }
-                    .foregroundStyle(copied ? Theme.emerald : Theme.textSecondary)
+                    .foregroundStyle(copied ? Theme.good : Theme.textSecondary)
                 }
                 .credValetButton(.ghost, size: .compact)
                 .help("Copy")
@@ -560,16 +533,13 @@ private struct PlainFieldRow: View {
                 .lineLimit(4)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Theme.subtleDivider, lineWidth: 1)
-                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.top, 9)
+        .padding(.bottom, 14)
     }
 }
 
@@ -586,16 +556,17 @@ private struct SecretFieldRow: View {
     private static let mask = String(repeating: "•", count: 12)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: field.name)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
                     if let updated = field.updatedAt {
                         Text(verbatim: "Set \(Formatting.day(updated))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
@@ -603,9 +574,8 @@ private struct SecretFieldRow: View {
             }
 
             HStack(spacing: 10) {
-                Image(systemName: reveal.isRevealed(field.name) ? "eye" : "lock.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(reveal.isRevealed(field.name) ? Theme.amber : Theme.textTertiary)
+                Glyph(reveal.isRevealed(field.name) ? .eye : .lock, size: 14)
+                    .foregroundStyle(reveal.isRevealed(field.name) ? Theme.caution : Theme.textTertiary)
                     .accessibilityHidden(true)
 
                 value
@@ -614,31 +584,29 @@ private struct SecretFieldRow: View {
                 if reveal.isRevealed(field.name) {
                     Text("Auto-hides in 30s")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Theme.amber)
+                        .foregroundStyle(Theme.caution)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Theme.amberSoft, in: Capsule())
+                        .background(Theme.cautionSoft, in: Capsule())
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 12)
+            .frame(minHeight: 38)
+            .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        reveal.isRevealed(field.name) ? Theme.amber.opacity(0.35) : Theme.subtleDivider,
-                        lineWidth: 1
-                    )
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(reveal.isRevealed(field.name) ? Theme.cautionLine : .clear, lineWidth: 1)
             )
 
             if record.writeOnce {
-                Label("Write once: this value can be used, but not shown or copied.", systemImage: "eye.slash")
-                    .font(.system(size: 11.5))
+                GlyphLabel("Write once: this value can be used, but not shown or copied.", .eyeClosed, size: 13)
+                    .font(.system(size: 12))
                     .foregroundStyle(Theme.textSecondary)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 14)
     }
 
     @ViewBuilder
@@ -656,8 +624,8 @@ private struct SecretFieldRow: View {
                 .foregroundStyle(Theme.textSecondary)
         case nil:
             Text(verbatim: Self.mask)
-                .font(.system(size: 13, weight: .medium, design: .monospaced))
-                .tracking(1.5)
+                .font(.system(size: 15, weight: .medium))
+                .tracking(2.5)
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityLabel("Hidden")
         }
@@ -674,16 +642,16 @@ private struct SecretFieldRow: View {
                     Button {
                         reveal.hide(field.name)
                     } label: {
-                        Label("Hide", systemImage: "eye.slash")
+                        GlyphLabel("Hide", .eyeClosed)
                     }
-                    .credValetButton(.secondary, size: .compact)
+                    .credValetButton(.secondary, size: .regular)
                 } else {
                     Button {
                         show()
                     } label: {
-                        Label("Reveal", systemImage: "eye")
+                        GlyphLabel("Reveal", .eye)
                     }
-                    .credValetButton(.secondary, size: .compact)
+                    .credValetButton(.secondary, size: .regular)
                     .disabled(reveal.loading != nil)
                     .help("Show the value for 30 seconds. Asks for Touch ID or your password.")
                 }
@@ -691,18 +659,18 @@ private struct SecretFieldRow: View {
                 Button {
                     copy()
                 } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
+                    GlyphLabel("Copy", .copy)
                 }
-                .credValetButton(.secondary, size: .compact)
+                .credValetButton(.secondary, size: .regular)
                 .help("Copy the value. Asks for Touch ID or your password. The clipboard is cleared after 30 seconds.")
             }
 
             Button {
                 onReplace()
             } label: {
-                Label("Replace…", systemImage: "arrow.triangle.2.circlepath")
+                GlyphLabel("Replace…", .refreshDouble)
             }
-            .credValetButton(.ghost, size: .compact)
+            .credValetButton(.ghost, size: .regular)
             .help("Store a new value in place of this one.")
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -739,7 +707,7 @@ struct ReplaceSecretSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 11) {
-                    IconBadge(symbol: "arrow.triangle.2.circlepath", tint: Theme.accent, size: 34, iconSize: 15)
+                    IconBadge(icon: .refreshDouble, tone: .accent, size: 36, iconSize: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "Replace “\(field.name)”")
                             .font(.system(size: 15, weight: .semibold))
@@ -776,7 +744,7 @@ struct ReplaceSecretSheet: View {
                 Button {
                     put(SecretInput(field: field.name, source: .clipboard))
                 } label: {
-                    Label("Use Clipboard", systemImage: "doc.on.clipboard")
+                    GlyphLabel("Use Clipboard", .pasteClipboard)
                 }
                 .credValetButton(.secondary, size: .regular)
                 .disabled(!clipboardHasText || store.isChanging)
@@ -793,6 +761,7 @@ struct ReplaceSecretSheet: View {
         }
         .frame(width: 470)
         .background(Theme.panelBg)
+        .tint(Theme.accent)
         .onAppear { clipboardHasText = NSPasteboard.general.availableType(from: [.string]) != nil }
     }
 

@@ -29,6 +29,7 @@ final class FloatingPanel: NSPanel {
                 panel.standardWindowButton(button)?.isHidden = true
             }
         }
+        panel.appearance = Theme.appearance
         panel.isMovableByWindowBackground = true
         // Floating, not higher: the system's own dialog for Touch ID has
         // to be able to come up in front.

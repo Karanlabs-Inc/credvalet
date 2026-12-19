@@ -49,6 +49,7 @@ struct ApprovalRootView: View {
         }
         .frame(width: ApprovalLayout.width, height: ApprovalLayout.height)
         .background(Theme.panelBg)
+        .tint(Theme.accent)
     }
 }
 
@@ -57,41 +58,37 @@ private struct RequesterHeader: View {
     let requester: Requester
     /// What they want, as the rest of the sentence: "wants to".
     let verb: String
-    /// Elevated warning icon tint when the raw secret is handed to a subprocess.
+    /// True when the secret itself is handed to a program: the picture
+    /// warns.
     var elevated: Bool = false
-    var iconSymbol: String = "key.fill"
+    var icon: Icon = .key
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            IconBadge(
-                symbol: iconSymbol,
-                tint: elevated ? Theme.amber : Theme.accent,
-                size: 38,
-                iconSize: 16
-            )
+            IconBadge(icon: icon, tone: elevated ? .caution : .accent, size: 40, iconSize: 21)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 7) {
                     Text(verbatim: Shown.line(requester.rootProcessID > 0 ? requester.label : requester.summary, limit: 60))
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     if requester.rootProcessID > 0 {
                         Text(verbatim: "pid \(requester.rootProcessID)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Theme.textTertiary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .fixedSize()
                     }
 
                     Chip(
                         text: ApprovalWording.requesterKind(requester),
-                        symbol: requester.isAgent ? "cpu" : "questionmark.circle",
-                        tint: requester.isAgent ? Theme.accent : Theme.amber
+                        icon: requester.isAgent ? .cpu : .helpCircle,
+                        tone: requester.isAgent ? .accent : .caution
                     )
                     .fixedSize()
                 }
@@ -102,16 +99,20 @@ private struct RequesterHeader: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 5) {
-                CredValetBrandMark(size: 16)
+            HStack(spacing: 6) {
+                CredValetBrandMark(size: 18)
                 Text(verbatim: Brand.displayName)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.textTertiary)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 15)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Theme.panelBg)
     }
 }
@@ -133,15 +134,14 @@ private struct DecisionView: View {
                 requester: request.requester,
                 verb: "Wants permission to use a secret",
                 elevated: request.handsOver,
-                iconSymbol: request.handsOver ? "exclamationmark.shield.fill" : "key.fill"
+                icon: request.handsOver ? .shieldAlert : .key
             )
-            Hairline()
 
             ScrollView {
                 details
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.canvasBg)
+            .background(Theme.panelBg)
 
             Hairline()
             footer
@@ -158,29 +158,27 @@ private struct DecisionView: View {
             VStack(alignment: .leading, spacing: 0) {
                 CredValetSectionHeader(title: "Requested Action")
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 9) {
-                        Image(systemName: request.kind == .change ? "slider.horizontal.3" : "terminal.fill")
-                            .font(.system(size: 12, weight: .semibold))
+                    HStack(alignment: .top, spacing: 10) {
+                        Glyph(request.kind == .change ? .controlSlider : .terminal, size: 16)
                             .foregroundStyle(Theme.accent)
-                            .padding(.top, 2)
+                            .padding(.top, 1)
                             .accessibilityHidden(true)
 
                         Text(verbatim: Shown.line(request.action, limit: 800))
-                            .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .foregroundStyle(Theme.textPrimary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if !contextDetails.isEmpty {
-                        Hairline(color: Theme.subtleDivider)
-                        VStack(alignment: .leading, spacing: 5) {
+                        Hairline()
+                        VStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(contextDetails.enumerated()), id: \.offset) { item in
-                                HStack(alignment: .top, spacing: 7) {
-                                    Image(systemName: item.element.hasPrefix("in /") ? "folder" : "info.circle")
-                                        .font(.system(size: 11, weight: .medium))
+                                HStack(alignment: .top, spacing: 10) {
+                                    Glyph(item.element.hasPrefix("in /") ? .folder : .infoCircle, size: 15)
                                         .foregroundStyle(Theme.textTertiary)
-                                        .padding(.top, 2)
+                                        .padding(.top, 1)
                                         .accessibilityHidden(true)
                                     Text(verbatim: Shown.line(item.element, limit: 500))
                                         .font(.system(size: 12))
@@ -191,40 +189,34 @@ private struct DecisionView: View {
                         }
                     }
                 }
-                .padding(13)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Theme.cardBorder, lineWidth: 1)
-                )
+                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
 
             // Security callout when the subprocess receives the raw secret
             if request.handsOver {
-                HStack(alignment: .top, spacing: 9) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Theme.amber)
-                        .padding(.top, 1)
+                HStack(alignment: .top, spacing: 10) {
+                    Glyph(.warningTriangle, size: 17, line: 1.5)
+                        .foregroundStyle(Theme.caution)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Secret value handed to program")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.amber)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.caution)
                         Text(verbatim: handsOverDetailText)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.amberSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(Theme.cautionSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Theme.amber.opacity(0.26), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(Theme.cautionLine, lineWidth: 1)
                 )
             }
 
@@ -235,26 +227,26 @@ private struct DecisionView: View {
                         title: request.records.count == 1 ? "Record" : "Records",
                         trailing: request.records.count > 1 ? "\(request.records.count)" : nil
                     )
-                    CredValetCard {
-                        // Lazy: an import can name two thousand records.
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(request.records.enumerated()), id: \.offset) { item in
-                                if item.offset > 0 { Hairline(color: Theme.subtleDivider) }
-                                HStack(spacing: 9) {
-                                    IconBadge(symbol: "key.fill", tint: Theme.accent, size: 22, iconSize: 10)
-                                    RefPathText(ref: item.element, fontSize: 12.5, monospaced: true)
-                                    Spacer(minLength: 4)
-                                }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 8)
+                    // Lazy: an import can name two thousand records.
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(request.records.enumerated()), id: \.offset) { item in
+                            if item.offset > 0 { Hairline() }
+                            HStack(spacing: 10) {
+                                IconBadge(icon: .key, tone: .accent, size: 26, iconSize: 14)
+                                RefPathText(ref: item.element, fontSize: 13)
+                                Spacer(minLength: 4)
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
                         }
                     }
+                    .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -297,7 +289,7 @@ private struct DecisionView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text("Deny")
-                        Keycap(text: "esc", fontSize: 9.5)
+                        Keycap(text: "esc", fontSize: 10)
                     }
                 }
                 .credValetButton(.secondary, size: .large)
@@ -323,7 +315,8 @@ private struct DecisionView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.panelFooterBg)
     }
@@ -348,16 +341,16 @@ private struct StatusLines: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             if let notice = center.notice {
                 ProblemText(message: notice)
             }
             if let waiting = ApprovalWording.waitingLine(center.waitingCount) {
                 HStack(spacing: 6) {
-                    Image(systemName: "tray.full")
-                        .font(.system(size: 11, weight: .semibold))
+                    Glyph(.multiplePages, size: 14)
                         .foregroundStyle(Theme.textTertiary)
+                        .accessibilityHidden(true)
                     Text(verbatim: waiting)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
@@ -393,9 +386,8 @@ private struct SecretPromptView: View {
             RequesterHeader(
                 requester: prompt.requester,
                 verb: "Asks you to enter a secret directly into your vault",
-                iconSymbol: "lock.badge.clock.fill"
+                icon: .passwordCursor
             )
-            Hairline()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -404,20 +396,20 @@ private struct SecretPromptView: View {
                         CredValetCard {
                             HStack(spacing: 12) {
                                 Text("Record")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(Theme.textSecondary)
                                     .frame(width: 54, alignment: .leading)
-                                RefPathText(ref: prompt.ref, fontSize: 13, monospaced: true)
+                                RefPathText(ref: prompt.ref, fontSize: 13)
                                 Spacer(minLength: 4)
                             }
                             .padding(.horizontal, 13)
                             .padding(.vertical, 10)
 
-                            Hairline(color: Theme.subtleDivider)
+                            Hairline()
 
                             HStack(spacing: 12) {
                                 Text("Field")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(Theme.textSecondary)
                                     .frame(width: 54, alignment: .leading)
                                 Text(verbatim: Shown.line(prompt.field, limit: 100))
@@ -448,11 +440,12 @@ private struct SecretPromptView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.top, 2)
+                .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.canvasBg)
+            .background(Theme.panelBg)
 
             Hairline()
             footer
@@ -471,8 +464,7 @@ private struct SecretPromptView: View {
             // end up stored as a secret.
             CredValetFieldBox {
                 HStack(spacing: 8) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 11.5, weight: .medium))
+                    Glyph(.lock, size: 14)
                         .foregroundStyle(Theme.textTertiary)
                         .accessibilityHidden(true)
                     SecureField(
@@ -488,9 +480,8 @@ private struct SecretPromptView: View {
             }
 
             HStack(spacing: 6) {
-                Image(systemName: "checkmark.shield")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.emerald)
+                Glyph(.shieldCheck, size: 14)
+                    .foregroundStyle(Theme.good)
                     .accessibilityHidden(true)
                 Text("Stored directly in your vault. The requesting program never sees it.")
                     .font(.system(size: 11.5))
@@ -508,7 +499,7 @@ private struct SecretPromptView: View {
                 Button {
                     useClipboard()
                 } label: {
-                    Label("Use Clipboard", systemImage: "doc.on.clipboard")
+                    GlyphLabel("Use Clipboard", .pasteClipboard)
                 }
                 .credValetButton(.secondary, size: .large)
                 .disabled(!canStore || !clipboardHasText)
@@ -520,7 +511,8 @@ private struct SecretPromptView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.panelFooterBg)
     }

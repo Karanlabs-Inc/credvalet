@@ -72,10 +72,7 @@ enum QuickAccessLayout {
 /// field has the focus from the start; the arrow keys move through the
 /// matches and Escape closes the panel.
 ///
-/// The view paints no background. Under the menu bar the system draws the
-/// same material it draws for every other panel there, and the palette
-/// puts one of its own behind the view. So the text is written in the
-/// system's label colours, which stay readable on whatever shows through.
+/// The view paints its own ground, in the app's colours, in both places.
 struct QuickAccessView: View {
     let store: AppStore
     @Bindable var model: QuickAccessModel
@@ -102,6 +99,8 @@ struct QuickAccessView: View {
             footer
         }
         .frame(width: style.width)
+        .background(Theme.panelBg)
+        .tint(Theme.accent)
         .background(KeyDownMonitor(handler: handleKey))
         .background(WindowReader { window = $0 })
         .onAppear(perform: begin)
@@ -122,14 +121,16 @@ struct QuickAccessView: View {
 
     private var searchField: some View {
         HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(.secondary)
+            Glyph(.search, size: style == .palette ? 17 : 16)
+                .foregroundStyle(Theme.textTertiary)
                 .accessibilityHidden(true)
 
-            TextField("", text: $model.query, prompt: Text("Search records…"))
+            TextField(
+                "", text: $model.query,
+                prompt: Text("Search records…").foregroundStyle(Theme.textTertiary))
                 .textFieldStyle(.plain)
                 .font(.system(size: style == .palette ? 15.5 : 14))
+                .foregroundStyle(Theme.textPrimary)
                 .focused($searchFocused)
                 .accessibilityLabel("Search records")
 
@@ -137,9 +138,8 @@ struct QuickAccessView: View {
                 Button {
                     model.query = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.tertiary)
+                    Glyph(.xmarkCircle, size: 15)
+                        .foregroundStyle(Theme.textTertiary)
                 }
                 .buttonStyle(.plain)
                 .help("Clear the search")
@@ -159,15 +159,15 @@ struct QuickAccessView: View {
     private var approvalsInEffect: some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(Theme.emerald)
-                .frame(width: 6, height: 6)
+                .fill(Theme.goodMark)
+                .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
             Button {
                 onOpen(.approvals)
             } label: {
                 Text(verbatim: GrantListing.summary(count: store.grants.count))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -181,7 +181,7 @@ struct QuickAccessView: View {
         }
         .padding(.leading, 14)
         .padding(.trailing, 10)
-        .frame(height: 36)
+        .frame(height: 42)
     }
 
     @ViewBuilder
@@ -236,7 +236,7 @@ struct QuickAccessView: View {
     private func heading(_ title: String) -> some View {
         Text(verbatim: title)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(Theme.textTertiary)
             .padding(.horizontal, 8)
             .frame(height: QuickAccessLayout.headingHeight - (QuickAccessLayout.rowPitch - QuickAccessLayout.rowHeight),
                    alignment: .bottomLeading)
@@ -246,19 +246,16 @@ struct QuickAccessView: View {
     private var nothingListed: some View {
         let empty = store.records.isEmpty
         return VStack(spacing: 7) {
-            Image(systemName: empty ? "key.fill" : "magnifyingglass")
-                .font(.system(size: 22, weight: .regular))
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 3)
-                .accessibilityHidden(true)
+            IconBadge(icon: empty ? .key : .search, tone: .accent, size: 40, iconSize: 19)
+                .padding(.bottom, 4)
             Text(verbatim: empty ? "No Records Yet" : "No Matches")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Theme.textPrimary)
             Text(verbatim: empty
                 ? "Add a key, a token or a server to start using \(Brand.displayName)."
                 : "No record matches “\(Shown.line(model.query, limit: 40))”.")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 250)
             if empty {
@@ -275,13 +272,12 @@ struct QuickAccessView: View {
         HStack(spacing: 10) {
             if let flash = store.flash {
                 HStack(spacing: 6) {
-                    Image(systemName: flash.kind == .done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(flash.kind == .done ? Theme.emerald : Theme.amber)
+                    Glyph(flash.kind == .done ? .checkCircle : .warningTriangle, size: 14, line: 1.5)
+                        .foregroundStyle(flash.kind == .done ? Theme.good : Theme.caution)
                         .accessibilityHidden(true)
                     Text(verbatim: flash.text)
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Theme.textPrimary)
                         .lineLimit(2)
                 }
             } else if style.showsKeys {
@@ -289,7 +285,7 @@ struct QuickAccessView: View {
             } else {
                 Text(verbatim: Formatting.count(store.records.count, "record"))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.textTertiary)
             }
             Spacer(minLength: 6)
             more
@@ -315,7 +311,7 @@ struct QuickAccessView: View {
             Keycap(text: cap, fontSize: 10)
             Text(verbatim: does)
                 .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -330,9 +326,7 @@ struct QuickAccessView: View {
             Divider()
             Button("Quit \(Brand.displayName)") { AppController.shared.quit() }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.secondary)
+            Image(nsImage: Icon.moreHorizCircle.picture(size: 18, color: NSColor(Theme.textTertiary)))
                 .frame(width: 26, height: 24)
                 .contentShape(Rectangle())
         }
@@ -388,13 +382,10 @@ struct QuickAccessView: View {
     }
 }
 
-/// A line between the parts of the panel, in a colour that works on the
-/// material behind it.
+/// A line between the parts of the panel.
 private struct PanelDivider: View {
     var body: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.09))
-            .frame(height: 1)
+        Hairline()
     }
 }
 
@@ -414,27 +405,26 @@ private struct QuickAccessRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            RecordBadge(record: record, size: 22, iconSize: 10.5)
+            RecordBadge(record: record, size: 22, iconSize: 13)
             name
                 .layoutPriority(1)
             Spacer(minLength: 8)
             if hovered {
                 RowAction(
-                    symbol: "link", label: "Copy the reference to \(record.ref.path)",
+                    icon: .link, label: "Copy the reference to \(record.ref.path)",
                     help: "Copy the credvalet:// reference. It names the record and holds no secret.",
                     action: onCopyReference)
                 RowAction(
-                    symbol: "arrow.up.forward.square", label: "Open \(record.ref.path)",
+                    icon: .openNewWindow, label: "Open \(record.ref.path)",
                     help: "Open the record in the main window.", action: onOpen)
             } else {
                 Text(verbatim: RecordListModel.subtitle(of: record))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(selected ? Theme.accent.opacity(0.78) : Theme.textTertiary)
                     .lineLimit(1)
                 if record.level != .standard {
-                    Image(systemName: LevelInfo.symbol(record.level))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(record.level.tint)
+                    Glyph(LevelInfo.icon(record.level), size: 14)
+                        .foregroundStyle(record.level.tone.ink)
                         .help(LevelInfo.title(record.level))
                         .accessibilityLabel(LevelInfo.title(record.level))
                 }
@@ -447,9 +437,9 @@ private struct QuickAccessRow: View {
         .padding(.trailing, 6)
         .frame(height: QuickAccessLayout.rowHeight)
         .background(
-            Color.primary.opacity(selected ? 0.10 : (hovered ? 0.055 : 0)),
-            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            selected ? Theme.rowSelectedBg : (hovered ? Theme.hoverBg : .clear),
+            in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
         .onHover { hovered = $0 }
         .onTapGesture(perform: onCopy)
         .help("Click to copy the value. \(Brand.displayName) asks for Touch ID or your password first.")
@@ -465,8 +455,15 @@ private struct QuickAccessRow: View {
         let segments = record.ref.segments
         let leaf = segments.last ?? record.ref.path
         let project = segments.count > 1 ? segments.dropLast().joined(separator: "/") + "/" : ""
-        return (Text(verbatim: project).foregroundStyle(.secondary) + Text(verbatim: leaf).foregroundStyle(.primary))
-            .font(.system(size: 13, weight: .medium))
+        return (
+            Text(verbatim: project)
+                .fontWeight(.medium)
+                .foregroundStyle(selected ? Theme.accent : Theme.textTertiary)
+            + Text(verbatim: leaf)
+                .fontWeight(.semibold)
+                .foregroundStyle(selected ? Theme.accent : Theme.textPrimary)
+        )
+            .font(.system(size: 13))
             .lineLimit(1)
             .truncationMode(.middle)
     }
@@ -474,7 +471,7 @@ private struct QuickAccessRow: View {
 
 /// A small button at the end of a row.
 private struct RowAction: View {
-    let symbol: String
+    let icon: Icon
     let label: String
     let help: String
     var action: () -> Void
@@ -483,13 +480,12 @@ private struct RowAction: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(hovered ? .primary : .secondary)
+            Glyph(icon, size: 14)
+                .foregroundStyle(hovered ? Theme.accent : Theme.textSecondary)
                 .frame(width: 24, height: 22)
                 .background(
-                    Color.primary.opacity(hovered ? 0.10 : 0),
-                    in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    hovered ? Theme.cardElevatedBg : .clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -524,32 +520,37 @@ struct MenuBarContent: View {
                         controller.open(destination)
                     })
             case .starting:
-                notice(symbol: "hourglass", tint: Theme.accent, title: "Opening the vault…", message: nil)
+                notice(icon: .hourglass, tone: .accent, title: "Opening the vault…", message: nil)
             case .failed(let message):
                 notice(
-                    symbol: "exclamationmark.triangle.fill",
-                    tint: Theme.amber,
+                    icon: .warningTriangle,
+                    tone: .caution,
                     title: "\(Brand.displayName) could not start",
                     message: message)
             }
         }
-        .background(WindowReader { window = $0 })
+        .background(WindowReader {
+            window = $0
+            // The system's panel under the menu bar follows the Mac's
+            // light or dark setting. This one is light, as the app is.
+            $0?.appearance = Theme.appearance
+        })
     }
 
-    private func notice(symbol: String, tint: Color, title: String, message: String?) -> some View {
+    private func notice(icon: Icon, tone: Tone, title: String, message: String?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             DevelopmentBanner(options: controller.store.options)
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    IconBadge(symbol: symbol, tint: tint, size: 30, iconSize: 13)
+                    IconBadge(icon: icon, tone: tone, size: 32, iconSize: 16)
                     Text(verbatim: title)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Theme.textPrimary)
                 }
                 if let message {
                     Text(verbatim: message)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.textSecondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -562,6 +563,7 @@ struct MenuBarContent: View {
             .padding(16)
         }
         .frame(width: QuickAccessStyle.menuBar.width)
+        .background(Theme.panelBg)
     }
 }
 
@@ -574,10 +576,10 @@ struct MenuBarLabel: View {
         // The warning is part of the icon, so it is on screen for as long
         // as the app runs in a way that is not safe for real secrets.
         if let warning = store.options.shortWarning {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(nsImage: MenuBarIcon.warning)
             Text(verbatim: "\(Brand.displayName): \(warning)")
         } else if case .failed = store.phase {
-            Image(systemName: "key.slash")
+            Image(nsImage: MenuBarIcon.failed)
                 .accessibilityLabel("\(Brand.displayName) could not start")
         } else if approvals.current != nil {
             // The panel that asks is in front of everything. The dot says
@@ -586,36 +588,39 @@ struct MenuBarLabel: View {
             Image(nsImage: MenuBarIcon.waiting)
                 .accessibilityLabel("\(Brand.displayName): a request is waiting for your answer")
         } else if store.flash?.kind == .done {
-            Image(systemName: "checkmark.circle.fill")
+            Image(nsImage: MenuBarIcon.done)
                 .accessibilityLabel(Brand.displayName)
         } else {
-            Image(systemName: "key.fill")
+            Image(nsImage: MenuBarIcon.key)
                 .accessibilityLabel(Brand.displayName)
         }
     }
 }
 
-/// Pictures for the menu bar that the system's symbols do not have.
+/// The pictures of the menu bar item. All are templates: the menu bar
+/// draws them in its own colour, light or dark.
 @MainActor
 enum MenuBarIcon {
+    /// The side of a picture, in points.
+    static let side: CGFloat = 18
+
+    static let key = Icon.key.template(size: side, line: 1.5)
+    static let failed = Icon.keyXmark.template(size: side, line: 1.5)
+    static let done = Icon.checkCircle.template(size: side, line: 1.5)
+    static let warning = Icon.warningTriangle.template(size: side, line: 1.5)
     /// The key with a dot at its upper right.
-    static let waiting = dotted("key.fill")
+    static let waiting = dotted(.key)
 
-    /// A symbol with a dot at its upper right, as a template: the menu
-    /// bar draws it in its own colour, light or dark.
-    static func dotted(_ symbol: String) -> NSImage {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-        guard let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration)
-        else { return NSImage() }
-
+    /// An icon with a dot at its upper right.
+    static func dotted(_ icon: Icon) -> NSImage {
+        let base = icon.template(size: side, line: 1.5)
         let dot: CGFloat = 6
-        // Room for the dot beside the symbol, so that it does not cover it.
-        let size = NSSize(width: base.size.width + dot * 0.75, height: max(base.size.height, 16))
+        // Room for the dot beside the icon, so that it does not cover it.
+        let size = NSSize(width: base.size.width + dot * 0.75, height: base.size.height)
         let image = NSImage(size: size, flipped: false) { bounds in
-            base.draw(at: NSPoint(x: 0, y: (bounds.height - base.size.height) / 2), from: .zero, operation: .sourceOver, fraction: 1)
+            base.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
             let spot = NSRect(x: bounds.maxX - dot, y: bounds.maxY - dot, width: dot, height: dot)
-            // A gap around the dot keeps it apart from the symbol.
+            // A gap around the dot keeps it apart from the icon.
             NSGraphicsContext.current?.compositingOperation = .destinationOut
             NSBezierPath(ovalIn: spot.insetBy(dx: -1.5, dy: -1.5)).fill()
             NSGraphicsContext.current?.compositingOperation = .sourceOver
@@ -688,36 +693,8 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
         let host = NSHostingController(rootView: view)
         host.safeAreaRegions = []
         host.sizingOptions = []
-        let size = host.view.fittingSize
-        // The view paints no background of its own. Here it gets the
-        // material the system puts behind its panels under the menu bar.
-        let panel = FloatingPanel.make(size: size, content: MaterialBackdrop.controller(around: host, size: size))
+        let panel = FloatingPanel.make(size: host.view.fittingSize, content: host)
         panel.delegate = self
         return panel
-    }
-}
-
-/// The translucent material of a popover, behind a view that paints no
-/// background itself.
-@MainActor
-enum MaterialBackdrop {
-    /// - Parameter size: the size the content is shown at. The backdrop
-    ///   starts out with it, and the content follows the backdrop from
-    ///   then on.
-    static func controller(around content: NSViewController, size: NSSize) -> NSViewController {
-        let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        backdrop.material = .popover
-        backdrop.blendingMode = .behindWindow
-        // A panel that floats over other apps is not the active window
-        // of anything, and would be drawn faded.
-        backdrop.state = .active
-
-        let container = NSViewController()
-        container.view = backdrop
-        container.addChild(content)
-        content.view.frame = backdrop.bounds
-        content.view.autoresizingMask = [.width, .height]
-        backdrop.addSubview(content.view)
-        return container
     }
 }

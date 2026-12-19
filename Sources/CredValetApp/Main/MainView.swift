@@ -1,3 +1,4 @@
+import AppKit
 import CredValetCore
 import SwiftUI
 
@@ -15,6 +16,7 @@ struct MainView: View {
         }
         .background(Theme.canvasBg)
         .ignoresSafeArea(.all, edges: .top)
+        .tint(Theme.accent)
         .environment(store)
         .frame(minWidth: 880, minHeight: 540)
     }
@@ -24,28 +26,28 @@ struct MainView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Room for the macOS window buttons in the transparent title bar.
-            Color.clear.frame(height: 36)
+            Color.clear.frame(height: 40)
 
             // Brand header
-            HStack(spacing: 9) {
-                CredValetBrandMark(size: 24)
+            HStack(spacing: 10) {
+                CredValetBrandMark(size: 32)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: Brand.displayName)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Circle()
                             .fill(vaultStatusColor)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 7, height: 7)
                         Text(verbatim: vaultStatusLabel)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(Theme.textTertiary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textSecondary)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 16)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 18)
 
             // Primary sections
             VStack(spacing: 2) {
@@ -60,7 +62,7 @@ struct MainView: View {
                     }
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 12)
 
             Spacer(minLength: 12)
 
@@ -75,37 +77,37 @@ struct MainView: View {
                     navigation.section = .settings
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
 
-            Hairline(color: Theme.subtleDivider, inset: 12)
+            Hairline(inset: 12)
 
             HStack(spacing: 6) {
                 Text("Quick Search")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12))
                     .foregroundStyle(Theme.textTertiary)
                 Spacer(minLength: 4)
                 if let hotkey = hotkeys.setting.hotkey {
-                    Keycap(text: hotkey.display, fontSize: 10)
+                    Keycap(text: hotkey.display, fontSize: 10.5)
                 } else {
                     Text("Off")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.textTertiary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
         }
-        .frame(width: 204)
+        .frame(width: 200)
         .frame(maxHeight: .infinity)
         .background(Theme.sidebarBg)
     }
 
     private var vaultStatusColor: Color {
         switch store.phase {
-        case .starting: return Theme.amber
-        case .failed: return Theme.crimson
-        case .running: return store.options.isDevelopment ? Theme.amber : Theme.emerald
+        case .starting: return Theme.caution
+        case .failed: return Theme.danger
+        case .running: return store.options.isDevelopment ? Theme.caution : Theme.goodMark
         }
     }
 
@@ -135,7 +137,7 @@ struct MainView: View {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(Theme.cardBorder, lineWidth: 1)
                         )
-                        .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
+                        .shadow(color: Theme.shade.opacity(0.5), radius: 12, x: 0, y: 5)
                         .padding(16)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -160,7 +162,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             CredValetEmptyState(
-                symbol: "exclamationmark.triangle",
+                icon: .warningTriangle,
                 title: "\(Brand.displayName) could not start",
                 message: message
             )
@@ -196,39 +198,31 @@ private struct SidebarNavRow: View {
     @State private var hovered = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: selected ? section.filledSymbol : section.symbol)
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
-                    .frame(width: 18)
+            HStack(spacing: 10) {
+                Glyph(section.icon, size: 17)
+                    .foregroundStyle(selected ? Theme.accent : Theme.textTertiary)
+                    .accessibilityHidden(true)
                 Text(verbatim: section.title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
                 Spacer(minLength: 4)
                 if badge > 0 {
                     Text(verbatim: "\(badge)")
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(highlightBadge ? Theme.emerald : (selected ? Theme.textPrimary : Theme.textTertiary))
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            highlightBadge
-                                ? Theme.emeraldSoft
-                                : (selected ? Theme.cardElevatedBg : Theme.searchWellBg),
-                            in: Capsule()
-                        )
+                        .foregroundStyle(highlightBadge ? Color.white : Theme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 18)
+                        .background(highlightBadge ? Theme.accent : Theme.sidebarWellBg, in: Capsule())
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                selected
-                    ? Theme.navSelectedBg
-                    : (hovered ? Theme.hoverBg : .clear),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .frame(height: 34)
+            .background(selected ? Theme.cardBg : (hovered ? Theme.hoverBg : .clear), in: shape)
+            .overlay(shape.strokeBorder(selected ? Theme.hairline : .clear, lineWidth: 1))
+            .shadow(color: selected ? Theme.shadeSmall : .clear, radius: 1, x: 0, y: 1)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
@@ -266,60 +260,52 @@ struct RecordsPage: View {
     private func listColumn(listing: RecordListModel.Listing) -> some View {
         VStack(spacing: 0) {
             // Top bar: search well, filter menu, add button
-            HStack(spacing: 7) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .medium))
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Glyph(.search, size: 15)
                         .foregroundStyle(Theme.textTertiary)
                         .accessibilityHidden(true)
-                    TextField("Search…", text: $navigation.query)
+                    TextField("Search records", text: $navigation.query)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 13))
                         .foregroundStyle(Theme.textPrimary)
                     if !navigation.query.isEmpty {
                         Button {
                             navigation.query = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11.5))
+                            Glyph(.xmarkCircle, size: 14)
                                 .foregroundStyle(Theme.textTertiary)
                         }
                         .buttonStyle(.plain)
                         .help("Clear search")
+                        .accessibilityLabel("Clear search")
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Theme.subtleDivider, lineWidth: 1)
-                )
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
 
                 kindMenu
 
                 Button {
                     navigation.isAdding = true
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12.5, weight: .semibold))
+                    Glyph(.plus, size: 17, line: 1.6)
                         .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                        .shadow(color: Theme.shadeSmall, radius: 1, x: 0, y: 1)
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("n", modifiers: .command)
                 .help("Add a record (⌘N)")
                 .accessibilityLabel("Add Record")
             }
-            .padding(.horizontal, 11)
+            .padding(.horizontal, 12)
             .frame(height: Theme.headerHeight)
-
-            Hairline()
 
             if !navigation.kinds.isEmpty {
                 activeFilterStrip
-                Hairline(color: Theme.subtleDivider)
             }
 
             RecordListView(listing: listing, selection: $navigation.selection, hasRecords: !store.records.isEmpty) {
@@ -334,19 +320,19 @@ struct RecordsPage: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
                     ForEach(Array(navigation.kinds).sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { kind in
-                        Chip(text: kind.displayName, symbol: kind.symbol, tint: kind.tint)
+                        Chip(text: kind.displayName, icon: kind.icon, tone: .accent)
                     }
                 }
             }
             Button("Clear") {
                 navigation.kinds = []
             }
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(Theme.textSecondary)
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder
@@ -360,13 +346,8 @@ struct RecordsPage: View {
             .id(record.ref)
         } else {
             VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                }
-                .frame(height: Theme.headerHeight)
-                Hairline()
                 CredValetEmptyState(
-                    symbol: "key.viewfinder",
+                    icon: .key,
                     title: "No Record Selected",
                     message: "Pick a record from the list to inspect its fields, routing, and agent permissions."
                 )
@@ -399,23 +380,15 @@ struct RecordsPage: View {
                     }))
             }
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(navigation.kinds.isEmpty ? Theme.textSecondary : Theme.accent)
+            Image(nsImage: Icon.filterList.picture(
+                size: 17, color: NSColor(navigation.kinds.isEmpty ? Theme.textSecondary : Theme.accent)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 28, height: 28)
+        .frame(width: 34, height: 34)
         .background(
             navigation.kinds.isEmpty ? Theme.searchWellBg : Theme.accentSoft,
-            in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .strokeBorder(
-                    navigation.kinds.isEmpty ? Theme.subtleDivider : Theme.accent.opacity(0.3),
-                    lineWidth: 1
-                )
+            in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
         )
         .help("Filter by record kind")
         .accessibilityLabel("Kinds")
@@ -433,13 +406,13 @@ struct RecordListView: View {
         if listing.isEmpty {
             if hasRecords {
                 CredValetEmptyState(
-                    symbol: "magnifyingglass",
+                    icon: .search,
                     title: "No Matches",
                     message: "No record matches your search and active kind filter."
                 )
             } else {
                 CredValetEmptyState(
-                    symbol: "key.fill",
+                    icon: .key,
                     title: "No Records Yet",
                     message: "Add an API key, token, SSH key, or server so agents can use it safely.",
                     actionTitle: "Add a Record…",
@@ -455,16 +428,16 @@ struct RecordListView: View {
                             HStack {
                                 Text(verbatim: group.title.uppercased())
                                     .font(.system(size: 10.5, weight: .semibold))
-                                    .tracking(0.65)
+                                    .tracking(0.75)
                                     .foregroundStyle(Theme.textTertiary)
                                 Spacer(minLength: 4)
                                 Text(verbatim: "\(group.records.count)")
-                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(Theme.textTertiary.opacity(0.75))
+                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.textTertiary)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.top, index == 0 ? 10 : 14)
-                            .padding(.bottom, 4)
+                            .padding(.horizontal, 10)
+                            .padding(.top, index == 0 ? 6 : 13)
+                            .padding(.bottom, 5)
 
                             ForEach(group.records) { record in
                                 RecordRow(
@@ -477,7 +450,7 @@ struct RecordListView: View {
                             }
                         }
                     case .ranked(let records):
-                        Color.clear.frame(height: 6)
+                        Color.clear.frame(height: 2)
                         ForEach(records) { record in
                             RecordRow(
                                 record: record,
@@ -505,45 +478,36 @@ private struct RecordRow: View {
     @State private var hovered = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
         Button(action: onSelect) {
-            HStack(spacing: 10) {
-                RecordBadge(record: record, size: 28, iconSize: 12.5)
+            HStack(spacing: 11) {
+                RecordBadge(record: record, size: 34, iconSize: 17)
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: name)
-                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(Theme.textPrimary)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(selected ? Theme.accent : Theme.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(verbatim: RecordListModel.subtitle(of: record))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(selected ? Theme.accent.opacity(0.78) : Theme.textSecondary)
                         .lineLimit(1)
                 }
 
                 Spacer(minLength: 4)
 
                 if record.level != .standard {
-                    Image(systemName: LevelInfo.symbol(record.level))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(record.level.tint)
+                    Glyph(LevelInfo.icon(record.level), size: 15)
+                        .foregroundStyle(record.level.tone.ink)
                         .help(LevelInfo.title(record.level))
                         .accessibilityLabel(LevelInfo.title(record.level))
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(
-                selected
-                    ? Theme.rowSelectedBg
-                    : (hovered ? Theme.hoverBg : .clear),
-                in: RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                    .strokeBorder(selected ? Theme.rowSelectedBorder : .clear, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .padding(.horizontal, 10)
+            .frame(height: 50)
+            .background(selected ? Theme.rowSelectedBg : (hovered ? Theme.hoverBg : .clear), in: shape)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
@@ -571,23 +535,13 @@ enum MainSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
+    var icon: Icon {
         switch self {
-        case .records: return "key"
-        case .approvals: return "checkmark.shield"
-        case .activity: return "clock.arrow.circlepath"
-        case .rules: return "hand.raised"
-        case .settings: return "gearshape"
-        }
-    }
-
-    var filledSymbol: String {
-        switch self {
-        case .records: return "key.fill"
-        case .approvals: return "checkmark.shield.fill"
-        case .activity: return "clock.arrow.circlepath"
-        case .rules: return "hand.raised.fill"
-        case .settings: return "gearshape.fill"
+        case .records: return .key
+        case .approvals: return .shieldCheck
+        case .activity: return .clockRotateRight
+        case .rules: return .taskList
+        case .settings: return .settings
         }
     }
 }

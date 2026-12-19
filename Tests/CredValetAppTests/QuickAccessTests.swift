@@ -28,45 +28,38 @@ final class QuickAccessTests: XCTestCase {
         XCTAssertTrue(QuickAccessStyle.palette.showsKeys)
     }
 
-    // MARK: The menu bar and the palette's background
+    // MARK: The menu bar and the palette's window
 
-    func testTheDottedIconIsATemplateWithRoomForItsDot() throws {
-        let plain = try XCTUnwrap(NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)))
-        let dotted = MenuBarIcon.dotted("key.fill")
-
-        XCTAssertTrue(dotted.isTemplate, "the menu bar colours it, light or dark")
-        XCTAssertGreaterThan(dotted.size.width, plain.size.width)
-        XCTAssertLessThanOrEqual(dotted.size.height, 22, "it fits the menu bar")
-        XCTAssertTrue(MenuBarIcon.waiting.isTemplate)
-
-        // A name the system does not have gives nothing, not a crash.
-        XCTAssertEqual(MenuBarIcon.dotted("credvalet.no.such.symbol").size, .zero)
+    func testThePicturesOfTheMenuBarAreTemplatesThatFitIt() {
+        let pictures = [MenuBarIcon.key, MenuBarIcon.failed, MenuBarIcon.done, MenuBarIcon.warning, MenuBarIcon.waiting]
+        for picture in pictures {
+            XCTAssertTrue(picture.isTemplate, "the menu bar colours it, light or dark")
+            XCTAssertGreaterThan(picture.size.width, 0)
+            XCTAssertLessThanOrEqual(picture.size.height, 22, "it fits the menu bar")
+        }
     }
 
-    func testThePaletteStandsOnTheMaterialOfAPopover() throws {
+    func testTheDottedIconHasRoomForItsDot() {
+        let dotted = MenuBarIcon.dotted(.key)
+
+        XCTAssertTrue(dotted.isTemplate)
+        XCTAssertGreaterThan(dotted.size.width, MenuBarIcon.key.size.width)
+        XCTAssertEqual(dotted.size.height, MenuBarIcon.key.size.height)
+    }
+
+    func testAPanelIsLightAndAsLargeAsItsContent() {
         let content = NSViewController()
         content.view = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 30))
         let size = NSSize(width: 468, height: 430)
 
-        let container = MaterialBackdrop.controller(around: content, size: size)
-
-        let backdrop = try XCTUnwrap(container.view as? NSVisualEffectView)
-        XCTAssertEqual(backdrop.material, .popover)
-        XCTAssertEqual(backdrop.blendingMode, .behindWindow)
-        XCTAssertEqual(backdrop.state, .active, "a panel over another app is never the active window")
-        XCTAssertTrue(content.view.superview === backdrop)
-        XCTAssertTrue(container.children.contains(content))
-        XCTAssertEqual(content.view.frame.size, size)
-
-        // In its panel, which is never shown here, the content fills the
-        // backdrop and the backdrop fills the panel.
-        let panel = FloatingPanel.make(size: size, content: container)
+        // Never shown here.
+        let panel = FloatingPanel.make(size: size, content: content)
         defer { panel.close() }
         panel.layoutIfNeeded()
+
         XCTAssertEqual(panel.frame.size, size)
-        XCTAssertEqual(backdrop.frame.size, size)
         XCTAssertEqual(content.view.frame.size, size)
+        XCTAssertEqual(panel.effectiveAppearance.name, .aqua, "light, whatever the Mac is set to")
         XCTAssertFalse(panel.isVisible)
     }
 }

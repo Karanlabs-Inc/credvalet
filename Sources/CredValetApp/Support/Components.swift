@@ -11,8 +11,7 @@ struct DevelopmentBanner: View {
     var body: some View {
         if options.isDevelopment {
             HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                Glyph(.warningTriangle, size: 14, line: 1.5)
                     .padding(.top, 1)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -21,47 +20,67 @@ struct DevelopmentBanner: View {
                     ForEach(options.warnings, id: \.self) { warning in
                         Text(verbatim: warning)
                             .font(.system(size: 11))
-                            .opacity(0.88)
+                            .opacity(0.9)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(Color(nsColor: NSColor(srgbRed: 0.25, green: 0.14, blue: 0.0, alpha: 1)))
+            .foregroundStyle(.white)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: NSColor(srgbRed: 0.99, green: 0.84, blue: 0.32, alpha: 1)))
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
-            }
+            .background(Theme.caution)
             .accessibilityElement(children: .combine)
         }
     }
 }
 
-/// A small rounded pill: a kind, a level, a tag, "Agent".
+/// A small rounded tag: a kind, a level, a label, "Agent".
 struct Chip: View {
     let text: String
-    var symbol: String?
-    var tint: Color = Theme.textSecondary
+    var icon: Icon?
+    var tone: Tone = .neutral
     var monospaced: Bool = false
 
     var body: some View {
         HStack(spacing: 4) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
+            if let icon {
+                Glyph(icon, size: 12, line: 1.3)
                     .accessibilityHidden(true)
             }
             Text(verbatim: text)
         }
-        .font(.system(size: 11, weight: .medium, design: monospaced ? .monospaced : .default))
+        .font(.system(size: 11.5, weight: .medium, design: monospaced ? .monospaced : .default))
         .lineLimit(1)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
+        .frame(height: 23)
+        .foregroundStyle(tone.ink)
+        .background(tone.soft, in: Capsule())
+    }
+}
+
+/// A short value in the writing of code, set into the ground: a host, a
+/// variable name, a process number.
+struct CodeTag: View {
+    let text: String
+    var selectable: Bool = true
+
+    var body: some View {
+        let label = Text(verbatim: text)
+            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(Theme.textPrimary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        Group {
+            if selectable {
+                label.textSelection(.enabled)
+            } else {
+                label
+            }
+        }
+        .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .foregroundStyle(tint)
-        .background(tint.opacity(0.11), in: Capsule())
-        .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.75))
+        .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 
@@ -102,23 +121,19 @@ struct CopyableLine: View {
                     copied = false
                 }
             } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(copied ? Theme.emerald : Theme.textSecondary)
-                    .frame(width: 22, height: 22)
+                Glyph(copied ? .check : .copy, size: 14)
+                    .foregroundStyle(copied ? Theme.good : Theme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .background(Theme.hoverBg.opacity(copied ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .help("Copy")
             .accessibilityLabel("Copy the \(what)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Theme.subtleDivider, lineWidth: 1)
-        )
+        .padding(.leading, 11)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
     }
 }
 
@@ -128,9 +143,8 @@ struct FlashLine: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: flash.kind == .done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(flash.kind == .done ? Theme.emerald : Theme.amber)
+            Glyph(flash.kind == .done ? .checkCircle : .warningTriangle, size: 14, line: 1.5)
+                .foregroundStyle(flash.kind == .done ? Theme.good : Theme.caution)
                 .accessibilityHidden(true)
             Text(verbatim: flash.text)
                 .font(.system(size: 12, weight: .medium))
@@ -147,40 +161,22 @@ struct ProblemText: View {
     var body: some View {
         if let message {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.crimson)
+                Glyph(.warningTriangle, size: 14, line: 1.5)
                     .padding(.top, 1)
                     .accessibilityHidden(true)
                 Text(verbatim: message)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.crimson)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .foregroundStyle(Theme.caution)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.crimsonSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Theme.cautionSoft, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.crimson.opacity(0.25), lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                    .strokeBorder(Theme.cautionLine, lineWidth: 1)
             )
-        }
-    }
-}
-
-extension RecordKind {
-    var symbol: String {
-        switch self {
-        case .apiKey: return "key"
-        case .token: return "ticket"
-        case .login: return "person.badge.key"
-        case .server: return "server.rack"
-        case .sshKey: return "terminal"
-        case .privateKey: return "lock.doc"
-        case .database: return "cylinder.split.1x2"
-        case .recoveryCodes: return "list.number"
-        case .custom: return "note.text"
         }
     }
 }

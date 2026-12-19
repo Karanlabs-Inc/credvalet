@@ -165,10 +165,9 @@ struct NeverSentNote: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "network.slash")
-                .font(.system(size: 12, weight: .medium))
+            Glyph(.wifiOff, size: 14)
                 .foregroundStyle(Theme.textTertiary)
-                .padding(.top, 2)
+                .padding(.top, 1)
                 .accessibilityHidden(true)
             Text(verbatim: LevelInfo.neverSent(kind, hadDestination: hadDestination))
                 .font(.system(size: 12))
@@ -194,8 +193,7 @@ struct PlainFieldsEditor: View {
                     Button {
                         onRemove(field.id)
                     } label: {
-                        Image(systemName: "minus.circle")
-                            .font(.system(size: 13))
+                        Glyph(.minusCircle, size: 16)
                             .foregroundStyle(field.required ? Theme.textTertiary.opacity(0.4) : Theme.textSecondary)
                     }
                     .buttonStyle(.plain)
@@ -209,7 +207,7 @@ struct PlainFieldsEditor: View {
                 Button {
                     onAdd()
                 } label: {
-                    Label("Add Field", systemImage: "plus")
+                    GlyphLabel("Add Field", .plus)
                 }
                 .credValetButton(.secondary, size: .compact)
 
@@ -246,7 +244,7 @@ struct RecordEditorView: View {
         VStack(spacing: 0) {
             // Sticky top bar
             HStack(spacing: 10) {
-                IconBadge(symbol: draft.kind.filledSymbol, tint: draft.kind.tint, size: 26, iconSize: 12)
+                IconBadge(icon: draft.kind.icon, tone: .accent, size: 30, iconSize: 16)
                 Text(verbatim: "Editing \(record.ref.path)")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
@@ -254,17 +252,16 @@ struct RecordEditorView: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
                 Button("Cancel", role: .cancel) { onDone(nil) }
-                    .credValetButton(.ghost, size: .compact)
+                    .credValetButton(.ghost, size: .regular)
                     .keyboardShortcut(.cancelAction)
                 Button("Save", action: save)
-                    .credValetButton(.primary, size: .compact)
+                    .credValetButton(.primary, size: .regular)
                     .keyboardShortcut(.defaultAction)
                     .disabled(store.isChanging)
             }
-            .padding(.horizontal, 24)
+            .padding(.leading, 24)
+            .padding(.trailing, 20)
             .frame(height: Theme.headerHeight)
-
-            Hairline()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -332,7 +329,7 @@ struct RecordEditorView: View {
                                             monospaced: true
                                         )
                                     }
-                                    Hairline(color: Theme.subtleDivider)
+                                    Hairline()
                                     AuthEditor(setting: $draft.auth)
                                 }
                             } else {
@@ -346,13 +343,13 @@ struct RecordEditorView: View {
                         CredValetCard(padding: 14) {
                             VStack(alignment: .leading, spacing: 12) {
                                 LevelPicker(level: $draft.level)
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 ExplainedToggle(
                                     title: LevelInfo.handOverTitle,
                                     explanation: LevelInfo.handOverExplanation,
                                     isOn: $draft.allowEnvironment
                                 )
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 ExplainedToggle(
                                     title: LevelInfo.writeOnceTitle,
                                     explanation: record.writeOnce
@@ -361,7 +358,7 @@ struct RecordEditorView: View {
                                     isOn: $draft.writeOnce
                                 )
                                 .disabled(record.writeOnce)
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 FormRow(label: "Usual variable name") {
                                     CredValetTextInput(placeholder: "STRIPE_SECRET_KEY", text: $draft.envName, monospaced: true)
                                 }
@@ -378,9 +375,9 @@ struct RecordEditorView: View {
                                     .scrollContentBackground(.hidden)
                                     .padding(8)
                                     .frame(minHeight: 68)
-                                    .background(Theme.inputBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .background(Theme.inputBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
                                             .strokeBorder(Theme.inputBorder, lineWidth: 1)
                                     )
                                 Text(verbatim: RuleForm.recordHelp)
@@ -399,9 +396,9 @@ struct RecordEditorView: View {
                                 .scrollContentBackground(.hidden)
                                 .padding(8)
                                 .frame(minHeight: 64)
-                                .background(Theme.inputBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .background(Theme.inputBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                                         .strokeBorder(Theme.inputBorder, lineWidth: 1)
                                 )
                         }
@@ -489,13 +486,13 @@ struct AddRecordSheet: View {
         VStack(spacing: 0) {
             // Sheet Header
             HStack(spacing: 11) {
-                IconBadge(symbol: form.kind.filledSymbol, tint: form.kind.tint, size: 32, iconSize: 14)
+                IconBadge(icon: form.kind.icon, tone: .accent, size: 36, iconSize: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("New Record")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(Theme.textPrimary)
                     Text("Store a credential in your vault so agents can use it without reading it.")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                 }
                 Spacer(minLength: 0)
@@ -568,14 +565,13 @@ struct AddRecordSheet: View {
             HStack(alignment: .center, spacing: 10) {
                 if let problem {
                     HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.crimson)
+                        Glyph(.warningTriangle, size: 14, line: 1.5)
+                            .accessibilityHidden(true)
                         Text(verbatim: problem)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.crimson)
                             .lineLimit(2)
                     }
+                    .foregroundStyle(Theme.caution)
                 }
                 Spacer(minLength: 8)
                 Button("Cancel", role: .cancel) { dismiss() }
@@ -591,6 +587,7 @@ struct AddRecordSheet: View {
             .background(Theme.panelFooterBg)
         }
         .frame(width: 580, height: 660)
+        .tint(Theme.accent)
         .onAppear(perform: lookAtClipboard)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             lookAtClipboard()
@@ -680,24 +677,20 @@ struct AddRecordSheet: View {
                             Button {
                                 form.choose(source: source)
                             } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: sourceSymbol(source))
-                                        .font(.system(size: 11, weight: .semibold))
+                                HStack(spacing: 6) {
+                                    Glyph(sourceIcon(source), size: 14)
                                     Text(verbatim: sourceShortTitle(source))
-                                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                                 }
                                 .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
                                 .frame(maxWidth: .infinity)
+                                .frame(height: 30)
                                 .background(
-                                    selected ? Theme.accentSoft : Theme.inputBg,
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    selected ? Theme.accentSoft : Theme.wellBg,
+                                    in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
                                 )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.inputBorder, lineWidth: 1)
-                                )
+                                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -716,22 +709,21 @@ struct AddRecordSheet: View {
                         }
                     case .clipboard:
                         HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: clipboardHasText ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(clipboardHasText ? Theme.emerald : Theme.amber)
-                                .padding(.top, 1)
+                            Glyph(clipboardHasText ? .checkCircle : .warningTriangle, size: 15, line: 1.5)
+                                .foregroundStyle(clipboardHasText ? Theme.good : Theme.caution)
+                                .accessibilityHidden(true)
                             Text(clipboardHasText
                                 ? "Clipboard text ready. It will be stored directly without being shown, and the clipboard cleared afterwards."
                                 : "No text on the clipboard right now. Copy the secret value, then return here.")
                                 .font(.system(size: 12))
-                                .foregroundStyle(clipboardHasText ? Theme.textSecondary : Theme.amber)
+                                .foregroundStyle(clipboardHasText ? Theme.textSecondary : Theme.caution)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            clipboardHasText ? Theme.emeraldSoft : Theme.amberSoft,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            clipboardHasText ? Theme.goodSoft : Theme.cautionSoft,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                     case .generateSSHKey:
                         Text("A new Ed25519 key is generated inside the vault. The private half never leaves it; the public key is shown on the record.")
@@ -749,12 +741,12 @@ struct AddRecordSheet: View {
         }
     }
 
-    private func sourceSymbol(_ source: AddRecordForm.ValueSource) -> String {
+    private func sourceIcon(_ source: AddRecordForm.ValueSource) -> Icon {
         switch source {
-        case .typed: return "keyboard"
-        case .clipboard: return "doc.on.clipboard"
-        case .generateSSHKey: return "terminal"
-        case .none: return "minus.circle"
+        case .typed: return .passwordCursor
+        case .clipboard: return .pasteClipboard
+        case .generateSSHKey: return .terminal
+        case .none: return .minusCircle
         }
     }
 
@@ -779,7 +771,7 @@ struct AddRecordSheet: View {
                             monospaced: true
                         )
                     }
-                    Hairline(color: Theme.subtleDivider)
+                    Hairline()
                     AuthEditor(setting: edited(\.auth))
                 }
             }
@@ -792,13 +784,13 @@ struct AddRecordSheet: View {
             CredValetCard(padding: 14) {
                 VStack(alignment: .leading, spacing: 12) {
                     LevelPicker(level: $form.level)
-                    Hairline(color: Theme.subtleDivider)
+                    Hairline()
                     ExplainedToggle(
                         title: LevelInfo.handOverTitle,
                         explanation: LevelInfo.handOverExplanation,
                         isOn: $form.allowEnvironment
                     )
-                    Hairline(color: Theme.subtleDivider)
+                    Hairline()
                     ExplainedToggle(
                         title: LevelInfo.writeOnceTitle,
                         explanation: LevelInfo.writeOnceExplanation,
@@ -815,7 +807,7 @@ struct AddRecordSheet: View {
                             })
                     )
                     if form.valueSource != .generateSSHKey {
-                        Hairline(color: Theme.subtleDivider)
+                        Hairline()
                         FormRow(label: "Usual variable name") {
                             CredValetTextInput(placeholder: "STRIPE_SECRET_KEY", text: edited(\.envName), monospaced: true)
                         }

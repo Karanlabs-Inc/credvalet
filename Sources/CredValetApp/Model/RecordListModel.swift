@@ -144,12 +144,12 @@ enum LevelInfo {
         }
     }
 
-    static func symbol(_ level: SecurityLevel) -> String {
+    static func icon(_ level: SecurityLevel) -> Icon {
         switch level {
-        case .open: return "lock.open"
-        case .standard: return "lock"
-        case .strict: return "lock.shield"
-        case .offLimits: return "hand.raised"
+        case .open: return .lockSlash
+        case .standard: return .shieldCheck
+        case .strict: return .lock
+        case .offLimits: return .prohibition
         }
     }
 

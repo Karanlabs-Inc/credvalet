@@ -202,6 +202,7 @@ final class AppController {
         window.title = Brand.displayName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.appearance = Theme.appearance
         window.contentViewController = host
         window.setContentSize(size)
         window.contentMinSize = NSSize(width: 880, height: 540)
@@ -223,6 +224,7 @@ final class AppController {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
+            window.appearance = Theme.appearance
             window.contentViewController = host
             window.isReleasedWhenClosed = false
             window.isRestorable = false
@@ -261,7 +263,7 @@ struct StartupFailureView: View {
             DevelopmentBanner(options: options)
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 12) {
-                    IconBadge(symbol: "exclamationmark.triangle.fill", tint: Theme.amber, size: 38, iconSize: 17)
+                    IconBadge(icon: .warningTriangle, tone: .caution, size: 40, iconSize: 21)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(Brand.displayName) could not start")
                             .font(.system(size: 16, weight: .semibold))

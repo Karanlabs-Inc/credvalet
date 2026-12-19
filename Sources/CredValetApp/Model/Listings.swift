@@ -56,13 +56,13 @@ enum ActivityListing {
         }
     }
 
-    static func symbol(_ outcome: AuditEntry.Outcome) -> String {
+    static func icon(_ outcome: AuditEntry.Outcome) -> Icon {
         switch outcome {
-        case .allowed: return "checkmark.circle"
-        case .approved: return "person.crop.circle.badge.checkmark"
-        case .denied: return "xmark.octagon"
-        case .failed: return "exclamationmark.triangle"
-        case .changed: return "pencil.circle"
+        case .allowed: return .checkCircle
+        case .approved: return .userBadgeCheck
+        case .denied: return .prohibition
+        case .failed: return .warningTriangle
+        case .changed: return .editPencil
         }
     }
 
@@ -70,9 +70,20 @@ enum ActivityListing {
     /// things and is written as text is.
     static func color(_ outcome: AuditEntry.Outcome) -> Color {
         switch outcome {
-        case .allowed, .approved, .changed: return .primary
-        case .denied: return .red
-        case .failed: return .orange
+        case .allowed, .approved, .changed: return Theme.textPrimary
+        case .denied: return Theme.danger
+        case .failed: return Theme.caution
+        }
+    }
+
+    /// What the tag of an outcome says with its colour.
+    static func tone(_ outcome: AuditEntry.Outcome) -> Tone {
+        switch outcome {
+        case .approved: return .good
+        case .allowed: return .accent
+        case .changed: return .neutral
+        case .denied: return .danger
+        case .failed: return .caution
         }
     }
 

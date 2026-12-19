@@ -128,10 +128,10 @@ final class ListingsTests: XCTestCase {
             "The log has been altered: line 3 was changed")
     }
 
-    func testEveryOutcomeHasAWordAndASymbol() {
+    func testEveryOutcomeHasAWordAndAnIcon() {
         let outcomes: [AuditEntry.Outcome] = [.allowed, .approved, .denied, .failed, .changed]
         XCTAssertEqual(Set(outcomes.map(ActivityListing.title)).count, outcomes.count)
-        XCTAssertEqual(Set(outcomes.map(ActivityListing.symbol)).count, outcomes.count)
+        XCTAssertEqual(Set(outcomes.map(ActivityListing.icon)).count, outcomes.count)
     }
 
     // MARK: Approvals

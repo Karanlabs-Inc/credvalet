@@ -14,19 +14,21 @@ private struct PageHeader<Trailing: View>: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 17, weight: .bold))
+                    .tracking(-0.2)
                     .foregroundStyle(Theme.textPrimary)
                 if let subtitle {
                     Text(verbatim: subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textTertiary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
                 }
             }
             Spacer(minLength: 12)
             trailing()
         }
-        .padding(.horizontal, 24)
-        .frame(height: Theme.headerHeight)
+        .padding(.leading, 24)
+        .padding(.trailing, 20)
+        .frame(height: Theme.headerHeight + 4)
         .background(Theme.canvasBg)
     }
 }
@@ -47,15 +49,14 @@ struct ApprovalsPage: View {
             ) {
                 if !store.grants.isEmpty {
                     Button("Revoke All…") { isConfirmingRevokeAll = true }
-                        .credValetButton(.subtleDestructive, size: .compact)
+                        .credValetButton(.subtleDestructive, size: .regular)
                         .help("End every approval now")
                 }
             }
-            Hairline()
 
             if store.grants.isEmpty {
                 CredValetEmptyState(
-                    symbol: "checkmark.shield",
+                    icon: .shieldCheck,
                     title: "No Approvals in Effect",
                     message: "When you allow an agent to use a record for a while, it appears here until it expires or you revoke it."
                 )
@@ -66,8 +67,9 @@ struct ApprovalsPage: View {
                             GrantCard(grant: grant) { store.revokeGrant(id: grant.id) }
                         }
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 22)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 6)
+                    .padding(.bottom, 22)
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -92,14 +94,14 @@ private struct GrantCard: View {
         CredValetCard(padding: 14) {
             HStack(alignment: .center, spacing: 13) {
                 IconBadge(
-                    symbol: grant.handsOver ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
-                    tint: grant.handsOver ? Theme.amber : Theme.emerald,
-                    size: 34,
-                    iconSize: 15
+                    icon: grant.handsOver ? .shieldAlert : .shieldCheck,
+                    tone: grant.handsOver ? .caution : .good,
+                    size: 36,
+                    iconSize: 18
                 )
 
                 VStack(alignment: .leading, spacing: 5) {
-                    RefPathText(ref: grant.ref, fontSize: 13.5, monospaced: true)
+                    RefPathText(ref: grant.ref, fontSize: 13.5)
 
                     HStack(spacing: 6) {
                         Text(verbatim: Shown.line(grant.requesterLabel, limit: 80))
@@ -109,7 +111,7 @@ private struct GrantCard: View {
 
                         Chip(
                             text: GrantListing.covers(grant),
-                            tint: grant.handsOver ? Theme.amber : Theme.emerald
+                            tone: grant.handsOver ? .caution : .good
                         )
                         .help(GrantListing.coversExplanation(grant))
 
@@ -124,18 +126,18 @@ private struct GrantCard: View {
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(verbatim: "Ends \(Formatting.relative(grant.expiresAt, to: context.date))")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
                         Text(verbatim: Formatting.day(grant.expiresAt))
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textSecondary)
                     }
                     .lineLimit(1)
                     .fixedSize()
                 }
 
                 Button("Revoke", action: onRevoke)
-                    .credValetButton(.secondary, size: .compact)
+                    .credValetButton(.secondary, size: .regular)
                     .help("End this approval now")
             }
         }
@@ -164,18 +166,16 @@ struct ActivityPage: View {
                 Button {
                     Task { await check() }
                 } label: {
-                    Label("Check Integrity", systemImage: "checkmark.seal")
+                    GlyphLabel("Check Integrity", .badgeCheck)
                 }
-                .credValetButton(.secondary, size: .compact)
+                .credValetButton(.secondary, size: .regular)
                 .disabled(isChecking)
             }
-            Hairline()
             verificationStrip
-            Hairline(color: Theme.subtleDivider)
 
             if rows.isEmpty {
                 CredValetEmptyState(
-                    symbol: "clock.arrow.circlepath",
+                    icon: .clockRotateRight,
                     title: "Nothing Logged Yet",
                     message: "Every use of a record, every vault change, and every refusal is recorded in this tamper-evident log."
                 )
@@ -198,15 +198,15 @@ struct ActivityPage: View {
     }
 
     private var verificationStrip: some View {
-        HStack(spacing: 8) {
+        let broken = verification.map { !$0.intact } ?? false
+        return HStack(spacing: 8) {
             if let verification {
-                Image(systemName: verification.intact ? "checkmark.seal.fill" : "exclamationmark.octagon.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(verification.intact ? Theme.emerald : Theme.crimson)
+                Glyph(verification.intact ? .badgeCheck : .warningHexagon, size: 15, line: 1.5)
+                    .foregroundStyle(verification.intact ? Theme.good : Theme.caution)
                     .accessibilityHidden(true)
                 Text(verbatim: ActivityListing.verificationLine(verification))
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(verification.intact ? Theme.textPrimary : Theme.crimson)
+                    .foregroundStyle(verification.intact ? Theme.good : Theme.caution)
                     .lineLimit(2)
             } else {
                 ProgressView().controlSize(.small)
@@ -216,14 +216,18 @@ struct ActivityPage: View {
             }
             Spacer(minLength: 8)
         }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 34)
+        .background(
+            verification == nil ? Theme.wellBg : (broken ? Theme.cautionSoft : Theme.goodSoft),
+            in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
+                .strokeBorder(broken ? Theme.cautionLine : .clear, lineWidth: 1)
+        )
         .padding(.horizontal, 24)
-        .padding(.vertical, 9)
-        .background(verificationBackground)
-    }
-
-    private var verificationBackground: Color {
-        guard let verification else { return Theme.listBg }
-        return verification.intact ? Theme.emeraldSoft.opacity(0.6) : Theme.crimsonSoft
+        .padding(.bottom, 10)
     }
 
     private var logTable: some View {
@@ -237,13 +241,12 @@ struct ActivityPage: View {
                 Text("WHAT").frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.system(size: 10.5, weight: .semibold))
-            .tracking(0.6)
+            .tracking(0.75)
             .foregroundStyle(Theme.textTertiary)
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
-            .background(Theme.listBg)
 
-            Hairline(color: Theme.subtleDivider)
+            Hairline(inset: 24)
 
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -291,8 +294,8 @@ private struct ActivityTableRow: View {
 
                 Chip(
                     text: ActivityListing.title(row.outcome),
-                    symbol: ActivityListing.symbol(row.outcome),
-                    tint: outcomeTint(row.outcome)
+                    icon: ActivityListing.icon(row.outcome),
+                    tone: ActivityListing.tone(row.outcome)
                 )
                 .frame(width: 96, alignment: .leading)
 
@@ -323,8 +326,8 @@ private struct ActivityTableRow: View {
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Theme.textPrimary)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        .padding(.vertical, 2)
+                        .background(Theme.searchWellBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .fixedSize()
                     if !row.what.isEmpty {
                         Text(verbatim: row.what)
@@ -344,16 +347,6 @@ private struct ActivityTableRow: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
     }
-
-    private func outcomeTint(_ outcome: AuditEntry.Outcome) -> Color {
-        switch outcome {
-        case .approved: return Theme.emerald
-        case .allowed: return Theme.accent
-        case .changed: return Theme.textSecondary
-        case .denied: return Theme.crimson
-        case .failed: return Theme.amber
-        }
-    }
 }
 
 /// One entry of the log in full.
@@ -372,8 +365,8 @@ struct ActivityDetail: View {
                     title("Outcome")
                     Chip(
                         text: ActivityListing.title(row.outcome),
-                        symbol: ActivityListing.symbol(row.outcome),
-                        tint: outcomeTint(row.outcome)
+                        icon: ActivityListing.icon(row.outcome),
+                        tone: ActivityListing.tone(row.outcome)
                     )
                 }
                 line("Operation", row.operation, monospaced: true)
@@ -409,16 +402,6 @@ struct ActivityDetail: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-
-    private func outcomeTint(_ outcome: AuditEntry.Outcome) -> Color {
-        switch outcome {
-        case .approved: return Theme.emerald
-        case .allowed: return Theme.accent
-        case .changed: return Theme.textSecondary
-        case .denied: return Theme.crimson
-        case .failed: return Theme.amber
-        }
-    }
 }
 
 // MARK: Rules
@@ -440,25 +423,20 @@ struct RulesPage: View {
             ) {
                 EmptyView()
             }
-            Hairline()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     // Calm explanatory callout
-                    HStack(alignment: .top, spacing: 11) {
-                        IconBadge(symbol: "hand.raised.fill", tint: Theme.accent, size: 30, iconSize: 13)
+                    HStack(alignment: .center, spacing: 12) {
+                        IconBadge(icon: .taskList, tone: .accent, size: 34, iconSize: 17)
                         Text("Global rules block requests, force confirmation, or rate-limit traffic across every record. They can only restrict access, never widen it.")
                             .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.textSecondary)
+                            .foregroundStyle(Theme.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(14)
+                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.cardBg, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
-                            .strokeBorder(Theme.cardBorder, lineWidth: 1)
-                    )
+                    .background(Theme.accentSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
 
                     // Active rules
                     VStack(alignment: .leading, spacing: 0) {
@@ -471,13 +449,13 @@ struct RulesPage: View {
                                     .padding(14)
                             } else {
                                 ForEach(Array(store.rules.enumerated()), id: \.element.id) { index, rule in
-                                    if index > 0 { Hairline(color: Theme.subtleDivider) }
+                                    if index > 0 { Hairline() }
                                     HStack(spacing: 12) {
                                         VStack(alignment: .leading, spacing: 4) {
                                             RuleSyntaxLine(summary: Shown.line(rule.rule.summary, limit: 600))
                                             Text(verbatim: rule.host == "*" ? "on every host" : "on \(Shown.line(rule.host, limit: 200))")
                                                 .font(.system(size: 11.5, design: .monospaced))
-                                                .foregroundStyle(Theme.textTertiary)
+                                                .foregroundStyle(Theme.textSecondary)
                                         }
                                         Spacer(minLength: 8)
                                         Button("Remove…") { removing = rule }
@@ -543,11 +521,7 @@ struct RulesPage: View {
                                                 .foregroundStyle(Theme.textSecondary)
                                                 .padding(.horizontal, 7)
                                                 .padding(.vertical, 3)
-                                                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                        .strokeBorder(Theme.subtleDivider, lineWidth: 1)
-                                                )
+                                                .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -568,8 +542,9 @@ struct RulesPage: View {
                         }
                     }
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
+                .padding(.horizontal, 24)
+                .padding(.top, 6)
+                .padding(.bottom, 22)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -629,10 +604,9 @@ struct SettingsPage: View {
             PageHeader(title: "Settings", subtitle: "Vault defaults, shortcut, and agent setup") {
                 EmptyView()
             }
-            Hairline()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     // Approvals duration
                     VStack(alignment: .leading, spacing: 0) {
                         CredValetSectionHeader(title: "Approvals")
@@ -641,10 +615,10 @@ struct SettingsPage: View {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("“Allow for a while” lasts")
-                                            .font(.system(size: 13, weight: .medium))
+                                            .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(Theme.textPrimary)
                                         Text("Existing approvals keep the duration they were granted with.")
-                                            .font(.system(size: 11.5))
+                                            .font(.system(size: 12))
                                             .foregroundStyle(Theme.textSecondary)
                                     }
                                     Spacer(minLength: 10)
@@ -672,10 +646,10 @@ struct SettingsPage: View {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Open Quick Search")
-                                            .font(.system(size: 13, weight: .medium))
+                                            .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(Theme.textPrimary)
                                         Text("Works from any app. Needs Command, Control, or Option.")
-                                            .font(.system(size: 11.5))
+                                            .font(.system(size: 12))
                                             .foregroundStyle(Theme.textSecondary)
                                     }
                                     Spacer(minLength: 10)
@@ -691,14 +665,14 @@ struct SettingsPage: View {
                                         Keycap(text: hotkey.display, fontSize: 12.5)
                                             .accessibilityLabel(hotkey.spokenDisplay)
                                     } else {
-                                        Chip(text: "Off", tint: Theme.textTertiary)
+                                        Chip(text: "Off")
                                     }
 
                                     Button(isRecording ? "Cancel" : "Change…") { toggleRecording() }
                                         .credValetButton(.secondary, size: .compact)
                                 }
 
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
 
                                 HStack(spacing: 8) {
                                     Spacer()
@@ -731,7 +705,7 @@ struct SettingsPage: View {
                                 CopyableLine(text: "\(Brand.cli) setup", what: "command", promptPrefix: "$")
 
                                 if let install = Self.installCommand {
-                                    Hairline(color: Theme.subtleDivider)
+                                    Hairline()
                                     Text("Link the bundled \(Brand.cli) CLI onto your PATH:")
                                         .font(.system(size: 12))
                                         .foregroundStyle(Theme.textSecondary)
@@ -748,42 +722,43 @@ struct SettingsPage: View {
                             CredValetCard {
                                 diagnosticRow("Vault folder", status.home)
                                 if let paths = store.paths {
-                                    Hairline(color: Theme.subtleDivider)
+                                    Hairline()
                                     diagnosticRow("Client socket", paths.socket.path)
                                 }
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 diagnosticRow(
                                     "SSH agent socket",
                                     status.sshAgentSocket ?? "Not running",
-                                    statusDot: status.sshAgentSocket != nil ? Theme.emerald : Theme.textTertiary
+                                    statusDot: status.sshAgentSocket != nil ? Theme.goodMark : Theme.textTertiary
                                 )
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 diagnosticRow(
                                     "Proxy",
                                     status.proxyPort.map { "127.0.0.1:\($0)" } ?? "Not running",
-                                    statusDot: status.proxyPort != nil ? Theme.emerald : Theme.textTertiary
+                                    statusDot: status.proxyPort != nil ? Theme.goodMark : Theme.textTertiary
                                 )
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 diagnosticRow(
                                     "Master key",
                                     status.keyProvider == "keychain"
                                         ? "macOS Keychain"
                                         : "File next to vault (not safe)",
-                                    statusDot: status.keyProvider == "keychain" ? Theme.emerald : Theme.amber
+                                    statusDot: status.keyProvider == "keychain" ? Theme.goodMark : Theme.warn
                                 )
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 diagnosticRow(
                                     "Approvals",
                                     status.approver == "app" ? "Answered in app" : status.approver
                                 )
-                                Hairline(color: Theme.subtleDivider)
+                                Hairline()
                                 diagnosticRow("Version", "\(status.version) (pid \(status.processID))")
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
+                .padding(.horizontal, 24)
+                .padding(.top, 6)
+                .padding(.bottom, 22)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -797,14 +772,14 @@ struct SettingsPage: View {
     private func diagnosticRow(_ title: String, _ value: String, statusDot: Color? = nil) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Text(verbatim: title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
             Spacer(minLength: 16)
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 if let statusDot {
                     Circle()
                         .fill(statusDot)
-                        .frame(width: 6.5, height: 6.5)
+                        .frame(width: 7, height: 7)
                 }
                 Text(verbatim: value)
                     .font(.system(size: 12, design: .monospaced))

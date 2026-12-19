@@ -55,12 +55,9 @@ final class WindowPictures: XCTestCase {
                 records: [try Ref("myapp/stripe")], rememberable: true, duration: 4 * 3600, handsOver: true))
         }
         await eventually("the request reaches the panel") { center.current != nil }
-        for dark in [false, true] {
-            try await draw(
-                ApprovalRootView(center: center, options: store.options), size: Self.panel,
-                to: "approval-panel", dark: dark, frameless: true,
-                settle: Self.armed, in: folder)
-        }
+        try await draw(
+            ApprovalRootView(center: center, options: store.options), size: Self.panel,
+            to: "approval-panel", frameless: true, settle: Self.armed, in: folder)
         center.denyShown()
         _ = try await asking.value
 
@@ -93,13 +90,11 @@ final class WindowPictures: XCTestCase {
         _ = await prompting.value
 
         // The main window, page by page.
-        for dark in [false, true] {
-            let navigation = MainNavigation()
-            navigation.show(try Ref("myapp/stripe"))
-            try await draw(
-                MainView(store: store, navigation: navigation, hotkeys: hotkeys), size: Self.main,
-                to: "records", dark: dark, mainWindow: true, in: folder)
-        }
+        let records = MainNavigation()
+        records.show(try Ref("myapp/stripe"))
+        try await draw(
+            MainView(store: store, navigation: records, hotkeys: hotkeys), size: Self.main,
+            to: "records", mainWindow: true, in: folder)
         for (section, name) in [
             (MainSection.approvals, "approvals"), (.activity, "activity"), (.rules, "rules"), (.settings, "settings"),
         ] {
@@ -140,25 +135,21 @@ final class WindowPictures: XCTestCase {
             size: NSSize(width: 580, height: 660), to: "add-record", in: folder)
 
         // Search and copy: under the menu bar, and in the panel the
-        // shortcut opens. Neither paints a background. On screen the
-        // system's material is behind them; here it is the window's own
-        // plain colour, which is close to it.
+        // shortcut opens.
         await eventually("the uses are read from the log") { !store.recentlyUsed.isEmpty }
         let quick = QuickAccessModel(search: { store.search($0) }, recent: { store.recentlyUsed })
         quick.opened()
         let menuBar = NSSize(
             width: QuickAccessStyle.menuBar.width,
-            height: 44 + 37 + QuickAccessLayout.menuListHeight(
+            height: 44 + 43 + QuickAccessLayout.menuListHeight(
                 records: store.records.count, listsRecent: quick.listsRecent) + 42)
         let palette = NSSize(width: QuickAccessStyle.palette.width, height: 430)
-        for dark in [false, true] {
-            try await draw(
-                QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
-                size: menuBar, to: "quick-access", dark: dark, frameless: true, in: folder)
-            try await draw(
-                QuickAccessView(store: store, model: quick, style: .palette, onClose: {}, onOpen: { _ in }),
-                size: palette, to: "quick-access-palette", dark: dark, frameless: true, in: folder)
-        }
+        try await draw(
+            QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
+            size: menuBar, to: "quick-access", frameless: true, in: folder)
+        try await draw(
+            QuickAccessView(store: store, model: quick, style: .palette, onClose: {}, onOpen: { _ in }),
+            size: palette, to: "quick-access-palette", frameless: true, in: folder)
         // The panel starts over each time it comes up, so the search is
         // typed once it is there.
         try await draw(
@@ -185,6 +176,24 @@ final class WindowPictures: XCTestCase {
                 message: "another credvalet daemon is already serving \(vault.home.path)", home: vault.home.path,
                 options: LaunchOptions()),
             size: NSSize(width: 520, height: 270), to: "startup-failure", mainWindow: true, in: folder)
+
+        // The item in the menu bar in each of its states, on a light and
+        // on a dark bar: the system colours the pictures, as it does here.
+        let states = [MenuBarIcon.key, MenuBarIcon.waiting, MenuBarIcon.done, MenuBarIcon.failed, MenuBarIcon.warning]
+        try await draw(
+            VStack(spacing: 0) {
+                ForEach([false, true], id: \.self) { dark in
+                    HStack(spacing: 18) {
+                        ForEach(Array(states.enumerated()), id: \.offset) { state in
+                            Image(nsImage: state.element).renderingMode(.template)
+                        }
+                    }
+                    .foregroundStyle(dark ? Color.white : Color.black)
+                    .frame(width: 220, height: 28)
+                    .background(dark ? Color(white: 0.16) : Color(white: 0.93))
+                }
+            },
+            size: NSSize(width: 220, height: 56), to: "menu-bar-icons", frameless: true, in: folder)
 
         let drawn = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") }
         print("Drew \(drawn.count) pictures into \(folder.path)")
@@ -234,7 +243,7 @@ final class WindowPictures: XCTestCase {
     /// Puts a view into a window that is never shown, lets it settle, and
     /// writes what the window would look like to `<name>.png`.
     private func draw<Content: View>(
-        _ view: Content, size: NSSize, title: String? = nil, to name: String, dark: Bool = false,
+        _ view: Content, size: NSSize, title: String? = nil, to name: String,
         mainWindow: Bool = false, frameless: Bool = false, settle: Duration = .milliseconds(700),
         then act: (() -> Void)? = nil, in folder: URL
     ) async throws {
@@ -250,7 +259,9 @@ final class WindowPictures: XCTestCase {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        // As the app does for every window it opens: light, whatever the
+        // Mac is set to.
+        window.appearance = Theme.appearance
         window.title = title ?? Brand.displayName
         if mainWindow || frameless {
             window.titleVisibility = .hidden
@@ -284,6 +295,6 @@ final class WindowPictures: XCTestCase {
         let bitmap = try XCTUnwrap(whole.bitmapImageRepForCachingDisplay(in: whole.bounds))
         whole.cacheDisplay(in: whole.bounds, to: bitmap)
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: folder.appendingPathComponent(name + (dark ? "-dark" : "") + ".png"))
+        try png.write(to: folder.appendingPathComponent(name + ".png"))
     }
 }

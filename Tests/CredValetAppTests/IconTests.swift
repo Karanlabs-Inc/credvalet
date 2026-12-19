@@ -1,4 +1,5 @@
 import AppKit
+import CredValetCore
 import SwiftUI
 import XCTest
 @testable import CredValetApp
@@ -51,5 +52,12 @@ final class IconTests: XCTestCase {
         let image = Icon.key.template(size: 18, line: 1.5)
         XCTAssertTrue(image.isTemplate)
         XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
+    }
+
+    func testEveryKindAndEveryLevelHasItsOwnIcon() {
+        let kinds = RecordKind.allCases
+        XCTAssertEqual(Set(kinds.map(\.icon)).count, kinds.count)
+        let levels: [SecurityLevel] = [.open, .standard, .strict, .offLimits]
+        XCTAssertEqual(Set(levels.map(LevelInfo.icon)).count, levels.count)
     }
 }
