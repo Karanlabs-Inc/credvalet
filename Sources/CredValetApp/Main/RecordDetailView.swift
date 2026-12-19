@@ -100,6 +100,7 @@ struct RecordDetailView: View {
                     fieldsSection
                     destinationSection
                     policySection
+                    lifetimeSection
 
                     if !record.rules.isEmpty {
                         rulesSection
@@ -202,6 +203,12 @@ struct RecordDetailView: View {
                     }
                     ForEach(record.tags.prefix(6), id: \.self) { tag in
                         Chip(text: Shown.line(tag, limit: 40), icon: .label)
+                    }
+                    // A date that has passed or is near is said up here,
+                    // where it is seen without scrolling.
+                    if let mark = KeyDates.mark(for: record) {
+                        Chip(text: mark.chip, icon: mark.icon, tone: mark.tone)
+                            .help(mark.help)
                     }
                 }
                 .padding(.top, 10)
@@ -349,6 +356,25 @@ struct RecordDetailView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
+                }
+            }
+        }
+    }
+
+    private var lifetimeSection: some View {
+        let expiry = KeyDates.expiry(of: record)
+        let lastUse = KeyDates.lastUse(of: record)
+        return VStack(alignment: .leading, spacing: 0) {
+            CredValetSectionHeader(title: "Lifetime")
+            CredValetCard {
+                policyRow(title: "Expires", explanation: expiry.explanation) {
+                    Chip(text: expiry.chip, icon: expiry.tone == .danger ? .warningTriangle : .hourglass, tone: expiry.tone)
+                }
+
+                Hairline()
+
+                policyRow(title: "Last used", explanation: lastUse.explanation) {
+                    Chip(text: lastUse.chip, icon: .clockRotateRight, tone: lastUse.tone)
                 }
             }
         }
@@ -700,8 +726,13 @@ struct ReplaceSecretSheet: View {
     let field: FieldInfo
 
     @State private var text = ""
+    @State private var expires = ""
     @State private var problem: String?
     @State private var clipboardHasText = false
+
+    /// The record's date is about this value, so a new value needs a new
+    /// date or has none.
+    private var datesTheRecord: Bool { KeyDates.isMainSecret(field.name, of: record) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -728,6 +759,27 @@ struct ReplaceSecretSheet: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 13, design: .monospaced))
                         .onSubmit(save)
+                }
+
+                if datesTheRecord {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("When the new value expires")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                        CredValetFieldBox {
+                            TextField("", text: $expires, prompt: Text("never").foregroundStyle(Theme.textTertiary))
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .onSubmit(save)
+                        }
+                        .frame(width: 170)
+                        Text(verbatim: record.expiresAt == nil
+                            ? KeyDates.fieldHint
+                            : "The date noted now, \(KeyDates.field(record.expiresAt)), was the old value's and goes with it. \(KeyDates.fieldHint)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 ProblemText(message: problem)
@@ -774,9 +826,19 @@ struct ReplaceSecretSheet: View {
     /// fingerprint or the password that they are the one replacing it.
     private func put(_ input: SecretInput) {
         problem = nil
+        let typed = expires.trimmingCharacters(in: .whitespacesAndNewlines)
+        var expiresAt: Date?
+        if datesTheRecord, !typed.isEmpty {
+            do {
+                expiresAt = try Lifecycle.parseExpiry(typed)
+            } catch {
+                problem = CredValetError.wrap(error).message
+                return
+            }
+        }
         Task {
             do {
-                try await store.setSecret(record.ref, input)
+                try await store.setSecret(record.ref, input, expiresAt: expiresAt)
                 text = ""
                 dismiss()
             } catch {

@@ -195,8 +195,8 @@ final class AppStore {
         try await change { try await $0.remove(ref) }
     }
 
-    func setSecret(_ ref: Ref, _ secret: SecretInput) async throws {
-        try await change { _ = try await $0.setSecret(ref, secret) }
+    func setSecret(_ ref: Ref, _ secret: SecretInput, expiresAt: Date? = nil) async throws {
+        try await change { _ = try await $0.setSecret(ref, secret, expiresAt: expiresAt) }
     }
 
     // MARK: Values

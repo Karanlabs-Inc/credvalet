@@ -55,6 +55,8 @@ struct AddRecordForm: Equatable {
     var writeOnce = false
     var title = ""
     var notes = ""
+    /// When the secret ends, as a day or a time from now. Empty for never.
+    var expires = ""
     var fields: [PlainFieldDraft] = []
     var valueSource: ValueSource = .typed
     /// The typed value. Never shown: the view puts it in a secure field.
@@ -280,6 +282,7 @@ struct AddRecordForm: Equatable {
             throw CredValetError.invalid("'\(kind.primarySecretName)' is the name of the secret itself. Give the plain field another name.")
         }
 
+        let expiresAt = try FormParsing.nonEmpty(expires).map { try Lifecycle.parseExpiry($0) }
         let draft = RecordDraft(
             ref: ref, kind: kind, title: FormParsing.nonEmpty(title),
             service: service?.id ?? custom,
@@ -287,7 +290,8 @@ struct AddRecordForm: Equatable {
             // Always sent, even when empty: an absent list would let the
             // daemon pick hosts from the name on its own.
             hosts: hosts, auth: recipe, envName: generating ? nil : envName, level: level,
-            writeOnce: writeOnce, allowEnvironment: allowEnvironment, notes: FormParsing.nonEmpty(notes))
+            writeOnce: writeOnce, allowEnvironment: allowEnvironment, notes: FormParsing.nonEmpty(notes),
+            expiresAt: expiresAt)
         return Submission(draft: draft, secrets: secrets)
     }
 }

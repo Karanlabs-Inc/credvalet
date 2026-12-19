@@ -25,6 +25,8 @@ struct RecordEditDraft: Equatable {
     /// One rule per line, in the short form.
     var rules: String
     var notes: String
+    /// When the secret ends, as a day or a time from now. Empty for never.
+    var expires: String
     var fields: [PlainFieldDraft]
 
     init(_ record: RecordInfo) {
@@ -42,6 +44,7 @@ struct RecordEditDraft: Equatable {
         writeOnce = record.writeOnce
         rules = record.rules.map(\.summary).joined(separator: "\n")
         notes = record.notes ?? ""
+        expires = KeyDates.field(record.expiresAt)
         fields = record.fields.filter { !$0.secret }.map { PlainFieldDraft(name: $0.name, value: $0.value ?? "") }
     }
 
@@ -77,6 +80,17 @@ struct RecordEditDraft: Equatable {
         if let envName = text(self.envName, record.envName) {
             if !envName.isEmpty { try Record.validateEnvironmentName(envName) }
             changes.envName = envName
+        }
+
+        // Compared as it is shown, so that a date nobody touched is not
+        // sent back with its time of day cut off.
+        let expires = self.expires.trimmingCharacters(in: .whitespacesAndNewlines)
+        if expires != KeyDates.field(record.expiresAt) {
+            if expires.isEmpty {
+                changes.clearExpiry = true
+            } else {
+                changes.expiresAt = try Lifecycle.parseExpiry(expires)
+            }
         }
 
         let tags = FormParsing.tags(self.tags)
