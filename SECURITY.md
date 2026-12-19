@@ -116,6 +116,11 @@ form the filter does not know. The approval prompt says so in as many
 words. If a key must never be exposed this way, add it with `--no-env`. It
 can then only be used through `credvalet http` and the proxy.
 
+An MCP server that `credvalet mcp-keys` moved is started this way. Its key
+is out of the agent's settings file and each start is asked about and
+logged, and that is all: the server has the key for as long as it runs,
+and it is a program somebody else wrote.
+
 ## What an approval means
 
 - **An approved use can be a bad use.** An agent that may call an API with
@@ -304,10 +309,38 @@ not been proven yet.
   vault folder. The copies are plain files and stay until you delete them.
   If a settings file held a secret, a key in an `env` block for instance,
   so does its copy.
+- `credvalet mcp-keys` takes a key out of the file an agent lists its MCP
+  servers in. It does not take it out of the past: Claude Code keeps
+  copies of its file, a project's `.mcp.json` has a history in its
+  repository, and a key that sat in plain text may have been read already.
+  Replace such a key. The command says where copies may be, and does not
+  delete them.
+- It finds a key by the name of its variable and by the formats it knows.
+  A key with a plain name and an unknown shape is not found. A key in a
+  header of a remote server or in a server's arguments is pointed out and
+  left where it is, and Codex's file is not written: you get the lines to
+  change.
+- The server list is the agent's file. An agent can put the old command
+  back, though not the key: that is in the vault.
 - The paste guard catches a key pasted by mistake, in the formats it
   knows. It lets the message through if the hook fails, it can be overruled
   with a word, and the agent may have written the message to its history
   before the hook ran. It is a seat belt, not part of the vault.
+
+**Dates**
+
+- The expiry date of a record is what somebody typed. Nothing is refused
+  because of it, and a key past its date is handed out like any other.
+  `credvalet review` and the app point at it. That is all.
+- The time of the last use is kept in the vault and is shown to whoever
+  may see the record, an agent included. On disk it may be up to an hour
+  behind. Uses from before this was kept are filled in from the audit log,
+  once.
+- `credvalet test` sends the key to its own service, in one request that
+  only reads. It is a use like any other: the level, the rules and the log
+  apply. What it reports is what the service answered at that moment. For
+  a service credvalet knows no such request for, the URL you name is asked
+  with `GET`, and only on the record's own hosts.
 
 ## Design
 
