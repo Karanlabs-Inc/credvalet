@@ -295,11 +295,12 @@ public struct AgentSetup: Sendable {
 
     private func rules(_ agent: Agent, remove: Bool, run: inout Run) -> [Outcome] {
         let files = locations.instructionFiles(agent)
-        func damaged(_ file: URL) -> Outcome {
-            Outcome(
-                agent: agent, part: .rules, status: .manual,
-                summary: "\(locations.shown(file)) has the start of \(Brand.cli)'s passage but not its end. Remove that line, then run setup again.",
-                details: [])
+        /// The file's markers do not say where the passage is. It is
+        /// left as it is, and the person is told what to put right.
+        func damaged(_ file: URL, _ problem: Error) -> Outcome {
+            let description = (problem as? InstructionBlock.Damaged)?.description
+                ?? "could not be read for \(Brand.cli)'s passage, and was left alone."
+            return Outcome(agent: agent, part: .rules, status: .manual, summary: "\(locations.shown(file)) \(description)", details: [])
         }
         if remove {
             // From every file it could be in: the one Codex reads may have
@@ -312,7 +313,7 @@ public struct AgentSetup: Sendable {
                         guard let result = try InstructionBlock.remove(from: text) else { return .same }
                         return result.contains(where: { !$0.isWhitespace }) ? .write(result) : .delete(orLeave: "")
                     } catch {
-                        return .refuse(damaged(file))
+                        return .refuse(damaged(file, error))
                     }
                 }
                 // One line for the file that had nothing in it is enough.
@@ -328,7 +329,7 @@ public struct AgentSetup: Sendable {
                     guard let result = try InstructionBlock.install(AgentRules.block, in: text) else { return .same }
                     return .write(result)
                 } catch {
-                    return .refuse(damaged(file))
+                    return .refuse(damaged(file, error))
                 }
             },
         ]

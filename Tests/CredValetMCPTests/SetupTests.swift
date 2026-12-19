@@ -664,6 +664,125 @@ final class SetupTests: XCTestCase {
         }
     }
 
+    func testAMarkerThatIsQuotedIsNoMarker() throws {
+        let block = AgentRules.block
+        let start = "<!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->"
+        let end = "<!-- credvalet:end -->"
+        let older = "<!-- credvalet:start: an older wording -->\nUse credvalet.\n\(end)"
+
+        // A file that explains the marker in a code block, above the
+        // passage itself. Everything from the quoted line to the real end
+        // was taken for the passage: replaced by setup, deleted by --remove.
+        let explained = "# How this file works\n\n```md\n\(start)\n```\n\nNever force-push.\n\n"
+        try machine.write(explained + older + "\n\n# After\n", to: ".claude/CLAUDE.md")
+        var report = machine.setup().apply(agents: [.claude], parts: [.rules])
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .changed)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), explained + block + "\n\n# After\n")
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.rules]), .claude, .rules).status, .unchanged)
+        report = machine.setup().apply(agents: [.claude], parts: [.rules], remove: true)
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .changed)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), "# How this file works\n\n```md\n\(start)\n```\n\nNever force-push.\n\n# After\n")
+
+        // An example of the whole passage in a code block, and no passage:
+        // the example was replaced, or deleted.
+        let example = "# Notes\n\n~~~\n\(start)\nwhat setup writes\n\(end)\n~~~\n"
+        try machine.write(example, to: ".claude/CLAUDE.md")
+        report = machine.setup().apply(agents: [.claude], parts: [.rules], remove: true)
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .unchanged)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), example)
+        report = machine.setup().apply(agents: [.claude], parts: [.rules])
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .changed)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), example + "\n" + block + "\n")
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.rules]), .claude, .rules).status, .unchanged)
+        _ = machine.setup().apply(agents: [.claude], parts: [.rules], remove: true)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), example)
+
+        // A code block inside a longer one, and one that is called something.
+        let nested = "````markdown\n```\n\(start)\n```\n\(end)\n````\n"
+        XCTAssertNil(try InstructionBlock.remove(from: nested))
+        XCTAssertEqual(try InstructionBlock.install(block, in: nested), nested + "\n" + block + "\n")
+        XCTAssertEqual(try InstructionBlock.remove(from: nested + "\n" + block + "\n"), nested)
+        // Three backticks with code after them on the line open nothing.
+        XCTAssertEqual(try InstructionBlock.remove(from: "```x``` is code\n\(older)\n"), "```x``` is code\n")
+
+        // In the middle of a sentence, or with words after it, it is no marker either.
+        for line in ["The line \(start) begins it.", "\(start) begins it.", "<!-- credvalet:started -->", "<!-- credvalet:start: a --> <!-- b -->"] {
+            XCTAssertFalse(InstructionBlock.isStart(line), line)
+            XCTAssertNil(try InstructionBlock.remove(from: "a\n\(line)\nmine\n\(end)\n"), line)
+        }
+        // The same for the line that ends it: this passage has no end.
+        XCTAssertThrowsError(try InstructionBlock.remove(from: "a\n\(start)\nmine\nThe end is \(end)\n\(end) and more\n```\n\(end)\n```\n")) {
+            XCTAssertEqual($0 as? InstructionBlock.Damaged, .noEnd)
+        }
+        for line in [start, "<!-- credvalet:start -->", "<!-- credvalet:start: old -->"] {
+            XCTAssertTrue(InstructionBlock.isStart(line), line)
+        }
+    }
+
+    func testMarkersThatDoNotMakeOnePassageAreNotGuessedAt() throws {
+        let block = AgentRules.block
+        let start = "<!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->"
+        let end = "<!-- credvalet:end -->"
+        let older = "<!-- credvalet:start: an older wording -->\nUse credvalet.\n\(end)"
+
+        // Two passages, as after a merge of two copies of the file. The
+        // first was brought up to date and the second left as it was, for
+        // ever; --remove took one and left the other.
+        let twice = "# Mine\n\n\(older)\n\nBetween them.\n\n\(block)\n"
+        try machine.write(twice, to: ".claude/CLAUDE.md")
+        for remove in [false, true] {
+            let report = machine.setup().apply(agents: [.claude], parts: [.rules], remove: remove)
+            XCTAssertEqual(report.outcomes.map(\.status), [.manual])
+            XCTAssertEqual(
+                report.outcomes.first?.summary,
+                "~/.claude/CLAUDE.md has more than one start or end of credvalet's passage, and credvalet cannot tell which belong together. "
+                    + "Take out all of them but one passage, then run setup again.")
+            XCTAssertEqual(machine.read(".claude/CLAUDE.md"), twice)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: machine.backups.path))
+        }
+
+        func assertRefused(_ text: String, _ problem: InstructionBlock.Damaged, adding: Bool = true, removing: Bool = true, line: UInt = #line) {
+            if adding {
+                XCTAssertThrowsError(try InstructionBlock.install(block, in: text), line: line) { XCTAssertEqual($0 as? InstructionBlock.Damaged, problem, line: line) }
+            }
+            if removing {
+                XCTAssertThrowsError(try InstructionBlock.remove(from: text), line: line) { XCTAssertEqual($0 as? InstructionBlock.Damaged, problem, line: line) }
+            }
+        }
+        assertRefused("\(start)\na\n\(start)\nb\n\(end)\n", .several)
+        assertRefused("\(start)\na\n\(end)\nmine\n\(end)\n", .several)
+        assertRefused("\(end)\nmine\n\(start)\nb\n\(end)\n", .several)
+        assertRefused("a\n\(start)\nno end\n", .noEnd)
+        assertRefused("\(end)\nmine\n\(start)\n", .outOfOrder)
+        // An end with no start is somebody's own line. There is nothing
+        // to take out, but a passage after it would make two ends.
+        assertRefused("a\n\(end)\n", .noStart, removing: false)
+        XCTAssertNil(try InstructionBlock.remove(from: "a\n\(end)\n"))
+
+        // A code block that is never closed: the rest of the file is code.
+        assertRefused("a\n```\n\(older)\n", .openCodeBlock)
+        assertRefused("a\n```\ncode\n", .openCodeBlock, removing: false)
+        XCTAssertNil(try InstructionBlock.remove(from: "a\n```\ncode\n"))
+        // The passage stands before it, whole: that much is certain.
+        XCTAssertEqual(try InstructionBlock.install(block, in: "\(older)\n\n```\ncode\n"), "\(block)\n\n```\ncode\n")
+        XCTAssertEqual(try InstructionBlock.remove(from: "a\n\(older)\n```\ncode\n"), "a\n```\ncode\n")
+
+        // Each is said in words a person can act on.
+        try machine.write("```\n\(older)\n", to: ".claude/CLAUDE.md")
+        XCTAssertEqual(
+            machine.setup().apply(agents: [.claude], parts: [.rules]).outcomes.first?.summary,
+            "~/.claude/CLAUDE.md has a code block that is opened (``` or ~~~) and never closed, so credvalet cannot tell what in it is text. Close it, then run setup again.")
+        try machine.write("\(end)\n\n\(start)\n", to: ".claude/CLAUDE.md")
+        XCTAssertEqual(
+            machine.setup().apply(agents: [.claude], parts: [.rules], remove: true).outcomes.first?.summary,
+            "~/.claude/CLAUDE.md has the end of credvalet's passage before its start. Remove both lines, then run setup again.")
+        try machine.write("mine\n\(end)\n", to: ".claude/CLAUDE.md")
+        XCTAssertEqual(
+            machine.setup().apply(agents: [.claude], parts: [.rules]).outcomes.first?.summary,
+            "~/.claude/CLAUDE.md has the end of credvalet's passage (`<!-- credvalet:end -->`) but not its start. Remove that line, then run setup again.")
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), "mine\n\(end)\n")
+    }
+
     func testAServerOfTheSameNameThatIsNotOursIsLeftAlone() throws {
         // Something else already goes by this name in each agent.
         try machine.write(#"{"mcpServers": {"credvalet": {"type": "stdio", "command": "uvx", "args": ["python-credvalet-mcp"]}}, "numStartups": 4}"#, to: ".claude.json")
