@@ -211,6 +211,7 @@ enum HookSettings {
         }
         var document = try JSONDocument(text)
         guard document.root.entries != nil else { throw ShapeError(description: "it does not hold a JSON object") }
+        try checkNames(in: document, event: event)
         let hooks: [JSONDocument.Step] = [.key("hooks")]
         let list = hooks + [.key(event)]
 
@@ -235,11 +236,38 @@ enum HookSettings {
         return document.text
     }
 
+    /// Refuses a file in which a name on the way to the hooks stands
+    /// twice in one object: two `hooks` members, for one.
+    ///
+    /// JSON allows that, and does not say which of the two counts. Most
+    /// programs take the last, and the reader here takes the first. A
+    /// change made to the one would be a change the agent never sees, and
+    /// a hook looked for in the one could be running from the other. So
+    /// the file is not one credvalet can read with certainty.
+    private static func checkNames(in document: JSONDocument, event: String) throws {
+        func once(_ name: String, in node: JSONNode, called title: String) throws {
+            guard (node.entries ?? []).filter({ $0.key == name }).count <= 1 else {
+                throw ShapeError(description: "\(title) is there more than once, and programs differ in which one they read")
+            }
+        }
+        try once("hooks", in: document.root, called: "its \"hooks\"")
+        guard let hooks = document.node(at: [.key("hooks")]) else { return }
+        try once(event, in: hooks, called: "its \"hooks.\(event)\"")
+        guard let groups = document.node(at: [.key("hooks"), .key(event)])?.elements else { return }
+        for group in groups {
+            try once("hooks", in: group, called: "the \"hooks\" of an entry in its \"hooks.\(event)\"")
+            for handler in group.entry("hooks")?.value.elements ?? [] {
+                try once("command", in: handler, called: "the \"command\" of a hook in its \"hooks.\(event)\"")
+            }
+        }
+    }
+
     /// The text without credvalet's handler under `event`, or nil if there was
     /// none. What the handler stood in goes with it if nothing else is in
     /// there: its group, the event, and `hooks` itself.
     static func remove(event: String, from text: String, isOurs: (String) -> Bool) throws -> String? {
         var document = try JSONDocument(text)
+        try checkNames(in: document, event: event)
         let hooks: [JSONDocument.Step] = [.key("hooks")]
         let list = hooks + [.key(event)]
         var changed = false

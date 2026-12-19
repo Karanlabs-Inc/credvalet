@@ -701,6 +701,57 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(machine.read(".gemini/settings.json"), commented)
     }
 
+    func testANameThatStandsTwiceIsNotGuessedAt() throws {
+        // JSON does not say which of two members of one name counts. An
+        // agent reads the last, and setup changed the first.
+        let ours = "/opt/credvalet/bin/credvalet hook paste-guard --agent claude"
+        let files: [(text: String, problem: String)] = [
+            (
+                "{\n  \"hooks\": {\"Stop\": []},\n  \"model\": \"opus\",\n  \"hooks\": {\"UserPromptSubmit\": []}\n}\n",
+                "its \"hooks\" is there more than once"),
+            (
+                "{\"hooks\": {\"UserPromptSubmit\": [], \"Stop\": [], \"UserPromptSubmit\": []}}",
+                "its \"hooks.UserPromptSubmit\" is there more than once"),
+            (
+                "{\"hooks\": {\"UserPromptSubmit\": [{\"hooks\": [], \"hooks\": [{\"type\": \"command\", \"command\": \"\(ours)\"}]}]}}",
+                "the \"hooks\" of an entry in its \"hooks.UserPromptSubmit\" is there more than once"),
+            (
+                "{\"hooks\": {\"UserPromptSubmit\": [{\"hooks\": [{\"command\": \"~/bin/log.sh\", \"type\": \"command\", \"command\": \"\(ours)\"}]}]}}",
+                "the \"command\" of a hook in its \"hooks.UserPromptSubmit\" is there more than once"),
+        ]
+        for (text, problem) in files {
+            try machine.write(text, to: ".claude/settings.json")
+            let report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard])
+            let added = try outcome(report, .claude, .pasteGuard)
+            XCTAssertEqual(added.status, .manual, problem)
+            XCTAssertEqual(
+                added.summary,
+                "~/.claude/settings.json was left alone: \(problem), and programs differ in which one they read. To add the hook yourself, merge this into it:")
+            // What to add is shown, as for any file that cannot be read with certainty.
+            XCTAssertEqual(
+                try JSON.parse(added.details.joined(separator: "\n"))["hooks"]?["UserPromptSubmit"]?.array?.first?["hooks"]?.array?.first?["command"],
+                .string(ours))
+            XCTAssertEqual(machine.read(".claude/settings.json"), text, problem)
+
+            let removal = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true)
+            XCTAssertEqual(removal.outcomes.map(\.status), [.manual], problem)
+            XCTAssertEqual(
+                removal.outcomes.first?.summary,
+                "~/.claude/settings.json was left alone: \(problem), and programs differ in which one they read.")
+            XCTAssertEqual(machine.read(".claude/settings.json"), text, problem)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: machine.backups.path))
+        }
+
+        // The same name in different objects is nothing unusual, and a
+        // name twice somewhere setup does not go is not its business.
+        let fine = "{\"env\": {\"A\": \"1\", \"A\": \"2\"}, \"hooks\": {\"Stop\": [{\"hooks\": [], \"hooks\": []}], \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/bin/log.sh\"}]}]}}"
+        try machine.write(fine, to: ".claude/settings.json")
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.pasteGuard]), .claude, .pasteGuard).status, .changed)
+        XCTAssertEqual(try hookCommands(".claude/settings.json", "UserPromptSubmit"), ["~/bin/log.sh", ours])
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true), .claude, .pasteGuard).status, .changed)
+        XCTAssertEqual(machine.read(".claude/settings.json"), fine)
+    }
+
     func testRulesThatLostTheirEndAreNotGuessedAt() throws {
         let damaged = "# Mine\n\n<!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->\n## Credentials\n\n# My own section, which must not be cut\n"
         try machine.write(damaged, to: ".claude/CLAUDE.md")
