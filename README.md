@@ -230,6 +230,9 @@ Claude Code
 Nothing was changed. Run it without --print to do this.
 ```
 
+Only what changes is shown. What is in your files already is not repeated:
+where a change touches part of a line, `…` stands for the rest of that line.
+
 A file credvalet changes is copied first, into `backups` in the vault folder,
 and changed in one place only. A file credvalet cannot read with certainty is
 left alone, and you are shown what to add by hand. Registering the MCP

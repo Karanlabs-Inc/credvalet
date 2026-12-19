@@ -884,6 +884,117 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(AgentSetup.difference(from: "", to: "\tx\u{1B}[2J\n"), ["+     x\\u{1B}[2J"])
     }
 
+    func testOfALineThatStaysOnlyWhatChangesIsShown() {
+        // Made up, and put together here so that no scanner takes them for real ones.
+        let token = "ghp_" + String(repeating: "F4k3", count: 9)
+        let line = "{\"env\": {\"GITHUB_TOKEN\": \"\(token)\"}"
+
+        // Something joins the members of a line: the line is not repeated.
+        XCTAssertEqual(AgentSetup.difference(from: line + "}\n", to: line + ", \"b\": [1]}\n"), ["+ …, \"b\": [1]…"])
+        // The last member of an object gets a comma, and new lines follow.
+        XCTAssertEqual(
+            AgentSetup.difference(from: "{\n  \"a\": \"\(token)\"\n}\n", to: "{\n  \"a\": \"\(token)\",\n  \"b\": {\n    \"c\": 1\n  }\n}\n"),
+            ["+ …,", "+   \"b\": {", "+     \"c\": 1", "+   }"])
+        // Something leaves a line.
+        XCTAssertEqual(AgentSetup.difference(from: line + ", \"b\": [1]}\n", to: line + "}\n"), ["- …, \"b\": [1]…"])
+        // One value in place of another is shown whole, and nothing around it.
+        XCTAssertEqual(
+            AgentSetup.difference(
+                from: "\(line), \"command\": \"/old/bin/credvalet hook\"}", to: "\(line), \"command\": \"/new/credvalet hook\"}"),
+            ["- …/old/bin/credvalet…", "+ …/new/credvalet…"])
+        // Indentation is shown as it is: it says nothing.
+        XCTAssertEqual(AgentSetup.difference(from: "a\n    x: 1\nb\n", to: "a\n    y: 22\nb\n"), ["-     x: 1", "+     y: 22"])
+        XCTAssertEqual(AgentSetup.difference(from: "a\r\n  x\r\nb\r\n", to: "a\r\n  x, y\r\nb\r\n"), ["+ …, y"])
+
+        // A line that goes is one the person had. What could be a secret in it is not shown.
+        let leaving = AgentSetup.difference(from: "a\nexport GITHUB_TOKEN=\(token)\nb\n", to: "a\nb\n")
+        XCTAssertEqual(leaving.count, 1)
+        XCTAssertFalse(leaving[0].contains(token), leaving[0])
+        XCTAssertTrue(leaving[0].hasPrefix("- export GITHUB_TOKEN="), leaving[0])
+        // Nor the longer values of an `env` object, whatever they look like.
+        let plain = "correct-horse-battery-staple"
+        XCTAssertEqual(
+            AgentSetup.masked("{\"env\": {\"A\": \"\(plain)\", \"B\": \"short\", \"C\": [\"\(plain)\"], \"D\": {\"E\": \"\(plain)\"}}, \"note\": \"\(plain)\"}"),
+            "{\"env\": {\"A\": \"…\", \"B\": \"short\", \"C\": [\"…\"], \"D\": {\"E\": \"…\"}}, \"note\": \"\(plain)\"}")
+        XCTAssertEqual(AgentSetup.masked("{\n  \"env\" : {\n    \"A\": \"\(plain)\\\"x\"\n  }\n}"), "{\n  \"env\" : {\n    \"A\": \"…\"\n  }\n}")
+        XCTAssertEqual(AgentSetup.masked("nothing of the kind"), "nothing of the kind")
+    }
+
+    func testWhatSetupShowsHasNoneOfThePersonsSecrets() throws {
+        // Made up, and put together here so that no scanner takes them for real ones.
+        let anthropic = "sk-ant-" + "api03-" + String(repeating: "Fake0", count: 19)
+        let github = "ghp_" + String(repeating: "F4k3", count: 9)
+        let password = "correct-horse-battery-staple"
+        let secrets = [anthropic, github, password]
+        func shown(_ report: AgentSetup.Report) -> String {
+            report.outcomes.flatMap { [$0.summary] + $0.details }.joined(separator: "\n")
+        }
+        func assertNoSecret(_ report: AgentSetup.Report, file: StaticString = #filePath, line: UInt = #line) {
+            let text = shown(report)
+            for secret in secrets { XCTAssertFalse(text.contains(secret), text, file: file, line: line) }
+            XCTAssertFalse(text.contains("sk-ant"), text, file: file, line: line)
+        }
+        let environment = "\"env\":{\"ANTHROPIC_API_KEY\":\"\(anthropic)\",\"GITHUB_TOKEN\":\"\(github)\",\"DB\":\"\(password)\"}"
+
+        // Settings on one line, as a program writes them. The hook joins
+        // that line, and the line was printed whole, before and after.
+        let oneLine = "{\(environment),\"model\":\"opus\"}"
+        try machine.write(oneLine, to: ".claude/settings.json")
+        var report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], dryRun: true)
+        var hook = try outcome(report, .claude, .pasteGuard)
+        XCTAssertEqual(hook.status, .changed)
+        assertNoSecret(report)
+        XCTAssertEqual(hook.details.count, 1, "\(hook.details)")
+        XCTAssertTrue(hook.details[0].hasPrefix("+ …, \"hooks\": {\"UserPromptSubmit\": "), hook.details[0])
+        XCTAssertTrue(hook.details[0].contains("/opt/credvalet/bin/credvalet hook paste-guard --agent claude"), hook.details[0])
+        XCTAssertTrue(hook.details[0].hasSuffix("…"), hook.details[0])
+        XCTAssertEqual(machine.read(".claude/settings.json"), oneLine)
+
+        // Settings a person wrote, with the secrets in the last member:
+        // that line gets a comma, and was printed for it.
+        let pretty = "{\n  \"model\": \"opus\",\n  \(environment)\n}\n"
+        try machine.write(pretty, to: ".claude/settings.json")
+        report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], dryRun: true)
+        hook = try outcome(report, .claude, .pasteGuard)
+        assertNoSecret(report)
+        XCTAssertEqual(Array(hook.details.prefix(3)), ["+ …,", "+   \"hooks\": {", "+     \"UserPromptSubmit\": ["])
+        XCTAssertTrue(hook.details.allSatisfy { $0.hasPrefix("+ ") }, "\(hook.details)")
+
+        // A rules file whose last line has no line break after it.
+        try machine.write("# Mine\n\nThe deploy token is \(github)", to: ".claude/CLAUDE.md")
+        report = machine.setup().apply(agents: [.claude], parts: [.rules], dryRun: true)
+        assertNoSecret(report)
+        XCTAssertTrue(try outcome(report, .claude, .rules).details.contains("+ ## Credentials: use credvalet"))
+
+        // The same when it is taken out again, and when the command has moved.
+        for settings in [oneLine, pretty] {
+            try machine.write(settings, to: ".claude/settings.json")
+            XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.pasteGuard]), .claude, .pasteGuard).status, .changed)
+
+            report = machine.setup(command: "/somewhere/else/credvalet").apply(agents: [.claude], parts: [.pasteGuard], dryRun: true)
+            assertNoSecret(report)
+            hook = try outcome(report, .claude, .pasteGuard)
+            XCTAssertTrue(hook.details.contains { $0.hasPrefix("- ") && $0.contains("/opt/credvalet/bin/credvalet") }, "\(hook.details)")
+            XCTAssertTrue(hook.details.contains { $0.hasPrefix("+ ") && $0.contains("/somewhere/else/credvalet") }, "\(hook.details)")
+
+            report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true, dryRun: true)
+            assertNoSecret(report)
+            hook = try outcome(report, .claude, .pasteGuard)
+            XCTAssertEqual(hook.status, .changed)
+            XCTAssertTrue(hook.details.allSatisfy { $0.hasPrefix("- ") }, "\(hook.details)")
+            XCTAssertTrue(hook.details.contains { $0.contains("hook paste-guard --agent claude") }, "\(hook.details)")
+        }
+
+        // Somebody added to the entry setup wrote. It goes with the entry,
+        // and is shown going, but not what it says.
+        let added = "{\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/credvalet/bin/credvalet hook paste-guard --agent claude\",\(environment)}]}]}}"
+        try machine.write(added, to: ".claude/settings.json")
+        report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true, dryRun: true)
+        XCTAssertEqual(try outcome(report, .claude, .pasteGuard).status, .changed)
+        assertNoSecret(report)
+        XCTAssertTrue(shown(report).contains("\"ANTHROPIC_API_KEY\":\"…\""), shown(report))
+    }
+
     func testWordsForAShell() {
         XCTAssertEqual(ShellWords.quoted("/opt/homebrew/bin/credvalet"), "/opt/homebrew/bin/credvalet")
         XCTAssertEqual(ShellWords.quoted("--scope"), "--scope")

@@ -517,8 +517,15 @@ public struct AgentSetup: Sendable {
         }
     }
 
-    /// The lines that differ between two texts, when the change is in one
-    /// place: `-` for a line that goes, `+` for one that comes.
+    /// What a change does to a text, for a person to read before it is
+    /// made: `-` for what goes, `+` for what comes. The change is in one
+    /// place.
+    ///
+    /// Only what the change itself takes out or puts in is shown. These
+    /// are a person's own files, and a line that is there already can
+    /// hold a token: the `env` block of an agent's settings, written on
+    /// one line with everything else. So where part of a line changes,
+    /// the rest of that line is shown as `…` and never as what it says.
     static func difference(from old: String, to new: String) -> [String] {
         // Not `split`: it would not break a file written on Windows into lines.
         let before = old.components(separatedBy: "\n")
@@ -530,10 +537,135 @@ public struct AgentSetup: Sendable {
               before[before.count - 1 - suffix] == after[after.count - 1 - suffix] {
             suffix += 1
         }
-        let gone = before[prefix..<(before.count - suffix)].map { "- " + $0 }
-        let come = after[prefix..<(after.count - suffix)].map { "+ " + $0 }
-        return (gone + come).map {
+        var gone = Array(before[prefix..<(before.count - suffix)])
+        var come = Array(after[prefix..<(after.count - suffix)])
+        if !gone.isEmpty, !come.isEmpty {
+            // Lines that stay, with something put into them or taken out.
+            (gone, come) = parts(of: gone.joined(separator: "\n"), thatAreNotIn: come.joined(separator: "\n"))
+        }
+        // What goes was in the file before, whoever wrote it there.
+        if !gone.isEmpty { gone = masked(gone.joined(separator: "\n")).components(separatedBy: "\n") }
+        return (gone.map { "- " + $0 } + come.map { "+ " + $0 }).map {
             Printable.clean($0.replacingOccurrences(of: "\t", with: "    ").replacingOccurrences(of: "\r", with: ""))
         }
+    }
+
+    /// Of two texts that differ in one place: what only the first has and
+    /// what only the second has, as lines. Where such a part begins or
+    /// ends in the middle of a line, `…` stands for the rest of the line.
+    private static func parts(of old: String, thatAreNotIn new: String) -> (gone: [String], come: [String]) {
+        let was = Array(old.unicodeScalars)
+        let now = Array(new.unicodeScalars)
+        var head = 0
+        while head < was.count, head < now.count, was[head] == now[head] { head += 1 }
+        var tail = 0
+        while tail < was.count - head, tail < now.count - head, was[was.count - 1 - tail] == now[now.count - 1 - tail] { tail += 1 }
+
+        // One value in place of another: `/old/bin/tool` for
+        // `/new/tool` reads better whole than as the letters in which the
+        // two differ. Only then. Where something is put in and nothing
+        // goes, not a letter of what stands next to it is shown.
+        let goes = was.count - head - tail > 0
+        let comes = now.count - head - tail > 0
+        if goes, comes {
+            func isPartOfAWord(_ scalar: Unicode.Scalar) -> Bool {
+                scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "/._-~".unicodeScalars.contains(scalar)
+            }
+            while head > 0, isPartOfAWord(was[head - 1]) { head -= 1 }
+            while tail > 0, isPartOfAWord(was[was.count - tail]) { tail -= 1 }
+        }
+        // White space is no content. The indentation before a part and
+        // the return after it are shown with it.
+        var start = head
+        while start > 0, was[start - 1] == " " || was[start - 1] == "\t" { start -= 1 }
+        if start == 0 || was[start - 1] == "\n" { head = start }
+        var end = was.count - tail
+        while end < was.count, was[end] == " " || was[end] == "\t" || was[end] == "\r" { end += 1 }
+        if end == was.count || was[end] == "\n" { tail = was.count - end }
+
+        let lead = head > 0 && was[head - 1] != "\n" ? "…" : ""
+        let trail = tail > 0 && was[was.count - tail] != "\n" ? "…" : ""
+        func lines(_ part: ArraySlice<Unicode.Scalar>) -> [String] {
+            guard !part.isEmpty else { return [] }
+            var text = String.UnicodeScalarView()
+            text.append(contentsOf: part)
+            var lines = String(text).components(separatedBy: "\n")
+            lines[0] = lead + lines[0]
+            lines[lines.count - 1] += trail
+            return lines
+        }
+        return (goes ? lines(was[head..<(was.count - tail)]) : [], comes ? lines(now[head..<(now.count - tail)]) : [])
+    }
+
+    /// A text that was in a person's file, with `…` in place of what
+    /// could be a secret: whatever the detector for pasted secrets
+    /// reports, and the longer values of an `env` object, which is where
+    /// settings files keep tokens.
+    ///
+    /// What setup takes out is what it once put in, and that holds no
+    /// secret. This is for the case that somebody has added to it since.
+    static func masked(_ text: String) -> String {
+        var bytes = Array(withoutEnvironmentValues(text).utf8)
+        let hidden = Array("…".utf8)
+        for finding in SecretDetector.scan(String(decoding: bytes, as: UTF8.self), limit: 200).reversed()
+        where finding.range.lowerBound >= 0 && finding.range.upperBound <= bytes.count {
+            bytes.replaceSubrange(finding.range, with: hidden)
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// The longest value of an `env` object that is still shown.
+    private static let shownValueLength = 12
+
+    private static func withoutEnvironmentValues(_ text: String) -> String {
+        let bytes = Array(text.utf8)
+        let quote = UInt8(ascii: "\""), colon = UInt8(ascii: ":")
+        let name = Array("\"env\"".utf8)
+        func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D }
+        func skippingSpace(from index: Int) -> Int {
+            var index = index
+            while index < bytes.count, isSpace(bytes[index]) { index += 1 }
+            return index
+        }
+
+        var result: [UInt8] = []
+        /// How deep inside an `env` object. Zero: not in one.
+        var depth = 0
+        var index = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            guard byte == quote else {
+                if depth > 0 {
+                    if byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") { depth += 1 }
+                    if byte == UInt8(ascii: "}") || byte == UInt8(ascii: "]") { depth -= 1 }
+                }
+                result.append(byte)
+                index += 1
+                continue
+            }
+            // A string, to the quote that closes it or to the end.
+            var close = index + 1
+            while close < bytes.count, bytes[close] != quote { close += bytes[close] == UInt8(ascii: "\\") ? 2 : 1 }
+            close = min(close, bytes.count)
+            let after = skippingSpace(from: close + 1)
+            let isName = after < bytes.count && bytes[after] == colon
+            let whole = bytes[index..<min(close + 1, bytes.count)]
+            if depth > 0, !isName, close - index - 1 > shownValueLength {
+                result += [quote] + Array("…".utf8) + [quote]
+            } else {
+                result += whole
+            }
+            if depth == 0, isName, Array(whole) == name {
+                let open = skippingSpace(from: after + 1)
+                if open < bytes.count, bytes[open] == UInt8(ascii: "{") {
+                    result += bytes[(close + 1)...open]
+                    depth = 1
+                    index = open + 1
+                    continue
+                }
+            }
+            index = close + 1
+        }
+        return String(decoding: result, as: UTF8.self)
     }
 }
