@@ -348,4 +348,119 @@ final class SecretDetectorTests: XCTestCase {
         XCTAssertEqual(kinds(text), ["GitHub token"])
         XCTAssertLessThan(Date().timeIntervalSince(started), 20, "scanning two megabytes should take well under a second in a release build")
     }
+
+    // MARK: Time
+
+    /// Scans on another thread and gives up after `seconds`, so that a scan
+    /// that would take an hour fails the test instead of hanging it.
+    private func kindsWithin(_ seconds: TimeInterval, _ text: String) -> [String]? {
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var kinds: [String]?
+        }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let kinds = SecretDetector.scan(text).map(\.kind)
+            box.lock.withLock { box.kinds = kinds }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+        return box.lock.withLock { box.kinds }
+    }
+
+    /// Texts written to cost as much as possible. The agent's hook gives
+    /// the paste guard ten seconds and lets the message through when they
+    /// run out, so a text that takes longer is a text that is not checked.
+    ///
+    /// Every one of these took time that grew with the square of its
+    /// length, or four thousand steps for each byte: a megabyte took from
+    /// a minute to hours. In a release build each takes a few hundredths
+    /// of a second now. The limit below is for a debug build on a slow
+    /// machine.
+    func testTextsWrittenToBeSlowTakeLinearTime() {
+        let hard: [(name: String, unit: String)] = [
+            // A separator line. Each "=" used to walk to the end of the run.
+            ("equals signs", "="),
+            ("arrows", "=>"),
+            // Headers of key blocks with no key under them. Each used to
+            // read the 64 KiB after it.
+            ("key block headers", "-----BEGIN " + "PRIVATE KEY-----\n"),
+            // Prefixes of token formats whose alphabet lets the next
+            // prefix be part of the body. Each used to read the rest.
+            ("SendGrid prefixes", "SG" + "."),
+            ("GitLab prefixes", "glpat" + "-."),
+            ("Grafana prefixes", "glc" + "_/"),
+            ("webhook prefixes", "hooks.slack" + ".com/services/"),
+            ("key prefixes", "sk" + "-"),
+            // Assignments inside the value of the one before.
+            ("nested assignments", "ab="),
+            ("nested passwords", "x1-pwd="),
+            ("nested passwords in short runs", String(repeating: "x1-pwd=", count: 500) + " "),
+            ("nested assignments before dots", String(repeating: "ab=", count: 600) + String(repeating: ".", count: 2000) + " "),
+            // Key ids, each with a few hundred bytes around it to search.
+            ("key ids", "AKIA" + "QRSTUVWXYZ234567" + " "),
+            ("quotes", "a=\"b='c=`"),
+            ("colons", ":"),
+            ("dashes", "-"),
+        ]
+        let token = "ghp_" + FakeSecret.body(36)
+        for (name, unit) in hard {
+            // A megabyte of it, and one real token after it that must
+            // still be found.
+            let text = String(repeating: unit, count: 1_000_000 / unit.utf8.count) + "\n" + token
+            let started = Date()
+            guard let kinds = kindsWithin(30, text) else {
+                XCTFail("a megabyte of \(name) was not scanned in 30 seconds")
+                continue
+            }
+            XCTAssertEqual(kinds.last, "GitHub token", name)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 30, name)
+        }
+    }
+
+    func testAMegabyteOfProseIsQuick() {
+        let prose = "The quick brown fox jumps over the lazy dog, and then it reads the manual: section 4.2 says so. "
+            + "Is that a key=value pair? No - it is \"just text\" (see https://example.org/docs/page#part).\n"
+        let text = String(repeating: prose, count: 1_000_000 / prose.utf8.count)
+        let started = Date()
+        XCTAssertEqual(kindsWithin(30, text), [])
+        // A release build takes about a hundredth of a second.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
+    }
+
+    func testALongRunIsStillSearched() {
+        // What makes the scan linear must not make it skip things: a key
+        // right after a line of "=", and one glued to dots.
+        let token = "ghp_" + FakeSecret.body(36)
+        XCTAssertEqual(kinds(String(repeating: "=", count: 5000) + token), ["GitHub token"])
+        XCTAssertEqual(kinds("API_KEY" + String(repeating: "=", count: 5000) + FakeSecret.body(40)), ["secret value"])
+        XCTAssertEqual(kinds(String(repeating: "SG" + ".", count: 3000) + " " + token + "..."), ["GitHub token"])
+        // A value longer than any credential is not one, however it is
+        // named.
+        XCTAssertEqual(kinds("API_KEY=" + FakeSecret.body(5000)), [])
+        // A few made-up values before a real one in the same unbroken run
+        // do not hide it.
+        let nested = "a-pwd=changeme-b-pwd=changeme-c-pwd=" + FakeSecret.body(40)
+        XCTAssertEqual(kinds(nested), ["secret value"])
+    }
+
+    func testAKeyBlockEndsWhereTheNextOneBegins() {
+        // A header in a sentence, then a certificate: its Base64 lines are
+        // not the private key the sentence talks about.
+        let certificate = FakeSecret.pem.replacingOccurrences(of: "PRIVATE KEY", with: "CERTIFICATE")
+        XCTAssertEqual(kinds("A key file starts with -----BEGIN PRIVATE KEY----- and a certificate looks like this:\n\(certificate)"), [])
+
+        // A header in a sentence, then a real block: the block is found,
+        // and it starts at its own header.
+        let text = "It should start with -----BEGIN PRIVATE KEY----- like this one:\n\(FakeSecret.pem)\n"
+        let findings = SecretDetector.scan(text)
+        XCTAssertEqual(findings.map(\.kind), ["private key (PEM block)"])
+        XCTAssertEqual(findings.first.map { String(decoding: Array(text.utf8)[$0.range], as: UTF8.self) }, FakeSecret.pem)
+
+        // Two blocks are two findings.
+        XCTAssertEqual(kinds(FakeSecret.pem + "\n" + FakeSecret.pem).count, 2)
+        // Headers glued together do not confuse it.
+        XCTAssertEqual(kinds("-----BEGIN PRIVATE KEY-----BEGIN PRIVATE KEY----------BEGIN "), [])
+    }
 }

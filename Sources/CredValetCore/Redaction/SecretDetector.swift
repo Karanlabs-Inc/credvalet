@@ -43,8 +43,9 @@ public enum SecretDetector {
 
     /// Scans `text` and returns what it found, in order of appearance.
     ///
-    /// The work is linear in the length of the text. At most `limit`
-    /// findings are returned.
+    /// The work is linear in the length of the text, whatever the text is:
+    /// the agent's hook gives this ten seconds and lets the message
+    /// through when they run out. At most `limit` findings are returned.
     public static func scan(_ text: String, limit: Int = 20) -> [Finding] {
         var scanner = Scanner(bytes: Array(text.utf8))
         scanner.prefixedTokens()
@@ -97,6 +98,48 @@ private struct ByteSet {
     /// means the "value" is an expression, a URL or a reference.
     static let afterValue = ByteSet(" \t\r\n\"'`,;)}]&|><\\")
     static let scheme = ByteSet(lower + upper + digits + "+.-")
+    /// Every character a prefix or a body of a published format is made
+    /// of. A run of these is as far as one token can reach.
+    static let token = ByteSet(lower + upper + digits + "+/=_-.")
+}
+
+/// The alphabets a token body is written in. Each has a number, so the
+/// scanner can keep a note per alphabet about the run it measured last.
+private enum BodyAlphabet: Int, CaseIterable {
+    case alnum, word, url, urlDot, urlPadded, hex, hexDash, upperAlnum, alnumDash, alnumSlash, base64Any
+
+    var set: ByteSet {
+        switch self {
+        case .alnum: return .alnum
+        case .word: return .word
+        case .url: return .url
+        case .urlDot: return .urlDot
+        case .urlPadded: return .urlPadded
+        case .hex: return .hex
+        case .hexDash: return .hexDash
+        case .upperAlnum: return .upperAlnum
+        case .alnumDash: return .alnumDash
+        case .alnumSlash: return .alnumSlash
+        case .base64Any: return .base64Any
+        }
+    }
+}
+
+/// Byte strings the scanner looks for, spelled out once.
+private enum Marker {
+    static let akia = Array("AKIA".utf8)
+    static let asia = Array("ASIA".utf8)
+    static let bearer = Array("bearer".utf8)
+    static let eyJ = Array("eyJ".utf8)
+    /// What OpenAI's older keys carry in the middle.
+    static let openAI = Array("T3BlbkFJ".utf8)
+    static let base64 = Array("base64:".utf8)
+    static let schemeEnd = Array("://".utf8)
+    static let pemBegin = Array("-----BEGIN ".utf8)
+    static let pemEnd = Array("-----END ".utf8)
+    static let dashes = Array("-----".utf8)
+    /// `Authorization: Bearer <token>` and its relatives.
+    static let authSchemes = ["bearer", "basic", "token"].map { Array($0.utf8) }
 }
 
 private extension UInt8 {
@@ -112,12 +155,17 @@ private extension UInt8 {
 // MARK: - Published token formats
 
 /// A token format a service documents: a fixed prefix and a body.
-private struct TokenRule {
+///
+/// A class, so that walking the table hands out references and copies
+/// nothing.
+private final class TokenRule: Sendable {
     let kind: String
     let prefix: [UInt8]
     /// What a finding shows of the token. The prefix, unless that is long.
     let shown: String
     let body: ByteSet
+    /// The number of the body's alphabet.
+    let alphabet: Int
     /// The shortest body. With `exact`, the only length.
     let minimum: Int
     let exact: Bool
@@ -131,7 +179,7 @@ private struct TokenRule {
     init(
         _ kind: String,
         _ prefix: String,
-        _ body: ByteSet,
+        _ body: BodyAlphabet,
         _ minimum: Int,
         exact: Bool = false,
         parts: [Int]? = nil,
@@ -141,7 +189,8 @@ private struct TokenRule {
         self.kind = kind
         self.prefix = Array(prefix.utf8)
         self.shown = (shown ?? prefix) + "…"
-        self.body = body
+        self.body = body.set
+        self.alphabet = body.rawValue
         self.minimum = minimum
         self.exact = exact
         self.parts = parts
@@ -319,6 +368,33 @@ private enum NameRules {
         return words
     }
 
+    /// The secret words as bytes, by the byte they start with.
+    private static let secretWordsByFirstByte: [[[UInt8]]] = {
+        var table = [[[UInt8]]](repeating: [], count: 256)
+        for word in secretWords.sorted() {
+            let bytes = Array(word.utf8)
+            table[Int(bytes[0])].append(bytes)
+        }
+        return table
+    }()
+
+    /// Whether a name has a secret word anywhere in it. Only such a name
+    /// can say secret, and finding out takes no memory, so the scanner
+    /// asks this first and reads the name properly only if it has to.
+    static func mentionsSecret(_ name: ArraySlice<UInt8>) -> Bool {
+        let table = secretWordsByFirstByte
+        var index = name.startIndex
+        while index < name.endIndex {
+            for word in table[Int(name[index].lowercased)] where index + word.count <= name.endIndex {
+                var offset = 1
+                while offset < word.count, name[index + offset].lowercased == word[offset] { offset += 1 }
+                if offset == word.count { return true }
+            }
+            index += 1
+        }
+        return false
+    }
+
     /// Whether a name says its value is a credential.
     static func saysSecret(_ name: ArraySlice<UInt8>) -> Bool {
         var words = words(of: name)
@@ -361,11 +437,120 @@ private struct Scanner {
         "test", "todo", "12345", "abcde", "qwert",
     ].map { Array($0.utf8) }
 
+    /// The placeholder words that start with each byte, so that a value is
+    /// searched for all of them in one pass.
+    private static let placeholderWordsByFirstByte: [[[UInt8]]] = {
+        var table = [[[UInt8]]](repeating: [], count: 256)
+        for word in placeholderWords { table[Int(word[0])].append(word) }
+        return table
+    }()
+
+    /// The longest value that is judged. A token or a generated password
+    /// is far shorter.
+    private static let maximumValueLength = 4096
+
+    /// How much is spent on one unbroken run of characters before the rest
+    /// of the run is let go: this many names with a secret word in them
+    /// read, and this many candidates read to the end and turned down.
+    ///
+    /// Judging a candidate reads all of it, and a text can be written so
+    /// that every few bytes start a new candidate that reaches to the end
+    /// of the run (`x-pwd=x-pwd=x-pwd=…`, `sk-a-sk-a-sk-a-…`). Without a
+    /// limit that is the length of the run times the number of
+    /// candidates. A paste has one candidate in a run, seldom two.
+    private static let namesReadPerRun = 16
+    private static let judgedPerRun = 4
+
+    /// What was spent on the run that ends at `runEnd`.
+    private struct RunCost {
+        var runEnd = -1
+        var namesRead = 0
+        var turnedDown = 0
+
+        /// Starts a new count when the run is another one.
+        mutating func enter(_ runEnd: Int) {
+            if self.runEnd != runEnd { self = RunCost(runEnd: runEnd) }
+        }
+    }
+
+    /// A run of characters from one alphabet, measured once.
+    private struct Run {
+        /// Where the measuring started.
+        var start = 0
+        /// The first byte after the run.
+        var end = 0
+        /// The same, without the dots the run ends in.
+        var trimmed = 0
+    }
+
+    /// The run measured last, per body alphabet, for values, and for
+    /// token characters of any kind.
+    private var bodyNotes = [Run](repeating: Run(), count: BodyAlphabet.allCases.count)
+    private var valueNote = Run()
+    private var tokenNote = Run()
+
+    /// One count for tokens and one for assigned values.
+    private var tokenCost = RunCost()
+    private var valueCost = RunCost()
+
+    /// Up to where the text was searched for the secret half of an AWS key
+    /// and none was found.
+    private var awsSearched = 0
+
     init(bytes: [UInt8]) {
         self.bytes = bytes
     }
 
     private var isFull: Bool { findings.count >= Self.maximumFindings }
+
+    /// Where the run of `set` characters that begins at `start` ends, and
+    /// the same without the dots it ends in.
+    ///
+    /// `note` holds the run measured last. Asking again from inside it
+    /// costs nothing, which is what keeps the scan linear on a text such
+    /// as `SG.SG.SG.…`, where every third byte starts a possible token
+    /// whose body is the rest of the text.
+    private func measure(_ set: ByteSet, from start: Int, note: inout Run) -> (end: Int, trimmed: Int) {
+        if start < note.start || start >= note.end {
+            var end = start
+            var trimmed = -1
+            while end < bytes.count, set.contains(bytes[end]) {
+                end += 1
+                // From here on the run is the one already measured.
+                if end == note.start, note.start < note.end {
+                    end = note.end
+                    trimmed = note.trimmed
+                    break
+                }
+            }
+            if trimmed < 0 { trimmed = end }
+            while trimmed > start, bytes[trimmed - 1] == 0x2E { trimmed -= 1 }
+            note = Run(start: start, end: end, trimmed: trimmed)
+        }
+        return (note.end, max(start, note.trimmed))
+    }
+
+    // The notes are parts of the scanner, and `measure` reads the scanner,
+    // so each note is taken out, used and put back.
+
+    private mutating func bodyRun(of rule: TokenRule, from start: Int) -> (end: Int, trimmed: Int) {
+        var note = bodyNotes[rule.alphabet]
+        defer { bodyNotes[rule.alphabet] = note }
+        return measure(rule.body, from: start, note: &note)
+    }
+
+    /// The end of the run of token characters that `start` is in.
+    private mutating func tokenRunEnd(from start: Int) -> Int {
+        var note = tokenNote
+        defer { tokenNote = note }
+        return measure(.token, from: start, note: &note).end
+    }
+
+    private mutating func valueRun(from start: Int) -> (end: Int, trimmed: Int) {
+        var note = valueNote
+        defer { valueNote = note }
+        return measure(.value, from: start, note: &note)
+    }
 
     private mutating func add(_ kind: String, _ preview: String, _ range: Range<Int>) {
         guard !isFull else { return }
@@ -429,11 +614,10 @@ private struct Scanner {
             if repeats { return true }
         }
 
-        for word in Self.placeholderWords {
-            var index = range.lowerBound
-            while index + word.count <= range.upperBound {
-                if bytes[index].lowercased == word[0], hasPrefixIgnoringCase(word, at: index) { return true }
-                index += 1
+        let wordsByFirstByte = Self.placeholderWordsByFirstByte
+        for index in range {
+            for word in wordsByFirstByte[Int(bytes[index].lowercased)] where index + word.count <= range.upperBound {
+                if hasPrefixIgnoringCase(word, at: index) { return true }
             }
         }
         return false
@@ -509,16 +693,15 @@ private struct Scanner {
                 index += 1
             }
         }
-        let eyJ = Array("eyJ".utf8)
-        guard hasPrefix(eyJ, at: start), lengths[0] >= 10, lengths[1] >= 10, lengths[2] >= 20 else { return nil }
-        guard hasPrefix(eyJ, at: start + lengths[0] + 1) else { return nil }
+        guard hasPrefix(Marker.eyJ, at: start), lengths[0] >= 10, lengths[1] >= 10, lengths[2] >= 20 else { return nil }
+        guard hasPrefix(Marker.eyJ, at: start + lengths[0] + 1) else { return nil }
         return index
     }
 
     // MARK: Published formats
 
     mutating func prefixedTokens() {
-        let bearer = Array("bearer".utf8)
+        let bearer = Marker.bearer
         var index = 0
         while index < bytes.count, !isFull {
             // A token starts a word. "my_ghp_…" is an identifier.
@@ -554,21 +737,28 @@ private struct Scanner {
 
     private mutating func match(_ rule: TokenRule, at start: Int) -> Int? {
         let bodyStart = start + rule.prefix.count
-        var end = bodyStart
-        while end < bytes.count, rule.body.contains(bytes[end]) { end += 1 }
-        // A sentence can end right after a token.
-        while end > bodyStart, bytes[end - 1] == 0x2E { end -= 1 }
+        // The body, without the dot of a sentence that ends right after it.
+        let end = bodyRun(of: rule, from: bodyStart).trimmed
         let length = end - bodyStart
         guard length >= rule.minimum, !rule.exact || length == rule.minimum else { return nil }
         if let parts = rule.parts {
+            // The parts and the dots between them add up to one length.
+            guard length == parts.reduce(parts.count - 1, +) else { return nil }
             let lengths = bytes[bodyStart..<end].split(separator: 0x2E, omittingEmptySubsequences: false).map(\.count)
             guard lengths == parts else { return nil }
         }
-        guard !isPlaceholder(bodyStart..<end) else { return nil }
-        if rule.mustLookRandom, !looksRandom(bodyStart..<end, minimum: rule.minimum) { return nil }
+
+        // From here on the body is read, so count what is turned down.
+        tokenCost.enter(tokenRunEnd(from: start))
+        guard tokenCost.turnedDown < Self.judgedPerRun else { return nil }
+        // A body longer than any token is judged by its beginning.
+        let judged = bodyStart..<min(end, bodyStart + Self.maximumValueLength)
+        guard !isPlaceholder(judged), !rule.mustLookRandom || looksRandom(judged, minimum: rule.minimum) else {
+            tokenCost.turnedDown += 1
+            return nil
+        }
         var kind = rule.kind
-        // The marker OpenAI's older keys carry in the middle.
-        if rule.mustLookRandom, find(Array("T3BlbkFJ".utf8), from: bodyStart, to: end) != nil { kind = "OpenAI API key" }
+        if rule.mustLookRandom, find(Marker.openAI, from: bodyStart, to: judged.upperBound) != nil { kind = "OpenAI API key" }
         add(kind, rule.shown, start..<end)
         return end
     }
@@ -577,13 +767,16 @@ private struct Scanner {
     /// key has no shape of its own: forty Base64 characters. So the pair
     /// is reported when the two stand close together.
     private mutating func awsKeyPair(at start: Int) -> Int? {
-        guard hasPrefix(Array("AKIA".utf8), at: start) || hasPrefix(Array("ASIA".utf8), at: start) else { return nil }
+        guard hasPrefix(Marker.akia, at: start) || hasPrefix(Marker.asia, at: start) else { return nil }
         var end = start
-        while end < bytes.count, ByteSet.upperAlnum.contains(bytes[end]) { end += 1 }
+        // Twenty-one characters are enough to know that it is not twenty.
+        while end < bytes.count, end - start <= 20, ByteSet.upperAlnum.contains(bytes[end]) { end += 1 }
         guard end - start == 20, end == bytes.count || !ByteSet.word.contains(bytes[end]) else { return nil }
         guard !isPlaceholder(start..<end) else { return nil }
 
-        let from = max(0, start - 300)
+        // Key ids that stand close together share most of their
+        // surroundings. What was searched for one is not searched again.
+        let from = max(0, start - 300, awsSearched)
         let to = min(bytes.count, end + 300)
         var index = from
         while index < to {
@@ -592,7 +785,9 @@ private struct Scanner {
                 continue
             }
             var runEnd = index
-            while runEnd < bytes.count, ByteSet.base64.contains(bytes[runEnd]) { runEnd += 1 }
+            // Forty-one are enough to know that a run is not forty. What is
+            // left of a longer run is looked at next, and is not "whole".
+            while runEnd < bytes.count, runEnd - index <= 40, ByteSet.base64.contains(bytes[runEnd]) { runEnd += 1 }
             let run = index..<runEnd
             // Forty characters exactly: not the tail of something longer
             // that the window cut in two, and not a padded Base64 blob.
@@ -605,6 +800,7 @@ private struct Scanner {
             }
             index = runEnd
         }
+        awsSearched = max(awsSearched, index)
         return nil
     }
 
@@ -613,25 +809,29 @@ private struct Scanner {
     /// A PEM private key: the header and enough Base64 lines to be a key.
     /// A header on its own, or one followed by "...", is somebody talking
     /// about keys.
+    ///
+    /// A block ends where the next one begins, so no part of the text is
+    /// read for more than one header. A text made of nothing but headers
+    /// costs as much as any other.
     mutating func privateKeyBlocks() {
-        let begin = Array("-----BEGIN ".utf8)
-        let endMarker = Array("-----END ".utf8)
-        let dashes = Array("-----".utf8)
-        var index = 0
-        while !isFull, let start = find(begin, from: index) {
-            index = start + begin.count
-            var labelEnd = index
-            while labelEnd < bytes.count, labelEnd - index <= 40,
+        var next = find(Marker.pemBegin, from: 0)
+        while !isFull, let start = next {
+            let labelStart = start + Marker.pemBegin.count
+            next = find(Marker.pemBegin, from: labelStart)
+            var labelEnd = labelStart
+            while labelEnd < bytes.count, labelEnd - labelStart <= 40,
                   bytes[labelEnd].isUpper || bytes[labelEnd].isDigit || bytes[labelEnd] == 0x20 {
                 labelEnd += 1
             }
-            let label = String(decoding: bytes[index..<labelEnd], as: UTF8.self)
-            guard label.hasSuffix("PRIVATE KEY") || label.hasSuffix("PRIVATE KEY BLOCK"), hasPrefix(dashes, at: labelEnd) else {
+            let label = String(decoding: bytes[labelStart..<labelEnd], as: UTF8.self)
+            guard label.hasSuffix("PRIVATE KEY") || label.hasSuffix("PRIVATE KEY BLOCK"), hasPrefix(Marker.dashes, at: labelEnd) else {
                 continue
             }
-            let headerEnd = labelEnd + dashes.count
-            let limit = min(bytes.count, headerEnd + 64 * 1024)
-            let close = find(endMarker, from: headerEnd, to: limit)
+            let headerEnd = labelEnd + Marker.dashes.count
+            // The dashes that close this header can open the next one.
+            let nextStart = max(headerEnd, next ?? bytes.count)
+            let limit = min(nextStart, headerEnd + 64 * 1024)
+            let close = find(Marker.pemEnd, from: headerEnd, to: limit)
             let regionEnd = close ?? limit
 
             // Key material comes in long unbroken lines. Prose does not.
@@ -657,11 +857,10 @@ private struct Scanner {
 
             var end = lastLineEnd
             if let close {
-                end = close + endMarker.count
-                while end < bytes.count, end - close < 60, bytes[end] != 0x0A, bytes[end] != 0x5C, !bytes[end].isQuote { end += 1 }
+                end = close + Marker.pemEnd.count
+                while end < nextStart, end - close < 60, bytes[end] != 0x0A, bytes[end] != 0x5C, !bytes[end].isQuote { end += 1 }
             }
             add("private key (PEM block)", "-----BEGIN \(label)-----", start..<end)
-            index = end
         }
     }
 
@@ -670,7 +869,7 @@ private struct Scanner {
     /// `postgres://user:password@host/db`, when the password is a
     /// generated one. `user:password@localhost` in an example is not.
     mutating func urlPasswords() {
-        let marker = Array("://".utf8)
+        let marker = Marker.schemeEnd
         var index = 0
         while !isFull, let schemeEnd = find(marker, from: index) {
             index = schemeEnd + marker.count
@@ -728,6 +927,11 @@ private struct Scanner {
                 var valueStart = index + 1
                 while valueStart < bytes.count, bytes[valueStart] == 0x3D || bytes[valueStart] == 0x3E { valueStart += 1 }
                 consider(name: nameStart..<nameEnd, valueStart: valueStart)
+                // The rest of `==`, `=>` or a line of `=====` has no name
+                // before it. Step over it, or each of its characters
+                // would walk to the end of the line again.
+                index = valueStart
+                continue
             } else if byte == 0x2D, index + 2 < bytes.count, bytes[index + 1] == 0x2D,
                       index == 0 || bytes[index - 1] <= 0x20 || bytes[index - 1].isQuote {
                 // A command line flag: `--token VALUE`.
@@ -750,8 +954,7 @@ private struct Scanner {
         if start + 1 < bytes.count, bytes[start] == 0x5C, bytes[start + 1].isQuote { start += 1 }
         if start < bytes.count, bytes[start].isQuote { start += 1 }
         // `Authorization: Bearer <token>`.
-        for scheme in ["bearer", "basic", "token"] {
-            let word = Array(scheme.utf8)
+        for word in Marker.authSchemes {
             if hasPrefixIgnoringCase(word, at: start), start + word.count < bytes.count, bytes[start + word.count].isBlank {
                 start += word.count
                 while start < bytes.count, bytes[start].isBlank { start += 1 }
@@ -760,25 +963,29 @@ private struct Scanner {
         }
 
         // `APP_KEY=base64:…`, as some frameworks write a generated key.
-        let encoding = Array("base64:".utf8)
-        if hasPrefix(encoding, at: start) { start += encoding.count }
+        if hasPrefix(Marker.base64, at: start) { start += Marker.base64.count }
 
-        var end = start
-        while end < bytes.count, end - start <= 4096, ByteSet.value.contains(bytes[end]) { end += 1 }
-        let runEnd = end
-        while end > start, bytes[end - 1] == 0x2E { end -= 1 }
+        // The value, without the dot of a sentence that ends after it.
+        let (runEnd, end) = valueRun(from: start)
         let value = start..<end
-        guard value.count >= 20, value.count <= 4096 else { return }
+        guard value.count >= 20, value.count <= Self.maximumValueLength else { return }
         // A literal ends at a quote, a space, a comma. Anything else and
         // this is an expression, a URL or a reference such as credvalet://….
         if runEnd == end, runEnd < bytes.count, !ByteSet.afterValue.contains(bytes[runEnd]) { return }
         // Paths.
         if bytes[start] == 0x2F || bytes[start] == 0x7E || bytes[start] == 0x2E { return }
-        guard !isUUID(value), !overlaps(value), NameRules.saysSecret(bytes[name]) else { return }
-        guard !isPlaceholder(value), looksRandom(value, minimum: 20) else { return }
+        guard !isUUID(value), !overlaps(value), NameRules.mentionsSecret(bytes[name]) else { return }
+        valueCost.enter(runEnd)
+        guard valueCost.namesRead < Self.namesReadPerRun, valueCost.turnedDown < Self.judgedPerRun else { return }
+        valueCost.namesRead += 1
+        guard NameRules.saysSecret(bytes[name]) else { return }
+        guard !isPlaceholder(value), looksRandom(value, minimum: 20) else {
+            valueCost.turnedDown += 1
+            return
+        }
         if NameRules.publicValuePrefixes.contains(where: { hasPrefix($0, at: start) }) { return }
         // `access_key = "AKIA…"` is the id half of an AWS key.
-        if value.count == 20, hasPrefix(Array("AKIA".utf8), at: start) || hasPrefix(Array("ASIA".utf8), at: start) { return }
+        if value.count == 20, hasPrefix(Marker.akia, at: start) || hasPrefix(Marker.asia, at: start) { return }
 
         var shownName = String(decoding: bytes[name], as: UTF8.self)
         while shownName.hasPrefix("-") { shownName.removeFirst() }
