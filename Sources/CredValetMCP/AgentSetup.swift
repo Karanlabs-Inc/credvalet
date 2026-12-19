@@ -558,14 +558,21 @@ public struct AgentSetup: Sendable {
     }
 
     /// Writes a file so that at every moment it is either the old one or
-    /// the new one, and keeps the permissions it had.
+    /// the new one, and keeps the permissions it had. A file that was not
+    /// there is the person's alone.
     private func write(_ text: String, to file: URL) throws {
         let manager = FileManager.default
         let directory = file.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let mode = (try? manager.attributesOfItem(atPath: file.path))?[.posixPermissions] as? NSNumber
+        // Asked of the file itself. A link has permissions of its own,
+        // open to everybody, which mean nothing for it. A link that
+        // leads nowhere used to hand them to the file made in its
+        // place: settings anybody on the machine could read.
+        var status = stat()
+        let isFile = stat(file.path, &status) == 0 && status.st_mode & S_IFMT == S_IFREG
+        let mode = isFile ? Int(status.st_mode & 0o7777) : 0o600
         let temporary = directory.appendingPathComponent(".\(file.lastPathComponent).\(Brand.cli)-\(UUID().uuidString.prefix(8))")
-        guard manager.createFile(atPath: temporary.path, contents: Data(text.utf8), attributes: [.posixPermissions: mode ?? 0o600]) else {
+        guard manager.createFile(atPath: temporary.path, contents: Data(text.utf8), attributes: [.posixPermissions: mode]) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
         }
         guard rename(temporary.path, file.path) == 0 else {

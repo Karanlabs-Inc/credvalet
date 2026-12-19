@@ -573,6 +573,37 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: machine.file(".claude").path).sorted(), ["CLAUDE.md", "settings.json"])
     }
 
+    func testAFileMadeWhereALinkLedNowhereIsPrivate() throws {
+        // Links to files that are not there: a repository of dotfiles
+        // that has not been checked out on this machine yet.
+        for path in [".claude/settings.json", ".claude/CLAUDE.md"] {
+            try FileManager.default.createDirectory(at: machine.file(".claude"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: machine.file(path), withDestinationURL: machine.file("dotfiles/\(path)"))
+            // What every link has for permissions, and what means nothing for it.
+            XCTAssertEqual(machine.mode(machine.file(path)), 0o755)
+        }
+        let report = machine.setup().apply(agents: [.claude], parts: [.rules, .pasteGuard])
+        XCTAssertEqual(report.outcomes.map(\.status), [.changed, .changed])
+        for path in [".claude/settings.json", ".claude/CLAUDE.md"] {
+            var status = stat()
+            XCTAssertEqual(lstat(machine.file(path).path, &status), 0, path)
+            XCTAssertEqual(status.st_mode & S_IFMT, S_IFREG, "\(path) is a file now")
+            // The file made in the link's place had the link's
+            // permissions: anybody on the machine could read it, and run it.
+            XCTAssertEqual(Int(status.st_mode & 0o7777), 0o600, path)
+        }
+        XCTAssertEqual(try hookCommands(".claude/settings.json", "UserPromptSubmit"), ["/opt/credvalet/bin/credvalet hook paste-guard --agent claude"])
+        XCTAssertFalse(machine.exists("dotfiles"))
+
+        // A file that is there keeps what it has, reached through a link or not.
+        try machine.write("{}\n", to: "dotfiles/gemini.json", mode: 0o640)
+        try FileManager.default.createDirectory(at: machine.file(".gemini"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: machine.file(".gemini/settings.json"), withDestinationURL: machine.file("dotfiles/gemini.json"))
+        _ = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(machine.mode(machine.file("dotfiles/gemini.json")), 0o640)
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: machine.file(".gemini/settings.json").path))
+    }
+
     func testALinkedFileStaysALink() throws {
         // Settings kept in a repository of dotfiles and linked into place.
         try machine.write("# Mine\n", to: "dotfiles/CLAUDE.md")
