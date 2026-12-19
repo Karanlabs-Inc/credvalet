@@ -766,7 +766,7 @@ struct AddRecordSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     FormRow(label: "Allowed hosts") {
                         CredValetTextInput(
-                            placeholder: "api.example.com, *.example.org",
+                            placeholder: form.hostsPlaceholder,
                             text: edited(\.hosts),
                             monospaced: true
                         )

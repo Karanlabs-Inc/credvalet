@@ -242,6 +242,12 @@ public enum Policy {
                 let hosts = record.hosts.map(\.description).joined(separator: ", ")
                 return .deny(reason: "\(record.ref) may only be sent to \(hosts.isEmpty ? "(no hosts set)" : hosts), not to \(request.origin)")
             }
+            if let shared = record.sharedWildcard(scheme: request.scheme, host: request.host, port: request.port) {
+                return .deny(reason:
+                    "\(record.ref) lists '\(shared.pattern)', which takes in every host under \(shared.domain), and anybody "
+                    + "can have one there. Name the host that is yours first: "
+                    + "`\(Brand.cli) edit \(record.ref) --host NAME.\(shared.domain)`")
+            }
             guard !RequestPath.hasDotSegment(request.path) else {
                 return .deny(reason:
                     "the path has a '.' or '..' part, or one a server could read as such. "

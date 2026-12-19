@@ -89,6 +89,9 @@ public struct HostPattern: Hashable, Sendable, CustomStringConvertible {
         self.port = port
     }
 
+    /// Whether the pattern stands for every host under a domain.
+    public var isWildcard: Bool { host.hasPrefix("*.") }
+
     /// The port this pattern accepts.
     public var effectivePort: Int { port ?? Self.defaultPort(for: scheme) }
 

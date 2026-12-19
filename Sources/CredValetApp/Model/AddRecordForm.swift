@@ -147,6 +147,14 @@ struct AddRecordForm: Equatable {
         valueSource != .generateSSHKey && kind.isSentInRequests
     }
 
+    /// What the empty field for hosts shows. For a service where every
+    /// customer has a host of their own, the shape of that host: the
+    /// catalog cannot fill it in, and a key without it is not sent
+    /// anywhere.
+    var hostsPlaceholder: String {
+        service?.hostToName ?? "api.example.com, *.example.org"
+    }
+
     /// The ways to provide a value that make sense for the kind.
     var availableSources: [ValueSource] {
         var sources: [ValueSource] = [.typed, .clipboard, .generateSSHKey]
@@ -166,7 +174,9 @@ struct AddRecordForm: Equatable {
         let kept = fields.filter { !$0.required }
         if let definition {
             kind = definition.kind
-            hosts = definition.hosts.joined(separator: ", ")
+            // For a service where every customer has a host of their own
+            // this is empty, and the form says which host to name.
+            hosts = definition.defaultHostPatterns.map(\.description).joined(separator: ", ")
             auth = AuthSetting(definition.auth)
             envName = definition.environmentNames.first ?? ""
             let needed = definition.requiredFields.map { name in

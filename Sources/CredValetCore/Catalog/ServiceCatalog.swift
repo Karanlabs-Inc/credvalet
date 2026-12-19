@@ -41,6 +41,27 @@ public struct ServiceDefinition: Sendable, Equatable {
         hosts.compactMap { try? HostPattern($0) }
     }
 
+    /// The hosts a new record for this service is given when none are
+    /// named: the ones that are the service's own.
+    ///
+    /// `*.supabase.co` says where Supabase projects live, and that is how a
+    /// host is recognised as one. It is not where a key may be sent: every
+    /// project is there, one that somebody made to collect keys included.
+    /// A key for such a service belongs to one project, and its record
+    /// names that project's host.
+    public var defaultHostPatterns: [HostPattern] {
+        hostPatterns.filter { !$0.isWildcard }
+    }
+
+    /// An example of the host a record of this service has to name, if it
+    /// is one of those where every customer has a host of their own:
+    /// `NAME.supabase.co`.
+    public var hostToName: String? {
+        guard defaultHostPatterns.isEmpty,
+              let shared = hostPatterns.first(where: \.isWildcard) else { return nil }
+        return "NAME." + shared.host.dropFirst(2)
+    }
+
     /// Whether this entry is about records of the given kind.
     ///
     /// An entry says how one kind of credential is presented to a service.
@@ -272,6 +293,37 @@ public enum ServiceCatalog {
         byID[id.lowercased()]
     }
 
+    /// Domains under which anybody can have a host of their own: where
+    /// the services above keep their customers' projects, and the places
+    /// people put small programs on the web.
+    ///
+    /// `*.` in front of one of these is not a set of hosts that belong
+    /// together. It includes whatever the next person signs up for.
+    static let sharedDomains: Set<String> = {
+        var domains: Set<String> = [
+            "vercel.app", "netlify.app", "herokuapp.com", "github.io", "githubusercontent.com", "gitlab.io",
+            "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "run.app",
+            "cloudfunctions.net", "amazonaws.com", "cloudfront.net", "azurewebsites.net", "azureedge.net",
+            "windows.net", "onrender.com", "fly.dev", "railway.app", "up.railway.app", "deno.dev",
+            "supabase.co", "supabase.in", "ngrok.io", "ngrok.app", "ngrok-free.app", "trycloudflare.com",
+            "loca.lt", "repl.co", "replit.app", "replit.dev", "glitch.me", "surge.sh", "modal.run",
+            "hf.space", "streamlit.app", "webflow.io", "bubbleapps.io", "ondigitalocean.app",
+        ]
+        for definition in all {
+            for pattern in definition.hostPatterns where pattern.isWildcard {
+                domains.insert(String(pattern.host.dropFirst(2)))
+            }
+        }
+        return domains
+    }()
+
+    /// The shared domain a wildcard pattern takes in whole, if it does.
+    public static func sharedDomain(of pattern: HostPattern) -> String? {
+        guard pattern.isWildcard else { return nil }
+        let suffix = String(pattern.host.dropFirst(2))
+        return sharedDomains.first { suffix == $0 || suffix.hasSuffix("." + $0) }
+    }
+
     /// The service that conventionally uses this environment variable.
     public static func definition(forEnvironmentName name: String) -> ServiceDefinition? {
         byEnvironmentName[name.uppercased()]
@@ -288,5 +340,35 @@ public enum ServiceCatalog {
         if let exact = definition(id: needle) ?? definition(forEnvironmentName: needle) { return exact }
         let folded = Ref.slug(needle)
         return all.first { Ref.slug($0.name) == folded || $0.id.replacingOccurrences(of: "-", with: "") == folded.replacingOccurrences(of: "-", with: "") }
+    }
+}
+
+extension Record {
+    /// The pattern that lets this record's secret go to a destination, if
+    /// every pattern that does takes in a whole shared domain.
+    ///
+    /// A record made before such patterns were refused may still have
+    /// one. Its secret is not sent on the strength of it.
+    public func sharedWildcard(scheme: String, host: String, port: Int?) -> (pattern: HostPattern, domain: String)? {
+        var found: (pattern: HostPattern, domain: String)?
+        for pattern in hosts where pattern.matches(scheme: scheme, host: host, port: port) {
+            guard let domain = ServiceCatalog.sharedDomain(of: pattern) else { return nil }
+            if found == nil { found = (pattern, domain) }
+        }
+        return found
+    }
+}
+
+extension HostPattern {
+    /// Refuses patterns that take in a whole domain where anybody can
+    /// have a host.
+    public static func refuseSharedDomains(_ hosts: [HostPattern]) throws {
+        for host in hosts {
+            guard let domain = ServiceCatalog.sharedDomain(of: host) else { continue }
+            throw CredValetError.invalid(
+                "'\(host)' takes in every host under \(domain), and anybody can have one there: a secret that may go "
+                + "to all of them may go to the one somebody sets up to collect it. Name the host that is yours, "
+                + "such as NAME.\(domain).")
+        }
     }
 }

@@ -163,7 +163,7 @@ final class AppStoreTests: XCTestCase {
         let added = try await adding.value
         XCTAssertFalse(store.isChanging)
         XCTAssertEqual(store.records.map(\.ref), [added.ref])
-        XCTAssertEqual(vault.presence.reasons, ["add the record myapp/stripe"])
+        XCTAssertEqual(vault.presence.reasons, ["add the record myapp/stripe, sent to api.stripe.com, files.stripe.com"])
     }
 
     func testAChangeNobodyConfirmsLeavesTheVaultAsItWas() async throws {

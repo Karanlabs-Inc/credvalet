@@ -179,9 +179,10 @@ extension Daemon {
         var hosts = try (draft.hosts ?? []).map { try HostPattern($0) }
         var auth = draft.auth
         if let recipe {
-            if draft.hosts == nil { hosts = recipe.hostPatterns }
+            if draft.hosts == nil { hosts = recipe.defaultHostPatterns }
             if draft.auth == nil { auth = recipe.auth }
         }
+        try HostPattern.refuseSharedDomains(hosts)
         try auth?.validate()
         details.append("kind: \(kind.displayName)" + (service.map { ", service: \($0)" } ?? ""))
         if kind == .sshKey {
@@ -193,11 +194,17 @@ extension Daemon {
                 details.append("it stays in the vault and is not handed to programs")
             }
         } else if hosts.isEmpty {
-            if !request.secrets.isEmpty {
+            if draft.hosts == nil, let recipe, let example = recipe.hostToName {
+                // Every customer of this service has a host of their own,
+                // and the catalog cannot know which one this key is for.
+                details.append(
+                    "no hosts yet: a \(recipe.name) key goes to one host, such as \(example). Until it is added "
+                    + "(`\(Brand.cli) edit \(draft.ref) --host …`), the key is not sent in requests")
+            } else if !request.secrets.isEmpty {
                 details.append("no hosts: its secret can be handed to programs, not sent in requests")
             }
         } else {
-            let chosen = hosts != (recipe?.hostPatterns ?? [])
+            let chosen = hosts != (recipe?.defaultHostPatterns ?? [])
             if chosen { plain = false }
             details.append(
                 "its secret may be sent to: \(hosts.map(\.description).joined(separator: ", "))"
@@ -548,6 +555,10 @@ extension Daemon {
         if let hosts = changes.hosts {
             let patterns = try hosts.map { try HostPattern($0) }
             if patterns != record.hosts {
+                // A pattern the record already has is not held against an
+                // edit that leaves it there, so that the record can still
+                // be changed. A new one of the kind is refused.
+                try HostPattern.refuseSharedDomains(patterns.filter { !record.hosts.contains($0) })
                 let before = record.hosts.map(\.description).joined(separator: ", ")
                 let after = patterns.map(\.description).joined(separator: ", ")
                 first.append("hosts: \(before.isEmpty ? "(none)" : before) → \(after.isEmpty ? "(none)" : after)")

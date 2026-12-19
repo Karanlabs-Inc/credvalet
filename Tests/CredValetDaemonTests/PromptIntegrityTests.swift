@@ -156,6 +156,59 @@ final class PromptIntegrityTests: XCTestCase {
         XCTAssertTrue(try harness.call(Find()).records.isEmpty)
     }
 
+    // MARK: Hosts
+
+    /// `*.supabase.co` is every Supabase project, one that somebody made to
+    /// collect keys included. A key is not let go to all of them.
+    func testASecretIsNotSentToAWholeSharedDomain() throws {
+        // From the catalog, a key for such a service gets no host until
+        // its own is named, and the prompt says so.
+        harness.approver.forget()
+        let added = try harness.add("proj/supabase")
+        XCTAssertEqual(added.hosts, [])
+        XCTAssertNotNil(added.auth, "the recipe is kept for when the host is added")
+        let details = try XCTUnwrap(harness.approver.requests.first).details
+        XCTAssertTrue(details.contains { $0.contains("no hosts yet") && $0.contains("NAME.supabase.co") }, "\(details)")
+
+        // Asked for outright, by adding or by editing.
+        for host in ["*.supabase.co", "*.vercel.app", "*.eu-west-1.amazonaws.com", "*.myshopify.com"] {
+            let message = assertFails(.invalid) { try harness.add("proj/other", hosts: [host], auth: .bearer) }
+            XCTAssertTrue(message.contains("anybody can have one there"), message)
+            var changes = RecordChanges()
+            changes.hosts = [host]
+            assertFails(.invalid) { try harness.call(Edit(ref: try Ref("proj/supabase"), changes: changes)) }
+        }
+
+        // The project's own host is what a record names.
+        var changes = RecordChanges()
+        changes.hosts = ["abcd1234.supabase.co"]
+        XCTAssertEqual(try harness.call(Edit(ref: try Ref("proj/supabase"), changes: changes)).hosts, ["abcd1234.supabase.co"])
+        // A wildcard under a domain of one's own is as good as before.
+        XCTAssertEqual(try harness.add("proj/own", hosts: ["*.internal.example.com"], auth: .bearer).hosts, ["*.internal.example.com"])
+        // Services with a host of their own keep it.
+        XCTAssertEqual(try harness.add("proj/sentry").hosts, ["sentry.io"])
+        XCTAssertEqual(try harness.add("proj/anthropic").hosts, ["api.anthropic.com"])
+    }
+
+    /// A record from before, which still lists the whole domain.
+    func testARecordThatListsAWholeSharedDomainIsNotUsedForIt() throws {
+        let old = Record(
+            ref: try Ref("old/supabase"), kind: .apiKey, hosts: [try HostPattern("*.supabase.co")], auth: .bearer)
+        XCTAssertEqual(old.sharedWildcard(scheme: "https", host: "evil.supabase.co", port: nil)?.domain, "supabase.co")
+        let decision = Policy.decide(
+            record: old, use: .http,
+            request: RequestShape(scheme: "https", host: "evil.supabase.co", port: nil, method: "GET", path: "/"),
+            hasGrant: true)
+        guard case .deny(let reason) = decision else { return XCTFail("\(decision)") }
+        XCTAssertTrue(reason.contains("Name the host that is yours first"), reason)
+
+        // With the project named next to it, that host is as good as any.
+        var named = old
+        named.hosts.append(try HostPattern("abcd1234.supabase.co"))
+        XCTAssertNil(named.sharedWildcard(scheme: "https", host: "abcd1234.supabase.co", port: nil))
+        XCTAssertNotNil(named.sharedWildcard(scheme: "https", host: "evil.supabase.co", port: nil))
+    }
+
     // MARK: Import
 
     private func item(_ name: String, hosts: [String]? = nil) throws -> Add {
