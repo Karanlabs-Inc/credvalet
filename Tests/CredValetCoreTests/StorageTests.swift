@@ -252,6 +252,111 @@ final class AuditLogTests: XCTestCase {
         XCTAssertFalse(log.verify().intact)
     }
 
+    /// Cutting the end off is noticed by the head. Starting the daemon
+    /// again must not make the shorter log the one that checks out.
+    func testCuttingTheEndOffStaysVisibleAfterAStart() throws {
+        let directory = makeScratchDirectory(self)
+        let key = MasterKey.generate()
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let head = directory.appendingPathComponent("audit.head")
+        let log = try makeLog(directory, key: key)
+        for index in 1...5 { try log.append(entry("op\(index)")) }
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+        try (lines.prefix(3).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+
+        // A new daemon finds three entries and a head that counts five.
+        var reopened = try makeLog(directory, key: key)
+        XCTAssertNotNil(reopened.damageFound)
+        XCTAssertFalse(reopened.verify().intact)
+        // Whatever is written from here on, the break stays.
+        try reopened.append(entry("after"))
+        XCTAssertNil(reopened.damageFound)
+        var result = reopened.verify()
+        XCTAssertFalse(result.intact)
+        XCTAssertEqual(result.firstBadLine, 4)
+        XCTAssertEqual(result.entries, 3)
+        // The log says what was found, once, before the entry that came next.
+        let written = try reopened.entries()
+        XCTAssertEqual(written.map(\.operation), ["op1", "op2", "op3", "audit", "after"])
+        XCTAssertEqual(written[3].outcome, .failed)
+        XCTAssertTrue(written[3].detail?.contains("entries were removed from the end") == true, written[3].detail ?? "")
+        XCTAssertEqual(written.map(\.sequence), [1, 2, 3, 6, 7])
+        // And another start changes nothing about that.
+        reopened = try makeLog(directory, key: key)
+        try reopened.append(entry("later"))
+        result = reopened.verify()
+        XCTAssertFalse(result.intact)
+        XCTAssertEqual(result.firstBadLine, 4)
+        XCTAssertEqual(try reopened.entries().filter { $0.operation == "audit" }.count, 1)
+
+        // Taking the head away as well does not help: a log without one is
+        // not taken at its word.
+        for kept in [3, 1] {
+            let other = makeScratchDirectory(self).appendingPathComponent("kept-\(kept)")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            let second = try makeLog(other, key: key)
+            for index in 1...5 { try second.append(entry("op\(index)")) }
+            let otherFile = other.appendingPathComponent("audit.jsonl")
+            let all = try String(contentsOf: otherFile, encoding: .utf8).split(separator: "\n").map(String.init)
+            try (all.prefix(kept).joined(separator: "\n") + "\n").write(to: otherFile, atomically: true, encoding: .utf8)
+            try FileManager.default.removeItem(at: other.appendingPathComponent("audit.head"))
+
+            let started = try makeLog(other, key: key)
+            XCTAssertFalse(started.verify().intact)
+            try started.append(entry("after"))
+            let checked = started.verify()
+            XCTAssertFalse(checked.intact, "a log cut to \(kept) with its head removed checks out")
+            XCTAssertEqual(checked.firstBadLine, kept + 1)
+            XCTAssertTrue(try started.entries().contains {
+                $0.operation == "audit" && $0.detail?.contains("head record of the log was missing") == true
+            })
+            XCTAssertFalse(try makeLog(other, key: key).verify().intact)
+        }
+        _ = head
+    }
+
+    /// The entry is written before its head. A daemon that stops between
+    /// the two has lost nothing, and its log is whole.
+    func testAnEntryWhoseHeadWasNotWrittenIsStillTheLogsOwn() throws {
+        let directory = makeScratchDirectory(self)
+        let key = MasterKey.generate()
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let head = directory.appendingPathComponent("audit.head")
+        let log = try makeLog(directory, key: key)
+        try log.append(entry("op1"))
+        try log.append(entry("op2"))
+        let headOfTwo = try Data(contentsOf: head)
+        try log.append(entry("op3"))
+        try headOfTwo.write(to: head)
+
+        let reopened = try makeLog(directory, key: key)
+        XCTAssertNil(reopened.damageFound)
+        XCTAssertEqual(reopened.verify(), AuditVerification(intact: true, entries: 3))
+        XCTAssertEqual(try reopened.append(entry("op4")).sequence, 4)
+        XCTAssertEqual(reopened.verify(), AuditVerification(intact: true, entries: 4))
+
+        // That is so for one entry of the log's own, and for nothing else.
+        try headOfTwo.write(to: head)
+        var text = try String(contentsOf: file, encoding: .utf8)
+        text += text.split(separator: "\n").last.map { $0.replacingOccurrences(of: "\"sequence\":4", with: "\"sequence\":3") + "\n" } ?? ""
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertNotNil(try makeLog(directory, key: key).damageFound)
+    }
+
+    /// A log that was never written to has a head from the start, so one
+    /// that is found without a head later is one somebody took it from.
+    func testANewLogHasAHeadBeforeItsFirstEntry() throws {
+        let directory = makeScratchDirectory(self)
+        let key = MasterKey.generate()
+        let log = try makeLog(directory, key: key)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("audit.head").path))
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 0))
+        XCTAssertEqual(try makeLog(directory, key: key).verify(), AuditVerification(intact: true, entries: 0))
+        XCTAssertNil(try makeLog(directory, key: key).damageFound)
+        try log.append(entry("op1"))
+        XCTAssertEqual(try makeLog(directory, key: key).verify(), AuditVerification(intact: true, entries: 1))
+    }
+
     func testForgedHeadIsDetected() throws {
         let directory = makeScratchDirectory(self)
         let log = try makeLog(directory, key: .generate())

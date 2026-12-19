@@ -76,8 +76,15 @@ public struct AuditVerification: Codable, Sendable, Equatable {
 /// chain from that point on. A separate head file records the latest MAC and
 /// the entry count, so cutting lines off the end is noticed too.
 ///
+/// That has to hold across a restart as well. A log that is opened is
+/// compared with its head, and one that does not end where the head says
+/// is never taken as it is found: the entries that follow are numbered so
+/// that the break stays in the log for good, and the first of them says
+/// what was found. Otherwise cutting the end off and restarting the daemon
+/// would leave a shorter log that checks out.
+///
 /// What this does not catch: replacing both files with an older, consistent
-/// pair. Nothing kept on the same disk can.
+/// pair, or removing both. Nothing kept on the same disk can.
 ///
 /// Not thread-safe. The daemon serializes access.
 public final class AuditLog {
@@ -95,25 +102,80 @@ public final class AuditLog {
 
     private static let genesis = Data(repeating: 0, count: 32)
 
+    /// What was wrong with the log when it was opened, if anything. It
+    /// goes into the log with the next entry.
+    public private(set) var damageFound: String?
+
     public init(file: URL, headFile: URL, masterKey: MasterKey) throws {
         self.file = file
         self.headFile = headFile
         self.key = masterKey.derive(.audit)
         self.lastMAC = Self.genesis
         self.count = 0
+
         // Pick up where the existing log ends. A damaged log is not a
-        // reason to refuse to start: new entries chain from the last line
-        // that parses, and `verify` reports the damage.
-        if let lines = try? Self.readLines(file) {
-            for line in lines.reversed() {
-                if let entry = try? CredValetJSON.decode(AuditEntry.self, from: line),
-                   let mac = entry.mac.flatMap({ Data(hexString: $0) }) {
-                    lastMAC = mac
-                    count = entry.sequence
-                    break
-                }
+        // reason to refuse to start, and `verify` reports the damage. But
+        // where the log ends is not for the file alone to say: whoever can
+        // write the file can cut entries off its end. The head says where
+        // it ended when the last entry was written.
+        let lines = (try? Self.readLines(file)) ?? []
+        var tail: (entry: AuditEntry, mac: Data, line: Int)?
+        for (index, line) in lines.enumerated().reversed() {
+            if let entry = try? CredValetJSON.decode(AuditEntry.self, from: line),
+               let mac = entry.mac.flatMap({ Data(hexString: $0) }) {
+                tail = (entry, mac, index + 1)
+                break
             }
         }
+        let headExists = FileManager.default.fileExists(atPath: headFile.path)
+
+        if let head = readHead(), let headMAC = Data(hexString: head.mac) {
+            if let tail, tail.line == lines.count, tail.entry.sequence == head.entries,
+               Self.constantTimeEqual(tail.mac, headMAC) {
+                // The log ends where its head says.
+                lastMAC = tail.mac
+                count = tail.entry.sequence
+            } else if lines.isEmpty, head.entries == 0, Self.constantTimeEqual(headMAC, Self.genesis) {
+                // A log nothing was written to yet.
+            } else if let tail, tail.line == lines.count, tail.entry.sequence == head.entries + 1,
+                      authentic(tail.entry, after: headMAC) {
+                // The daemon stopped between writing an entry and writing
+                // its head. The entry is its own, so the head catches up.
+                lastMAC = tail.mac
+                count = tail.entry.sequence
+                try? writeHead()
+            } else {
+                // Entries were removed from the end, or the end was
+                // changed. Go on from the head, not from what is left: the
+                // numbers of the entries that follow then show the break.
+                lastMAC = headMAC
+                count = head.entries
+                damageFound = "when the daemon started, the log did not end where its head record says "
+                    + "(\(head.entries) \(head.entries == 1 ? "entry" : "entries")): "
+                    + "entries were removed from the end, or the end was changed"
+            }
+        } else if lines.isEmpty, !headExists {
+            // No log yet. The head is written now, so that from here on a
+            // log without one is a log somebody took it from.
+            try? writeHead()
+        } else {
+            // There is a log and nothing that vouches for its end. Skip a
+            // number, so that the break shows in what follows.
+            lastMAC = tail?.mac ?? Self.genesis
+            count = (tail?.entry.sequence ?? 0) + 1
+            damageFound = "when the daemon started, the head record of the log was missing or had been changed: "
+                + "entries may have been removed from the end of the log"
+        }
+    }
+
+    /// Whether an entry is one this log wrote right after the entry with
+    /// the given MAC.
+    private func authentic(_ entry: AuditEntry, after previous: Data) -> Bool {
+        var bare = entry
+        bare.mac = nil
+        guard let stored = entry.mac.flatMap({ Data(hexString: $0) }),
+              let expected = try? Self.mac(for: bare, previous: previous, key: key) else { return false }
+        return Self.constantTimeEqual(expected, stored)
     }
 
     /// Appends an entry and returns it as written.
@@ -124,6 +186,17 @@ public final class AuditLog {
     /// and an entry without its head reads as a log that was tampered with.
     @discardableResult
     public func append(_ entry: AuditEntry) throws -> AuditEntry {
+        if let damage = damageFound {
+            // Said once, in the log itself, before anything else is.
+            try put(AuditEntry(
+                requester: Brand.name, processID: getpid(), operation: "audit", outcome: .failed, detail: damage))
+            damageFound = nil
+        }
+        return try put(entry)
+    }
+
+    @discardableResult
+    private func put(_ entry: AuditEntry) throws -> AuditEntry {
         var entry = entry
         entry.sequence = count + 1
         entry.mac = nil
@@ -182,10 +255,13 @@ public final class AuditLog {
         } catch {
             if !FileManager.default.fileExists(atPath: file.path) {
                 // No log yet. That is only fine if nothing was ever logged.
-                if FileManager.default.fileExists(atPath: headFile.path) {
-                    return AuditVerification(intact: false, entries: 0, problem: "the log file is missing")
+                if !FileManager.default.fileExists(atPath: headFile.path) {
+                    return AuditVerification(intact: true, entries: 0)
                 }
-                return AuditVerification(intact: true, entries: 0)
+                if let head = readHead(), head.entries == 0, Data(hexString: head.mac) == Self.genesis {
+                    return AuditVerification(intact: true, entries: 0)
+                }
+                return AuditVerification(intact: false, entries: 0, problem: "the log file is missing")
             }
             return AuditVerification(intact: false, entries: 0, problem: "the log cannot be read")
         }
