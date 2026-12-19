@@ -1,6 +1,6 @@
 # Roadmap
 
-Where kasa is, and what comes next. Nothing here is a promise or a date.
+Where credvalet is, and what comes next. Nothing here is a promise or a date.
 
 ## What exists today
 
@@ -10,10 +10,10 @@ Version 0.1, macOS only, built from source.
   private keys, servers and free notes, grouped by project, service and
   environment. Encrypted on disk. A level per record: open, standard,
   strict or closed to agents.
-- **Using a secret without holding it.** `kasa http` makes the request.
-  `kasa run` starts a command behind a proxy that swaps a placeholder for
-  the key on the way to the key's own service. `kasa ssh` and
-  `kasa git-signing` sign with keys that stay in the vault.
+- **Using a secret without holding it.** `credvalet http` makes the request.
+  `credvalet run` starts a command behind a proxy that swaps a placeholder for
+  the key on the way to the key's own service. `credvalet ssh` and
+  `credvalet git-signing` sign with keys that stay in the vault.
 - **Using a secret inside a program**, when nothing else will do: the
   value goes into the command's environment and is masked in its output.
 - **Approvals.** A person approves a use once, for a while, or every time.
@@ -45,12 +45,12 @@ Roughly in this order.
    the socket.
 4. **Commands started by the daemon.** Tell the person when the program
    asking runs in a sandbox, and stop macOS from attributing started
-   commands to Kasa for privacy permissions.
+   commands to CredValet for privacy permissions.
 5. **SSH approvals that name the server.** Use OpenSSH's host-bound
    signatures and the known hosts of a server record, so that "log in as
    root" becomes "log in to web1 as root".
 6. **Go programs behind the proxy.** They ignore the certificate file. The
-   options are a per-user trust setting for kasa's certificate authority,
+   options are a per-user trust setting for credvalet's certificate authority,
    which every program would then trust, or better support for the tools
    people actually use. This needs a decision, not only code.
 7. **Rules that see more.** Query parameters in rules and prompts. Body
@@ -58,24 +58,24 @@ Roughly in this order.
 8. **An audit log that cannot be set back.** Keep the end of the chain
    where another program cannot put an older one in its place: the
    keychain of a signed build. Record a change before it is made, the way
-   a use is, and have `kasa audit verify` point out the notes about
+   a use is, and have `credvalet audit verify` point out the notes about
    missing entries.
 9. **HTTP/2** in the proxy.
 
 ## Later
 
-- OAuth connections: kasa holds the refresh token and hands out nothing.
+- OAuth connections: credvalet holds the refresh token and hands out nothing.
 - A Linux daemon and proxy, for agents that run on servers, in sandboxes
   and in CI.
 - Other places to keep secrets: 1Password and Bitwarden as backends.
 - Database connections that do not expose the password.
-- Libraries for programs that want to ask kasa directly, and a local HTTP
+- Libraries for programs that want to ask credvalet directly, and a local HTTP
   API.
 - Browser autofill, a browser extension, email aliases.
 - Moving a vault to another Mac as one encrypted file.
 
 ## Not planned
 
-- Team features: shared vaults, roles, single sign-on. kasa is one
+- Team features: shared vaults, roles, single sign-on. credvalet is one
   person's vault on one person's machine.
 - A hosted service. Your keys do not leave your Mac.

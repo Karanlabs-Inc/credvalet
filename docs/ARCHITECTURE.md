@@ -1,64 +1,64 @@
 # Architecture
 
-kasa is a local credential vault for people who work with AI coding agents.
+credvalet is a local credential vault for people who work with AI coding agents.
 A person keeps API keys, tokens, SSH keys and server details in one place.
-An agent can ask kasa to *use* a credential on its behalf. It cannot ask kasa
+An agent can ask credvalet to *use* a credential on its behalf. It cannot ask credvalet
 to *show* one.
 
 This document describes how the pieces fit together and where each decision
-is made in the code. What kasa defends against, and where it stops, is in
+is made in the code. What credvalet defends against, and where it stops, is in
 [SECURITY.md](../SECURITY.md).
 
 ## The rule everything follows
 
 > No operation offered to a client returns the value of a secret.
 
-Clients are the `kasa` command, the MCP server, and anything else that
+Clients are the `credvalet` command, the MCP server, and anything else that
 connects to the daemon's socket. They can search metadata, ask for work to be
 done with a credential, and send new secrets in. A stored value leaves the
 service toward the destination it was stored for, or onto a person's screen
 or clipboard in the app, after they have proved they are there.
 
 A reviewer can check this rule by reading one file: the list of operations in
-`Sources/KasaCore/IPC/Messages.swift`.
+`Sources/CredValetCore/IPC/Messages.swift`.
 
 ## Components
 
 ```
-            people                         agents
-              │                               │
-      ┌───────▼────────┐              ┌───────▼────────┐
-      │  Kasa.app      │              │  kasa (CLI)    │
-      │  menu bar,     │              │  kasa mcp      │
-      │  approvals,    │              └───────┬────────┘
-      │  Touch ID      │                      │ Unix socket
-      └───────┬────────┘                      │ (no secret values)
-              │ in-process                    │
-      ┌───────▼───────────────────────────────▼────────┐
-      │                 KasaDaemon                      │
-      │  vault · policy · approvals · audit             │
-      │  ┌───────────┬───────────┬──────────┬────────┐ │
-      │  │ run broker│ http      │ ssh agent│ proxy  │ │
-      │  │           │ broker    │ (KasaSSH)│(Kasa-  │ │
-      │  │           │           │          │ Proxy) │ │
-      │  └─────┬─────┴─────┬─────┴────┬─────┴───┬────┘ │
-      └────────┼───────────┼──────────┼─────────┼──────┘
-               ▼           ▼          ▼         ▼
-          child process  the API   ssh client  the API
+            people                                   agents
+              │                                         │
+      ┌───────▼─────────┐                    ┌──────────▼─────────┐
+      │  CredValet.app  │                    │  credvalet (CLI)   │
+      │  menu bar,      │                    │  credvalet mcp     │
+      │  approvals,     │                    └──────────┬─────────┘
+      │  Touch ID       │                               │ Unix socket
+      └───────┬─────────┘                               │ (no secret values)
+              │ in-process                              │
+      ┌───────▼─────────────────────────────────────────▼─────────┐
+      │                      CredValetDaemon                      │
+      │  vault · policy · approvals · audit                       │
+      │  ┌────────────┬────────────┬─────────────┬─────────────┐  │
+      │  │ run broker │ http       │ ssh agent   │ proxy       │  │
+      │  │            │ broker     │ (CredValet- │ (CredValet- │  │
+      │  │            │            │  SSH)       │  Proxy)     │  │
+      │  └─────┬──────┴─────┬──────┴──────┬──────┴──────┬──────┘  │
+      └────────┼────────────┼─────────────┼─────────────┼─────────┘
+               ▼            ▼             ▼             ▼
+         child process   the API     ssh client      the API
 ```
 
 | Target | Role |
 | --- | --- |
-| `KasaCore` | Models, vault format, policy, audit log, redaction, IPC messages and client. Foundation and CryptoKit only. |
-| `KasaDaemon` | The service. Owns the master key and the decrypted vault, serves the socket, runs the brokers, asks for approvals. |
-| `KasaSSH` | ssh-agent protocol server and OpenSSH key handling. No dependency on the rest. |
-| `KasaProxy` | Intercepting forward proxy built on SwiftNIO. No dependency on the rest. |
-| `KasaMCP` | MCP server over stdio, agent setup, and the paste guard. A client of the daemon like the CLI. |
-| `kasa` | Command-line tool. |
-| `kasad` | The daemon without the app: for a terminal, for development and for tests. Also the program that starts commands for `kasa run`. |
-| `KasaApp` | Menu bar app. Hosts the daemon in its own process and provides the UI. |
+| `CredValetCore` | Models, vault format, policy, audit log, redaction, IPC messages and client. Foundation and CryptoKit only. |
+| `CredValetDaemon` | The service. Owns the master key and the decrypted vault, serves the socket, runs the brokers, asks for approvals. |
+| `CredValetSSH` | ssh-agent protocol server and OpenSSH key handling. No dependency on the rest. |
+| `CredValetProxy` | Intercepting forward proxy built on SwiftNIO. No dependency on the rest. |
+| `CredValetMCP` | MCP server over stdio, agent setup, and the paste guard. A client of the daemon like the CLI. |
+| `credvalet` | Command-line tool. |
+| `credvaletd` | The daemon without the app: for a terminal, for development and for tests. Also the program that starts commands for `credvalet run`. |
+| `CredValetApp` | Menu bar app. Hosts the daemon in its own process and provides the UI. |
 
-`KasaSSH` and `KasaProxy` know nothing about records or policy. The daemon
+`CredValetSSH` and `CredValetProxy` know nothing about records or policy. The daemon
 plugs into each through one protocol (`SSHAgentBackend`, `ProxyPolicy`).
 This keeps the code that parses untrusted bytes small enough to review, and
 separate from the code that knows what a secret is.
@@ -66,10 +66,10 @@ separate from the code that knows what a secret is.
 ## Data model
 
 A **record** is one credential plus what is needed to use it
-(`Sources/KasaCore/Model/Record.swift`).
+(`Sources/CredValetCore/Model/Record.swift`).
 
 - `ref`: its address, a path such as `layerten/anthropic/prod`. Written
-  `kasa://layerten/anthropic/prod` where a URL reads better.
+  `credvalet://layerten/anthropic/prod` where a URL reads better.
 - `kind`: `apiKey`, `token`, `login`, `server`, `sshKey`, `privateKey`,
   `database`, `recoveryCodes` or `custom`.
 - `fields`: named values. A field is either plain (host name, user name,
@@ -90,26 +90,26 @@ A **record** is one credential plus what is needed to use it
 them through the socket always needs a person's approval, because an agent
 that could repoint `hosts` could send a key anywhere.
 
-For well-known services the catalog (`Sources/KasaCore/Catalog`) fills in
-hosts, recipe and the usual variable name, so `kasa add myapp/anthropic` is
+For well-known services the catalog (`Sources/CredValetCore/Catalog`) fills in
+hosts, recipe and the usual variable name, so `credvalet add myapp/anthropic` is
 enough.
 
 ## Storage
 
-Everything lives in one directory, `~/Library/Application Support/kasa`
-unless `KASA_HOME` says otherwise.
+Everything lives in one directory, `~/Library/Application Support/credvalet`
+unless `CREDVALET_HOME` says otherwise.
 
 | File | Holds |
 | --- | --- |
-| `vault.kasa-vault` | The records. Encrypted as a whole with ChaCha20-Poly1305. |
+| `vault.credvalet-vault` | The records. Encrypted as a whole with ChaCha20-Poly1305. |
 | `audit.jsonl`, `audit.head` | The audit log and the end of its chain. |
 | `proxy-ca.sealed` | The proxy's certificate authority, sealed with the master key. |
-| `kasa-ca.pem`, `ca-bundle.pem` | That authority's certificate, alone and after the system's roots. Public. |
-| `kasa.sock`, `ssh-agent.sock` | The daemon's socket and its SSH agent. Mode `0600`. |
+| `credvalet-ca.pem`, `ca-bundle.pem` | That authority's certificate, alone and after the system's roots. Public. |
+| `credvalet.sock`, `ssh-agent.sock` | The daemon's socket and its SSH agent. Mode `0600`. |
 | `daemon.lock` | Held by the running daemon, so that two never serve one vault. |
 | `master.keyfile` | The master key. Only there with `--insecure-file-key`. |
-| `public-keys/`, `bin/git-sign` | What `kasa ssh` and `kasa git-signing` leave for `ssh` and `git` to read: public keys, and the program git runs to sign. No secrets. |
-| `backups/<time>/` | The agents' files as they were before `kasa setup` changed them. |
+| `public-keys/`, `bin/git-sign` | What `credvalet ssh` and `credvalet git-signing` leave for `ssh` and `git` to read: public keys, and the program git runs to sign. No secrets. |
+| `backups/<time>/` | The agents' files as they were before `credvalet setup` changed them. |
 
 Inside the vault each secret field is sealed again, with a key derived from
 the master key and the field's own salt. The daemon holds ciphertext in
@@ -121,7 +121,7 @@ Where the 256-bit master key lives depends on how the daemon was started:
 
 | Provider | Used by | Protection |
 | --- | --- | --- |
-| Keychain | the app, and `kasad` by default | The item's access list names the signed program. Other programs make macOS ask for the login password. |
+| Keychain | the app, and `credvaletd` by default | The item's access list names the signed program. Other programs make macOS ask for the login password. |
 | Key file | tests and `--insecure-file-key` | File permissions only. For development. |
 
 If a vault exists and its key does not, the daemon stops. It never makes a
@@ -153,7 +153,7 @@ changes the vault needs a person, with one exception: ending approvals
 
 ## Deciding
 
-All decisions go through `Policy.decide` in `KasaCore`, a pure function. In
+All decisions go through `Policy.decide` in `CredValetCore`, a pure function. In
 order:
 
 1. A record that is off limits is refused.
@@ -184,21 +184,21 @@ expiry (four hours by default), and what it covers.
 - A grant given for requests does not cover handing the value to a program.
 - A grant given for an SSH key covers one purpose: logins as one user, or
   signatures of one kind.
-- A **session** (`kasa session start`) creates grants for several records
+- A **session** (`credvalet session start`) creates grants for several records
   with one question, for a task that will need them for a while.
 - Grants live in memory. Restarting the daemon ends them.
 
 The **requester** is derived from the process that connected
 (`ProcessInspector`). The daemon walks up the process tree. If it finds a
 known agent, the requester is that agent's process. Otherwise the scope is
-the nearest shell. A command started by `kasa run` counts as the requester
+the nearest shell. A command started by `credvalet run` counts as the requester
 that asked for it. This scopes grants and makes prompts readable. It is not
 a security boundary: a program that hides its ancestry gets a scope of its
 own with no grants.
 
 The daemon asks an `Approver` for decisions. The app's approver shows a
 window that names the requester, the action and the records, and checks
-that a person is there. `kasad` has a terminal approver and two fixed ones
+that a person is there. `credvaletd` has a terminal approver and two fixed ones
 (`--approve none`, `--approve all`) for tests.
 
 ### The guard
@@ -219,8 +219,8 @@ Three parts of a configuration say something about themselves:
 key is touched. If the key is guarded, the other two have to be true, or
 the daemon does not start. The programs refuse the same combinations
 earlier and in plainer words: the app when it is started with
-`--no-presence` and without `--insecure-file-key`, `kasad` with
-`--approve all`. With a key in the keychain, `kasad` wraps its terminal
+`--no-presence` and without `--insecure-file-key`, `credvaletd` with
+`--approve all`. With a key in the keychain, `credvaletd` wraps its terminal
 approver in `PresenceBackedApprover`, so a `y` is followed by the system's
 dialog.
 
@@ -230,7 +230,7 @@ is already at the window. They pass `Daemon.confirmPresence` instead (see
 
 ## Ways to use a secret
 
-### `kasa http`: the daemon makes the request
+### `credvalet http`: the daemon makes the request
 
 The client names a record and describes a request. The daemon checks the
 host, evaluates rules and approvals, attaches the secret as the recipe
@@ -238,7 +238,7 @@ says, sends the request and returns the response with echoes of the secret
 removed (`HTTPBroker`). A client may not supply the header the credential
 goes in. Redirects are returned, not followed.
 
-### `kasa run`: a command with secrets
+### `credvalet run`: a command with secrets
 
 The daemon starts the command (`RunBroker`). The client passes its terminal
 or pipes; no value crosses the socket.
@@ -283,8 +283,8 @@ to sign: a login as a certain user, or a signature in a certain namespace,
 which is what git asks for. Anything else is refused. The purpose is what
 the person approves and what a grant remembers.
 
-`kasa ssh <server>` runs the system `ssh` with that socket and with the
-host, user and port of a server record. `kasa git-signing <key>` points
+`credvalet ssh <server>` runs the system `ssh` with that socket and with the
+host, user and port of a server record. `credvalet git-signing <key>` points
 git's SSH signing at the same agent.
 
 ## The app
@@ -316,36 +316,36 @@ The pieces:
 | Main window | Records, approvals, activity, rules and settings. |
 
 `main.swift` calls `Trampoline.runIfRequested()` before anything of AppKit
-is touched. When the daemon starts a command for `kasa run` it re-executes
+is touched. When the daemon starts a command for `credvalet run` it re-executes
 its own program, and in the app that program is the app.
 
 The app can be started with `--insecure-file-key` and `--no-presence` for
 development. A yellow banner in every window and a warning in the menu bar
 say so for as long as it runs that way.
 
-`Tests/KasaAppTests/WindowPictures.swift` draws every window into a PNG
+`Tests/CredValetAppTests/WindowPictures.swift` draws every window into a PNG
 file, off screen, from a throwaway vault. See
 [CONTRIBUTING.md](../CONTRIBUTING.md#looking-at-the-app).
 
 ## Agents
 
-`KasaMCP` is what connects an agent to the vault. It is a client of the
+`CredValetMCP` is what connects an agent to the vault. It is a client of the
 daemon, with no more rights than the command line tool.
 
-**The MCP server** (`kasa mcp`) speaks the Model Context Protocol on
-standard input and output. Its tools are `kasa_find`, `kasa_describe`,
-`kasa_check`, `kasa_status`, `kasa_http`, `kasa_run`, `kasa_session` and
-`kasa_save`. None returns a secret, and `kasa_save` has no argument that
+**The MCP server** (`credvalet mcp`) speaks the Model Context Protocol on
+standard input and output. Its tools are `credvalet_find`, `credvalet_describe`,
+`credvalet_check`, `credvalet_status`, `credvalet_http`, `credvalet_run`, `credvalet_session` and
+`credvalet_save`. None returns a secret, and `credvalet_save` has no argument that
 could carry one: a new value comes from the clipboard or from a prompt
 that the person types into. A call to it with what looks like a secret
 anywhere in its arguments is refused, because such a value has already
 been through the model.
 
-**Setup** (`kasa setup`, `AgentSetup`) does up to three things for each
+**Setup** (`credvalet setup`, `AgentSetup`) does up to three things for each
 agent, and each of them can be taken out again with `--remove`:
 
 - It registers the MCP server by running the agent's own command, such as
-  `claude mcp add`. kasa does not write an agent's list of servers itself.
+  `claude mcp add`. credvalet does not write an agent's list of servers itself.
 - It puts a short passage into the file the agent reads at the start of a
   session. The passage stands between two markers (`InstructionBlock`), so
   that it can be replaced or removed without touching the person's own
@@ -355,12 +355,12 @@ agent, and each of them can be taken out again with `--remove`:
   A file that is not strict JSON, one with comments in it for instance, is
   not touched: the person is shown what to add.
 
-Every file kasa changes is copied to `backups/` first. Where the agent's
+Every file credvalet changes is copied to `backups/` first. Where the agent's
 own command writes to the same file, as Gemini CLI's does, the copy is
 taken before that command runs.
 
-**The paste guard** (`kasa hook paste-guard`, `PasteGuard`) is run by the
-agent on each message a person sends. `SecretDetector` in `KasaCore` looks
+**The paste guard** (`credvalet hook paste-guard`, `PasteGuard`) is run by the
+agent on each message a person sends. `SecretDetector` in `CredValetCore` looks
 for the formats of known keys and for values that have the look of one. On
 a match the agent is told not to send the message. It is a seat belt:
 SECURITY.md says what it does not catch.
@@ -370,7 +370,7 @@ SECURITY.md says what it does not catch.
 Every use, change and refusal appends one JSON line: time, requester,
 operation, records, target, outcome. Entries are chained with an HMAC keyed
 from the master key, and the end of the chain is kept beside the log, so
-edits and removals are found by `kasa audit verify`. The log contains no
+edits and removals are found by `credvalet audit verify`. The log contains no
 secret values.
 
 The entry for a use is written before the use, in `Daemon.authorize`, and
@@ -386,7 +386,7 @@ time, is not noticed. SECURITY.md lists it with the known limits.
 
 ## Module contracts
 
-### KasaSSH
+### CredValetSSH
 
 `SSHAgentServer` listens on a socket and hands requests to an
 `SSHAgentBackend` supplied by the daemon: which identities a peer sees, and
@@ -399,7 +399,7 @@ identity and signing requests and refuses everything else. Input from the
 socket is untrusted: message sizes are bounded and malformed frames end the
 connection.
 
-### KasaProxy
+### CredValetProxy
 
 `InterceptingProxy` takes a `CertificateAuthority` and a `ProxyPolicy`. The
 policy decides what happens to a `CONNECT` (intercept, tunnel or deny) and
@@ -413,13 +413,13 @@ what each intercepted request becomes. Whatever the policy says, the proxy:
   client's bytes, and rejects ambiguous body framing,
 - streams bodies and logs nothing.
 
-`Sources/KasaProxy/README.md` describes the path of a request in detail.
+`Sources/CredValetProxy/README.md` describes the path of a request in detail.
 
 ## Conventions
 
 - Swift language mode 5 and a deployment target of macOS 14, in a package
   manifest written for Swift tools 6.0. The [README](../README.md#install)
-  says which toolchain kasa is built and tested with.
+  says which toolchain credvalet is built and tested with.
 - No force unwraps or `try!` on anything derived from input.
 - Never log, print or put in an error message a value that came from a
   secret field.

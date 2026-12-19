@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in kasa.
+Thanks for your interest in credvalet.
 
 ## Before you start
 
@@ -14,7 +14,7 @@ approach.
 
 ## Building and testing
 
-You need Xcode 27 (Swift 6.4), the toolchain kasa is built and tested
+You need Xcode 27 (Swift 6.4), the toolchain credvalet is built and tested
 with. The [README](README.md#install) says what else may work.
 
 ```sh
@@ -31,7 +31,7 @@ agents' settings is read or changed, and no test brings up a dialog.
 To run one suite:
 
 ```sh
-swift test --filter KasaDaemonTests.ProxyTests
+swift test --filter CredValetDaemonTests.ProxyTests
 ```
 
 ## Trying a change by hand
@@ -39,17 +39,17 @@ swift test --filter KasaDaemonTests.ProxyTests
 Run a daemon that keeps its data in a temporary directory:
 
 ```sh
-export KASA_HOME="$(mktemp -d /tmp/kasa-dev-XXXXXX)"
-swift run kasad --insecure-file-key --approve terminal
+export CREDVALET_HOME="$(mktemp -d /tmp/credvalet-dev-XXXXXX)"
+swift run credvaletd --insecure-file-key --approve terminal
 ```
 
-and in another terminal, with the same `KASA_HOME`:
+and in another terminal, with the same `CREDVALET_HOME`:
 
 ```sh
-swift run kasa status
-printf 'sk-made-up-0123456789' | swift run kasa add demo/example \
+swift run credvalet status
+printf 'sk-made-up-0123456789' | swift run credvalet add demo/example \
     --host https://httpbin.org --auth bearer --stdin
-swift run kasa http GET https://httpbin.org/bearer
+swift run credvalet http GET https://httpbin.org/bearer
 ```
 
 `--insecure-file-key` stores the master key in a plain file.
@@ -60,7 +60,7 @@ real secrets.
 The app runs the same way, with the daemon inside it:
 
 ```sh
-swift run KasaApp --insecure-file-key --no-presence
+swift run CredValetApp --insecure-file-key --no-presence
 ```
 
 `--no-presence` leaves out Touch ID. The app says in a yellow banner and in
@@ -69,10 +69,10 @@ the menu bar that it was started like this.
 `--approve all` and `--no-presence` only work together with
 `--insecure-file-key`. A vault whose key is in the Keychain is never served
 with the checks off, and a change that makes that possible is a
-vulnerability, not a convenience. `Tests/KasaDaemonTests/GuardTests.swift`
+vulnerability, not a convenience. `Tests/CredValetDaemonTests/GuardTests.swift`
 holds the line.
 
-Keep `KASA_HOME` short. The daemon's socket lives in it, and a Unix socket
+Keep `CREDVALET_HOME` short. The daemon's socket lives in it, and a Unix socket
 path is limited to about a hundred bytes.
 
 ## Looking at the app
@@ -82,7 +82,7 @@ view should be looked at before it is sent. This draws every window of the
 app into a PNG file:
 
 ```sh
-KASA_PICTURES=/tmp/kasa-pictures swift test --filter WindowPictures
+CREDVALET_PICTURES=/tmp/credvalet-pictures swift test --filter WindowPictures
 ```
 
 The windows are filled from a throwaway vault with made-up records and are
@@ -104,20 +104,20 @@ To build the app as a bundle, the way a person would run it:
 scripts/bundle-app.sh
 ```
 
-The result is `build/Kasa.app`, signed for your Mac only. Nothing is
+The result is `build/CredValet.app`, signed for your Mac only. Nothing is
 installed anywhere else.
 
 ## Where things are
 
 | Path | What |
 | --- | --- |
-| `Sources/KasaCore` | Models, vault format, policy, audit log, redaction, IPC messages. |
-| `Sources/KasaDaemon` | The service: socket, brokers, approvals. |
-| `Sources/KasaSSH` | ssh-agent protocol and OpenSSH keys. |
-| `Sources/KasaProxy` | The intercepting proxy. |
-| `Sources/KasaMCP` | MCP server, agent setup, paste guard. |
-| `Sources/kasa`, `Sources/kasad` | The command line tool and the headless daemon. |
-| `Sources/KasaApp` | The menu bar app. |
+| `Sources/CredValetCore` | Models, vault format, policy, audit log, redaction, IPC messages. |
+| `Sources/CredValetDaemon` | The service: socket, brokers, approvals. |
+| `Sources/CredValetSSH` | ssh-agent protocol and OpenSSH keys. |
+| `Sources/CredValetProxy` | The intercepting proxy. |
+| `Sources/CredValetMCP` | MCP server, agent setup, paste guard. |
+| `Sources/credvalet`, `Sources/credvaletd` | The command line tool and the headless daemon. |
+| `Sources/CredValetApp` | The menu bar app. |
 
 ## Guidelines
 

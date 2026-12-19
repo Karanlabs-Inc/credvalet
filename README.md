@@ -1,4 +1,4 @@
-# kasa
+# credvalet
 
 A vault for the keys you hand to AI coding agents.
 
@@ -6,7 +6,8 @@ Keep your API keys, tokens, SSH keys and server details in one place. Tell
 an agent *"use the Stripe key of myapp"* and it can. What it cannot do is
 read the key.
 
-*Kasa* is Turkish for a safe.
+The name is for the valet key of a car: the one that starts the engine and
+opens nothing else. An agent gets that kind of key.
 
 > **Status: early.** Version 0.1, macOS only, built from source. Nobody
 > outside the project has reviewed it. The parts that lean on the Mac
@@ -14,9 +15,6 @@ read the key.
 > Apple's documentation and tested with stand-ins, not yet on the real
 > thing. Read the [known limits](SECURITY.md#known-limits) before you trust
 > it with a key you could not rotate.
->
-> `kasa` is a working name. Another project's command has the same name,
-> so it may change before a first release.
 
 ## Why
 
@@ -29,26 +27,26 @@ Working with coding agents means handing out credentials all day.
 - A key pasted into a chat is in the transcript, on the provider's
   servers, and in whatever the agent writes to disk next.
 
-kasa keeps the credentials and does the work that needs them. The agent
+credvalet keeps the credentials and does the work that needs them. The agent
 asks for the work, not for the key.
 
-<img src="docs/images/approval-panel.png" width="540" alt="Kasa asks: claude-code wants to run npm run deploy with the record myapp/stripe. The buttons are Deny, Allow once and Allow for 4 hours.">
+<img src="docs/images/approval-panel.png" width="540" alt="CredValet asks: claude-code wants to run npm run deploy with the record myapp/stripe. The buttons are Deny, Allow once and Allow for 4 hours.">
 
 ## How a key is used without being read
 
-Nothing kasa offers to a program returns the value of a stored secret.
-There is no `kasa reveal`. What there is instead:
+Nothing credvalet offers to a program returns the value of a stored secret.
+There is no `credvalet reveal`. What there is instead:
 
 | You want to | Use | Where the secret is while it happens |
 | --- | --- | --- |
-| Call an API | `kasa http` | In kasa. It makes the request and returns the answer, with any echo of the key removed. |
-| Run a program that calls an API | `kasa run` | In kasa. The program gets a placeholder, and a local proxy swaps it for the key on requests to the key's own service. |
-| Log in to a server | `kasa ssh` | In kasa. Its SSH agent signs the login. |
-| Sign commits | `kasa git-signing` | In kasa, the same way. |
-| Run a program that needs the value itself | `kasa run --mode environment` | In that program's environment, masked in its output. |
+| Call an API | `credvalet http` | In credvalet. It makes the request and returns the answer, with any echo of the key removed. |
+| Run a program that calls an API | `credvalet run` | In credvalet. The program gets a placeholder, and a local proxy swaps it for the key on requests to the key's own service. |
+| Log in to a server | `credvalet ssh` | In credvalet. Its SSH agent signs the login. |
+| Sign commits | `credvalet git-signing` | In credvalet, the same way. |
+| Run a program that needs the value itself | `credvalet run --mode environment` | In that program's environment, masked in its output. |
 
 In the first four the agent has nothing to extract. The last one is
-weaker, and kasa says so when it asks you: the value is hidden from a
+weaker, and credvalet says so when it asks you: the value is hidden from a
 transcript, not withheld from a program that goes looking for it. Mark a
 key `--no-env` and it can never be used that way.
 
@@ -58,7 +56,7 @@ written to an audit log.
 
 ## Install
 
-You need a Mac with Xcode 27 (Swift 6.4). That is what kasa is built and
+You need a Mac with Xcode 27 (Swift 6.4). That is what credvalet is built and
 tested with, on macOS 27: on the Mac it is written on, and on GitHub's
 Xcode 27 image for every change. Nothing older has been tried. Xcode 26
 may work. Versions before that will not build it as it is: the packages
@@ -69,24 +67,24 @@ There is no signed release yet, so you build it yourself. See
 [what that means](SECURITY.md#known-limits) for the master key.
 
 ```sh
-git clone https://github.com/yusufkaran/kasa.git && cd kasa
+git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
 ```
 
 ### The app
 
 ```sh
 scripts/bundle-app.sh
-open build/Kasa.app
+open build/CredValet.app
 ```
 
-This builds `build/Kasa.app` and installs nothing anywhere else. The app
+This builds `build/CredValet.app` and installs nothing anywhere else. The app
 lives in the menu bar and holds the vault for as long as it runs. The
-`kasa` command is inside it. To use it from a terminal, link it into a
+`credvalet` command is inside it. To use it from a terminal, link it into a
 folder on your `PATH`. The app's Settings page shows the same line:
 
 ```sh
 sudo mkdir -p /usr/local/bin
-sudo ln -sf "$PWD/build/Kasa.app/Contents/Helpers/kasa" /usr/local/bin/kasa
+sudo ln -sf "$PWD/build/CredValet.app/Contents/Helpers/credvalet" /usr/local/bin/credvalet
 ```
 
 The script signs the app for this Mac only. macOS sees every rebuild as a
@@ -99,9 +97,9 @@ after each one.
 swift build -c release
 ```
 
-This builds `kasa`, the command you and your agents use, and `kasad`, the
-service that holds the vault, in `.build/release`. Run `kasad` in a
-terminal and it asks for your approval there. Use the app or `kasad`, not
+This builds `credvalet`, the command you and your agents use, and `credvaletd`, the
+service that holds the vault, in `.build/release`. Run `credvaletd` in a
+terminal and it asks for your approval there. Use the app or `credvaletd`, not
 both: one vault is served by one of them at a time.
 
 ## Try it
@@ -111,20 +109,20 @@ touches your keychain. It needs the programs that `swift build -c release`
 makes. Start the service in one terminal:
 
 ```sh
-export KASA_HOME="$(mktemp -d /tmp/kasa-try-XXXXXX)"
-.build/release/kasad --insecure-file-key
+export CREDVALET_HOME="$(mktemp -d /tmp/credvalet-try-XXXXXX)"
+.build/release/credvaletd --insecure-file-key
 ```
 
-In a second terminal, with the same `KASA_HOME`, add a key. `kasa` here is
-`.build/release/kasa`, or the link you made. You are asked to type the
+In a second terminal, with the same `CREDVALET_HOME`, add a key. `credvalet` here is
+`.build/release/credvalet`, or the link you made. You are asked to type the
 value, and it does not appear on the screen. Type anything. Then say yes
 in the first terminal, which asks whether the record may be added:
 
 ```console
-$ kasa add demo/httpbin --host https://httpbin.org --auth bearer
+$ credvalet add demo/httpbin --host https://httpbin.org --auth bearer
 Value for demo/httpbin (hidden):
-Added kasa://demo/httpbin
-ref        kasa://demo/httpbin
+Added credvalet://demo/httpbin
+ref        credvalet://demo/httpbin
 kind       api-key
 level      standard
 hosts      httpbin.org
@@ -133,47 +131,47 @@ field key  (secret)
 use with   http, proxy, run
 ```
 
-Now use it. kasa finds the record from the URL, asks you in the first
+Now use it. credvalet finds the record from the URL, asks you in the first
 terminal, attaches the key and makes the request:
 
 ```console
-$ kasa http GET https://httpbin.org/bearer
+$ credvalet http GET https://httpbin.org/bearer
 {
   "authenticated": true,
-  "token": "[redacted by kasa]"
+  "token": "[redacted by credvalet]"
 }
 ```
 
-The service echoed the key back, and kasa removed it from the answer. The
+The service echoed the key back, and credvalet removed it from the answer. The
 same key, given to a program:
 
 ```console
-$ kasa run -e TOKEN=kasa://demo/httpbin -- sh -c 'echo "I hold: $TOKEN"; curl -s -H "Authorization: Bearer $TOKEN" https://httpbin.org/bearer'
-I hold: kasa-placeholder-qX7fHRZPf69knmGV3mmerBx_
+$ credvalet run -e TOKEN=credvalet://demo/httpbin -- sh -c 'echo "I hold: $TOKEN"; curl -s -H "Authorization: Bearer $TOKEN" https://httpbin.org/bearer'
+I hold: credvalet-placeholder-qX7fHRZPf69knmGV3mmerBx_
 {
   "authenticated": true,
-  "token": "[redacted by kasa]"
+  "token": "[redacted by credvalet]"
 }
 ```
 
-The program never had the key. Asked to send it anywhere else, kasa
+The program never had the key. Asked to send it anywhere else, credvalet
 refuses without asking you:
 
 ```console
-$ kasa http demo/httpbin GET https://example.com/
-kasa: demo/httpbin may only be sent to httpbin.org, not to https://example.com
+$ credvalet http demo/httpbin GET https://example.com/
+credvalet: demo/httpbin may only be sent to httpbin.org, not to https://example.com
 ```
 
 `--insecure-file-key` keeps the master key in a plain file. It is for
 trying things out. Without it the master key lives in your keychain.
 
 To try the app the same way, build it with `scripts/bundle-app.sh`, stop
-`kasad`, and start the app from a terminal with the same `KASA_HOME`. A
+`credvaletd`, and start the app from a terminal with the same `CREDVALET_HOME`. A
 yellow banner says for as long as it runs that this is not how to keep
 real secrets:
 
 ```sh
-build/Kasa.app/Contents/MacOS/Kasa --insecure-file-key --no-presence
+build/CredValet.app/Contents/MacOS/CredValet --insecure-file-key --no-presence
 ```
 
 `--no-presence` leaves out Touch ID. It only works together with
@@ -183,8 +181,8 @@ checks cannot be switched off.
 ## Connect your agents
 
 ```sh
-kasa setup --print    # show what would change, and change nothing
-kasa setup            # do it
+credvalet setup --print    # show what would change, and change nothing
+credvalet setup            # do it
 ```
 
 For each agent it finds (Claude Code, Codex, Gemini CLI, OpenCode), setup
@@ -192,22 +190,22 @@ does up to three things:
 
 | Part | What it does |
 | --- | --- |
-| `mcp` | Registers kasa's MCP server, with the agent's own command. The agent gets tools to find a credential, to make a request or run a command with one, and to save a new one. None of them returns a secret. |
-| `rules` | Adds a short passage to the file the agent reads at the start of a session (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`): use kasa, never read or ask for a secret. |
+| `mcp` | Registers credvalet's MCP server, with the agent's own command. The agent gets tools to find a credential, to make a request or run a command with one, and to save a new one. None of them returns a secret. |
+| `rules` | Adds a short passage to the file the agent reads at the start of a session (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`): use credvalet, never read or ask for a secret. |
 | `paste-guard` | Adds a hook that stops a message with a secret in it before it reaches the model. |
 
 This is what `--print` shows for one agent, with the rules and the hook
 cut short here:
 
 ```console
-$ kasa setup --print
-Agents will run: /usr/local/bin/kasa
+$ credvalet setup --print
+Agents will run: /usr/local/bin/credvalet
 
 Claude Code
-  MCP server   would run: claude mcp add --scope user kasa -- /usr/local/bin/kasa mcp
+  MCP server   would run: claude mcp add --scope user credvalet -- /usr/local/bin/credvalet mcp
   rules        would be written to ~/.claude/CLAUDE.md
-                 + <!-- kasa:start: written by `kasa setup`, which replaces it when run again -->
-                 + ## Credentials: use kasa
+                 + <!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->
+                 + ## Credentials: use credvalet
                  …
   paste guard  would be added to ~/.claude/settings.json
                  + {
@@ -218,17 +216,17 @@ Claude Code
 Nothing was changed. Run it without --print to do this.
 ```
 
-A file kasa changes is copied first, into `backups` in the vault folder,
-and changed in one place only. A file kasa cannot read with certainty is
+A file credvalet changes is copied first, into `backups` in the vault folder,
+and changed in one place only. A file credvalet cannot read with certainty is
 left alone, and you are shown what to add by hand. Registering the MCP
-server is the one step kasa leaves to the agent's own command, and that
+server is the one step credvalet leaves to the agent's own command, and that
 command writes the agent's files its own way: Gemini CLI, for one, writes
 its whole settings file anew.
 
 ```sh
-kasa setup claude codex          # only these
-kasa setup --skip paste-guard    # leave a part out
-kasa setup --remove              # take it all out again
+credvalet setup claude codex          # only these
+credvalet setup --skip paste-guard    # leave a part out
+credvalet setup --remove              # take it all out again
 ```
 
 Three things to know:
@@ -238,23 +236,23 @@ Three things to know:
 - **OpenCode** gets the rules. For the MCP server, setup shows the command
   to run and does not run it. There is no paste guard for it.
 - **The paste guard catches a slip. It is not a wall.** It knows a set of
-  key formats, you can overrule it by putting `kasa-allow` first or last
+  key formats, you can overrule it by putting `credvalet-allow` first or last
   in the message, and what you typed may already be in the agent's history
   files. If the hook itself fails, your message goes through.
 
 When the guard stops a message, the agent shows you this:
 
 ```
-kasa stopped this message: it has what looks like a secret in it.
+credvalet stopped this message: it has what looks like a secret in it.
 
   - GitHub token (ghp_…, 40 characters)
 
 It was not sent to the model. To use the secret without the model seeing it:
-  1. Copy it and run:  kasa add <app>/<name> --clipboard
-  2. Send your message again with the name in place of the secret: kasa://<app>/<name>
+  1. Copy it and run:  credvalet add <app>/<name> --clipboard
+  2. Send your message again with the name in place of the secret: credvalet://<app>/<name>
 
 Your agent may still keep what you typed in its history files. If the secret is real, think about replacing it.
-Not a secret? Send the message again with kasa-allow as its first or last word.
+Not a secret? Send the message again with credvalet-allow as its first or last word.
 ```
 
 ## The app
@@ -268,10 +266,10 @@ Settings.
 
 <img src="docs/images/quick-access.png" width="348" alt="The panel under the menu bar: a search field, a line that says one approval is in effect with a Revoke All button next to it, three records under Recently Used, and the others under All Records.">
 
-| Do this | And Kasa |
+| Do this | And CredValet |
 | --- | --- |
 | Click a record, or press ⏎ | Copies the value, after Touch ID. The clipboard is cleared after 30 seconds. |
-| ⇧⏎, or the link button on a row | Copies the reference, `kasa://myapp/stripe`, to paste to an agent. |
+| ⇧⏎, or the link button on a row | Copies the reference, `credvalet://myapp/stripe`, to paste to an agent. |
 | ⌘⏎, or the arrow button on a row | Opens the record in the main window. |
 
 While an agent holds an approval, the panel says so, and **Revoke All**
@@ -300,56 +298,56 @@ a [tool in the tests](CONTRIBUTING.md#looking-at-the-app).
 ## Everyday use
 
 References are written `project/service`, or `project/service/environment`
-when you have more than one. `kasa://myapp/stripe` and `myapp/stripe` mean
+when you have more than one. `credvalet://myapp/stripe` and `myapp/stripe` mean
 the same record.
 
 ### Add what you have
 
 ```sh
-kasa add myapp/anthropic                # a known service: the name is enough
-kasa add myapp/stripe/prod -E prod
-kasa add myapp/internal --host api.internal.example.com --auth header:X-Api-Key
-kasa add myapp/db --kind database --env-name DATABASE_URL
-kasa services                           # the services kasa knows
+credvalet add myapp/anthropic                # a known service: the name is enough
+credvalet add myapp/stripe/prod -E prod
+credvalet add myapp/internal --host api.internal.example.com --auth header:X-Api-Key
+credvalet add myapp/db --kind database --env-name DATABASE_URL
+credvalet services                           # the services credvalet knows
 ```
 
-For the services in `kasa services`, kasa fills in where the key may be
+For the services in `credvalet services`, credvalet fills in where the key may be
 sent and how it is attached. For anything else you say so with `--host` and
 `--auth`. A record without hosts can only be handed to programs.
 
 An agent can store a key for you without seeing it:
 
 ```sh
-kasa add myapp/resend --clipboard   # takes what you copied, then clears the clipboard
-kasa add myapp/resend --ask         # kasa asks you to type it
+credvalet add myapp/resend --clipboard   # takes what you copied, then clears the clipboard
+credvalet add myapp/resend --ask         # credvalet asks you to type it
 ```
 
 ### Bring in a `.env` file
 
 ```console
-$ kasa import .env.local
+$ credvalet import .env.local
 Left in the file (not credentials): PORT
-Wrote /Users/sam/Projects/shop/.kasa.env. Run commands with `kasa run -- <command>`.
+Wrote /Users/sam/Projects/shop/.credvalet.env. Run commands with `credvalet run -- <command>`.
 The values are still in .env.local. Remove them from the file once the vault copy works for you.
-added     kasa://shop/openai
-added     kasa://shop/database-url
+added     credvalet://shop/openai
+added     credvalet://shop/database-url
 ```
 
-`.kasa.env` maps each variable to its record. It holds no secrets and can
+`.credvalet.env` maps each variable to its record. It holds no secrets and can
 be committed:
 
 ```sh
-OPENAI_API_KEY=kasa://shop/openai
-DATABASE_URL=kasa://shop/database-url
+OPENAI_API_KEY=credvalet://shop/openai
+DATABASE_URL=credvalet://shop/database-url
 ```
 
-With it in place, `kasa run -- npm run dev` gives the program what it
-needs. `kasa import --dry-run` shows what would happen first.
+With it in place, `credvalet run -- npm run dev` gives the program what it
+needs. `credvalet import --dry-run` shows what would happen first.
 
 ### Find things
 
 ```console
-$ kasa find
+$ credvalet find
 REF              KIND     SERVICE    LEVEL     ENV NAME           USE WITH
 demo/httpbin     api-key  -          standard  -                  http,proxy,run
 hetzner/web1     server   hetzner    standard  -                  ssh
@@ -358,13 +356,13 @@ myapp/anthropic  api-key  anthropic  standard  ANTHROPIC_API_KEY  http,proxy,run
 myapp/internal   api-key  -          standard  -                  http,proxy,run
 myapp/stripe     api-key  stripe     standard  STRIPE_SECRET_KEY  http,proxy,run
 
-$ kasa show hetzner/web1
-ref         kasa://hetzner/web1
+$ credvalet show hetzner/web1
+ref         credvalet://hetzner/web1
 kind        server
 service     hetzner
 level       standard
 field host  203.0.113.7
-field key   kasa://keys/hetzner
+field key   credvalet://keys/hetzner
 field user  root
 use with    ssh
 ```
@@ -375,9 +373,9 @@ Addresses, user names and other plain fields are shown. Secret fields say
 ### Make requests
 
 ```sh
-kasa http GET https://api.anthropic.com/v1/models
-kasa http myapp/stripe POST https://api.stripe.com/v1/customers -d email=a@example.com
-kasa http POST https://api.openai.com/v1/responses --json '{"model":"…","input":"hi"}'
+credvalet http GET https://api.anthropic.com/v1/models
+credvalet http myapp/stripe POST https://api.stripe.com/v1/customers -d email=a@example.com
+credvalet http POST https://api.openai.com/v1/responses --json '{"model":"…","input":"hi"}'
 ```
 
 Without a record name, the one whose hosts cover the URL is used.
@@ -386,54 +384,54 @@ Redirects are returned, not followed.
 ### Run programs
 
 ```sh
-kasa run --with myapp/stripe -- npm run sync
-kasa run -e DATABASE_URL=kasa://myapp/db -- psql
-kasa run -- npm start                    # uses .kasa.env
+credvalet run --with myapp/stripe -- npm run sync
+credvalet run -e DATABASE_URL=credvalet://myapp/db -- psql
+credvalet run -- npm start                    # uses .credvalet.env
 ```
 
 When a record says which hosts its secret belongs to, the program gets a
-placeholder and its requests go through kasa's proxy. This works with
+placeholder and its requests go through credvalet's proxy. This works with
 programs that honour the usual proxy and certificate variables: curl, git,
 Python, Node and Deno were tested. Go programs and the Ruby that ships
-with macOS do not, and kasa tells you when a command failed without having
-used the proxy. For those, use `kasa http`, or `--mode environment` if you
+with macOS do not, and credvalet tells you when a command failed without having
+used the proxy. For those, use `credvalet http`, or `--mode environment` if you
 accept what that means.
 
 ### Servers and SSH
 
 ```sh
-kasa add keys/hetzner --generate-ssh-key
-kasa add hetzner/web1 --kind server --field host=203.0.113.7 \
-    --field user=root --field key=kasa://keys/hetzner
+credvalet add keys/hetzner --generate-ssh-key
+credvalet add hetzner/web1 --kind server --field host=203.0.113.7 \
+    --field user=root --field key=credvalet://keys/hetzner
 
-kasa show keys/hetzner      # the public key, to put on the server
-kasa ssh hetzner/web1
-kasa ssh hetzner/web1 -- uptime
+credvalet show keys/hetzner      # the public key, to put on the server
+credvalet ssh hetzner/web1
+credvalet ssh hetzner/web1 -- uptime
 ```
 
-`kasa ssh` runs the system's `ssh` and points it at kasa's agent. The
+`credvalet ssh` runs the system's `ssh` and points it at credvalet's agent. The
 private key was made inside the vault and has never been anywhere else.
-An existing key can be added with `kasa add keys/old --kind ssh-key
+An existing key can be added with `credvalet add keys/old --kind ssh-key
 --from-file ~/.ssh/id_ed25519`, as long as it has no passphrase.
 
 To let plain `ssh`, `scp` and `rsync` use the vault's keys, point them at
-the agent in `~/.ssh/config`. The socket path is in `kasa status`:
+the agent in `~/.ssh/config`. The socket path is in `credvalet status`:
 
 ```
 Host *
-    IdentityAgent "~/Library/Application Support/kasa/ssh-agent.sock"
+    IdentityAgent "~/Library/Application Support/credvalet/ssh-agent.sock"
 ```
 
 ### Signed commits
 
 ```sh
-kasa add keys/signing --generate-ssh-key
-kasa git-signing keys/signing            # every repository
-kasa git-signing keys/signing --local    # this repository only
-kasa git-signing keys/signing --print    # show the git settings, change nothing
+credvalet add keys/signing --generate-ssh-key
+credvalet git-signing keys/signing            # every repository
+credvalet git-signing keys/signing --local    # this repository only
+credvalet git-signing keys/signing --print    # show the git settings, change nothing
 ```
 
-git then asks kasa for each signature. Add the public key to your GitHub
+git then asks credvalet for each signature. Add the public key to your GitHub
 or GitLab account as a signing key to have commits shown as verified.
 
 ## Who decides
@@ -450,7 +448,7 @@ Every record has a level. It says how often an agent has to ask.
 | `off-limits` | cannot use it or see that it exists |
 
 ```sh
-kasa edit myapp/stripe/prod --level strict
+credvalet edit myapp/stripe/prod --level strict
 ```
 
 "For a while" is four hours unless you change it in Settings. It holds
@@ -463,12 +461,12 @@ a program.
 For a long task, an agent can ask once for everything it will need:
 
 ```console
-$ kasa session start myapp/anthropic myapp/stripe --for 2h
+$ credvalet session start myapp/anthropic myapp/stripe --for 2h
 Session 94c301cff7: 2 records, ends in 1h 59m.
-End it early with `kasa session end 94c301cff7`.
+End it early with `credvalet session end 94c301cff7`.
 ```
 
-`kasa grants` lists what is approved right now, and `kasa grants revoke`
+`credvalet grants` lists what is approved right now, and `credvalet grants revoke`
 ends all of it.
 
 ### Rules
@@ -477,7 +475,7 @@ Rules decide by method and path. On a record they can open things up or
 close them down. The first one that matches wins:
 
 ```sh
-kasa edit myapp/stripe --rule "deny DELETE" \
+credvalet edit myapp/stripe --rule "deny DELETE" \
                        --rule "ask POST /v1/charges" \
                        --rule "allow GET /v1/**"
 ```
@@ -485,8 +483,8 @@ kasa edit myapp/stripe --rule "deny DELETE" \
 Rules for all records can only take access away:
 
 ```sh
-kasa rules add "deny DELETE" --host api.stripe.com
-kasa rules add "limit * /** 120/min"
+credvalet rules add "deny DELETE" --host api.stripe.com
+credvalet rules add "limit * /** 120/min"
 ```
 
 `allow` lets a request through without asking, `ask` has you approve each
@@ -497,7 +495,7 @@ body.
 An agent can find out what would happen without doing it:
 
 ```console
-$ kasa check DELETE https://api.stripe.com/v1/customers/cus_1
+$ credvalet check DELETE https://api.stripe.com/v1/customers/cus_1
 deny  myapp/stripe  (blocked by rule: deny DELETE /** on api.stripe.com)
 ```
 
@@ -509,11 +507,11 @@ point a key at another host.
 
 With the master key in the keychain, "a person" means Touch ID or your
 password, and not a click or a `y` alone: in the app's panel, in the app's
-own windows, and for an answer typed into `kasad`'s terminal.
+own windows, and for an answer typed into `credvaletd`'s terminal.
 
 ### The audit log
 
-`kasa audit` lists who used what. Three of its lines:
+`credvalet audit` lists who used what. Three of its lines:
 
 ```
 TIME                 OUTCOME   OPERATION  BY                       RECORDS       WHAT
@@ -523,12 +521,12 @@ TIME                 OUTCOME   OPERATION  BY                       RECORDS      
 ```
 
 ```console
-$ kasa audit verify
+$ credvalet audit verify
 Intact: 16 entries.
 ```
 
 The log holds no secret values. Each entry is chained to the one before
-it, so `kasa audit verify` notices an entry that was changed or removed.
+it, so `credvalet audit verify` notices an entry that was changed or removed.
 A use that cannot be written to the log does not happen.
 [SECURITY.md](SECURITY.md) says what the log does not notice.
 
@@ -536,37 +534,37 @@ A use that cannot be written to the log does not happen.
 
 | Command | What it does |
 | --- | --- |
-| `kasa status` | Is the service running, and how does it see you |
-| `kasa find`, `kasa show` | Search records and look at one, without secret values |
-| `kasa services` | The services kasa knows how to authenticate to |
-| `kasa add`, `kasa set`, `kasa edit`, `kasa rm` | Change the vault. Each needs a person. |
-| `kasa import` | Move the secrets of a `.env` file into the vault |
-| `kasa http` | Make a request with a record's credential |
-| `kasa run` | Run a command with secrets from the vault |
-| `kasa ssh`, `kasa git-signing` | Log in and sign with keys that stay in the vault |
-| `kasa check` | Ask whether a use would be allowed |
-| `kasa session`, `kasa grants` | Ask once for a long task. See and end approvals. |
-| `kasa rules` | Block, limit or require approval across all records |
-| `kasa audit` | Who used what, and has the log been altered |
-| `kasa setup` | Connect your coding agents to kasa |
-| `kasa mcp` | The MCP server an agent starts. `kasa setup` registers it. |
+| `credvalet status` | Is the service running, and how does it see you |
+| `credvalet find`, `credvalet show` | Search records and look at one, without secret values |
+| `credvalet services` | The services credvalet knows how to authenticate to |
+| `credvalet add`, `credvalet set`, `credvalet edit`, `credvalet rm` | Change the vault. Each needs a person. |
+| `credvalet import` | Move the secrets of a `.env` file into the vault |
+| `credvalet http` | Make a request with a record's credential |
+| `credvalet run` | Run a command with secrets from the vault |
+| `credvalet ssh`, `credvalet git-signing` | Log in and sign with keys that stay in the vault |
+| `credvalet check` | Ask whether a use would be allowed |
+| `credvalet session`, `credvalet grants` | Ask once for a long task. See and end approvals. |
+| `credvalet rules` | Block, limit or require approval across all records |
+| `credvalet audit` | Who used what, and has the log been altered |
+| `credvalet setup` | Connect your coding agents to credvalet |
+| `credvalet mcp` | The MCP server an agent starts. `credvalet setup` registers it. |
 
 Every command has `--help`, and most have `--json`.
 
-## What kasa does not do
+## What credvalet does not do
 
 It is worth knowing where it stops.
 
 - **An approved use can be a bad use.** An agent that may call an API with
-  your key can do whatever that key allows. Give kasa narrowly scoped keys,
+  your key can do whatever that key allows. Give credvalet narrowly scoped keys,
   and use rules for anything that costs money or deletes things.
 - **Environment mode hides, it does not withhold.** A program that gets a
   value in its environment can write it to a file.
 - **A value you copy is on the clipboard.** For the 30 seconds before
-  kasa clears it, any program running as you can read it, an agent
+  credvalet clears it, any program running as you can read it, an agent
   included. Copy a value when you need to type it somewhere. To give it to
   an agent, copy the reference.
-- **It protects against agents, not against malware.** kasa assumes an
+- **It protects against agents, not against malware.** credvalet assumes an
   agent that runs as you and may be misled. It does not defend against
   root or a compromised system.
 - **A build you make yourself is weaker than a signed release.** The
@@ -577,7 +575,7 @@ It is worth knowing where it stops.
 
 ## Documentation
 
-- [SECURITY.md](SECURITY.md): what kasa promises, who it defends against,
+- [SECURITY.md](SECURITY.md): what credvalet promises, who it defends against,
   known limits, and how to report a problem.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together.
 - [docs/ROADMAP.md](docs/ROADMAP.md): what exists and what comes next.
