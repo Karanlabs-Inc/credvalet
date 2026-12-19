@@ -465,6 +465,10 @@ struct CredValetTools {
         if let envName = record.envName { members.append(JSON.Member("env_name", .string(envName))) }
         if !record.hosts.isEmpty { members.append(JSON.Member("hosts", .array(record.hosts.map(JSON.string)))) }
         members.append(JSON.Member("uses", .array(record.uses.map(JSON.string))))
+        // A key that is past its date or left unused is worth a word to
+        // the person, and the agent is the one talking to them.
+        let notes = Lifecycle.standard.notes(for: record)
+        if !notes.isEmpty { members.append(JSON.Member("attention", .array(notes.map { .string($0.summary()) }))) }
         return .object(members)
     }
 
@@ -481,6 +485,8 @@ struct CredValetTools {
         if !record.rules.isEmpty { members.append(JSON.Member("rules", try JSON(encoding: record.rules))) }
         members.append(JSON.Member("may_go_in_environment", .bool(record.allowEnvironment)))
         if let notes = record.notes { members.append(JSON.Member("notes", .string(notes))) }
+        if let expires = record.expiresAt { members.append(JSON.Member("expires", try JSON(encoding: expires))) }
+        if let used = record.lastUsedAt { members.append(JSON.Member("last_used", try JSON(encoding: used))) }
         members.append(JSON.Member("updated", try JSON(encoding: record.updatedAt)))
         return .object(members)
     }

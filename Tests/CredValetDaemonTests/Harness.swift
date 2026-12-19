@@ -395,6 +395,11 @@ final class EchoServer: @unchecked Sendable {
         if request.target.hasPrefix("/redirect") {
             // Somewhere the credential must not follow.
             answer = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        } else if request.target.hasPrefix("/status/"), let code = Int(request.target.dropFirst("/status/".count).prefix(3)) {
+            // Answers with that status, as a service does when it is
+            // asked about a key.
+            payload = Data(#"{"ok": true}"#.utf8)
+            answer = "HTTP/1.1 \(code) Status\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
         } else {
             let echo: [String: Any] = [
                 "method": request.method, "target": request.target, "headers": headers,

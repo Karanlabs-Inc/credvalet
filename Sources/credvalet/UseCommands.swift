@@ -331,6 +331,132 @@ struct HTTPCommand: ParsableCommand {
     }
 }
 
+struct TestCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "test", abstract: "Ask a service whether a key still works, and what it may do.",
+        discussion: """
+            Makes one harmless request with the record's credential and reads the \
+            answer. \(Brand.displayName) knows such a request for \(ServiceCatalog.servicesWithProbe.count) of its services (`\(Brand.cli) services` marks them). For \
+            another, name one yourself: a request that reads something and changes nothing.
+
+              \(Brand.cli) test myapp/github
+              \(Brand.cli) test myapp/stripe myapp/openai
+              \(Brand.cli) test myapp/internal --url https://api.internal.example.com/v1/me
+
+            It is a request like any other: asked about if the record's level says \
+            so, held to its rules, and written to the audit log.
+
+            Prints works, refused, limited or unclear for each record. Where the \
+            service says so, also what the key may do and when it ends. Exits with 0 \
+            if every key was taken, 1 if one was refused, 2 if one could not be told.
+            """)
+
+    @Argument(help: "The records to test.")
+    var refs: [Ref]
+
+    @Option(help: "The request to make instead of the one \(Brand.displayName) knows: a URL to GET on one of the record's hosts.")
+    var url: String?
+
+    @OptionGroup var output: OutputOptions
+
+    /// What became of one record's test.
+    struct Outcome: Encodable {
+        var ref: String
+        /// `works`, `refused`, `limited`, `unclear`, or `not-tested`.
+        var result: String
+        var request: String?
+        var status: Int?
+        var scopes: [String]?
+        var expiresAt: Date?
+        /// Why there is no verdict.
+        var reason: String?
+    }
+
+    func validate() throws {
+        guard !refs.isEmpty else { throw ValidationError("Name at least one record to test.") }
+        if url != nil, refs.count > 1 { throw ValidationError("--url is for one record.") }
+    }
+
+    func run() throws {
+        var outcomes: [Outcome] = []
+        try attempt {
+            for ref in refs {
+                let outcome = try test(ref)
+                outcomes.append(outcome)
+                if !output.json { Self.show(outcome) }
+            }
+            if output.json { try Output.json(outcomes) }
+        }
+        if outcomes.contains(where: { $0.result == KeyCheck.Verdict.refused.rawValue }) { throw ExitCode(1) }
+        if outcomes.contains(where: { $0.result == KeyCheck.Verdict.unclear.rawValue || $0.result == "not-tested" }) {
+            throw ExitCode(2)
+        }
+    }
+
+    private func test(_ ref: Ref) throws -> Outcome {
+        func untested(_ reason: String) -> Outcome {
+            Outcome(ref: ref.path, result: "not-tested", reason: reason)
+        }
+        // One connection per request: the daemon closes it after a reply.
+        let record = try connect().call(Describe(ref: ref))
+        guard record.uses.contains("http") else {
+            return untested("it is not a credential that is sent in requests")
+        }
+        let probe = record.service.flatMap { ServiceCatalog.probe(forService: $0) }
+        guard let target = url ?? probe?.url else {
+            let service = record.service.map { "the service '\($0)'" } ?? "a record without a service"
+            return untested(
+                "\(Brand.displayName) knows no harmless request for \(service). Name one: "
+                + "\(Brand.cli) test \(ref.path) --url <a URL that only reads>")
+        }
+        let headers = url == nil ? (probe?.headers ?? [:]) : [:]
+        let reply: HTTPCall.Reply
+        do {
+            reply = try connect().call(HTTPCall(
+                ref: ref, method: "GET", url: target,
+                headers: headers.sorted { $0.key < $1.key }.map { HeaderField(name: $0.key, value: $0.value) },
+                timeout: 30))
+        } catch let error as CredValetError where error.code == .denied || error.code == .failed {
+            // Said no to, or not reached. The next record is still worth asking about.
+            return untested(error.message)
+        }
+        let check = url == nil && probe != nil
+            ? probe?.read(status: reply.status, headers: reply.headers, body: reply.body)
+            : KeyCheck(verdict: ServiceProbe.verdict(status: reply.status), status: reply.status)
+        guard let check else { return untested("no answer could be read") }
+        return Outcome(
+            ref: ref.path, result: check.verdict.rawValue, request: "GET \(target)", status: check.status,
+            scopes: check.scopes, expiresAt: check.expiresAt)
+    }
+
+    static func show(_ outcome: Outcome) {
+        var rows: [[String]] = []
+        let told: String
+        switch outcome.result {
+        case KeyCheck.Verdict.works.rawValue: told = "the service took the key"
+        case KeyCheck.Verdict.refused.rawValue: told = "the service turned the key away"
+        case KeyCheck.Verdict.limited.rawValue: told = "the service knows the key and does not allow it this request"
+        case KeyCheck.Verdict.unclear.rawValue: told = "this answer says nothing about the key"
+        default: told = outcome.reason ?? ""
+        }
+        print(Printable.clean("\(outcome.ref)  \(outcome.result.replacingOccurrences(of: "-", with: " ")): \(told)"))
+        if let request = outcome.request, let status = outcome.status {
+            rows.append(["asked", "\(request) → HTTP \(status)"])
+        }
+        if let scopes = outcome.scopes { rows.append(["may do", scopes.joined(separator: ", ")]) }
+        if let expires = outcome.expiresAt {
+            rows.append(["ends", "\(Timestamp.day(expires)) (\(Lifecycle.relative(expires)))"])
+        }
+        // Under the record they are about.
+        for row in rows {
+            print(Printable.clean("  " + row[0].padding(toLength: 8, withPad: " ", startingAt: 0) + row[1]))
+        }
+        if let expires = outcome.expiresAt {
+            warn("To keep that date with the record: \(Brand.cli) edit \(outcome.ref) --expires \(Timestamp.day(expires))")
+        }
+    }
+}
+
 struct CheckCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "check", abstract: "Ask whether a use would be allowed, without doing it.",
