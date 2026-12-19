@@ -1,0 +1,276 @@
+import XCTest
+@testable import CredValetCore
+
+/// A scratch directory with a short path, removed when the test ends.
+func makeScratchDirectory(_ test: XCTestCase) -> URL {
+    let name = "credvalet-t-" + UUID().uuidString.prefix(8).lowercased()
+    let url = URL(fileURLWithPath: "/tmp").appendingPathComponent(name)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    test.addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+    return url
+}
+
+final class VaultTests: XCTestCase {
+    private let secret = Data("sk-test-MADEUP-0123456789abcdef".utf8)
+
+    func testRoundTripThroughDisk() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let key = MasterKey.generate()
+        let vault = try Vault(file: file, masterKey: key)
+        var record = Record(ref: try Ref("app/service"), kind: .apiKey, service: "service")
+        record.setField(Field(name: "key", value: .secret(try vault.seal(secret, recordID: record.id, field: "key"))))
+        record.setField(Field(name: "account", value: .plain("acct_1")))
+        try vault.insert(record)
+        try vault.save()
+
+        let reopened = try Vault(file: file, masterKey: key)
+        let loaded = try XCTUnwrap(reopened.record(try Ref("app/service")))
+        XCTAssertEqual(loaded.field("account")?.plainValue, "acct_1")
+        XCTAssertEqual(try reopened.revealValue(of: loaded, field: nil), secret)
+        XCTAssertEqual(try reopened.revealValue(of: loaded, field: "account"), Data("acct_1".utf8))
+    }
+
+    func testFileContainsNoPlaintext() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let vault = try Vault(file: file, masterKey: .generate())
+        var record = Record(ref: try Ref("visible-ref-name/service"), kind: .apiKey)
+        record.setField(Field(name: "key", value: .secret(try vault.seal(secret, recordID: record.id, field: "key"))))
+        try vault.insert(record)
+        try vault.save()
+
+        let bytes = try Data(contentsOf: file)
+        XCTAssertTrue(bytes.starts(with: Data("CREDVLT1".utf8)))
+        XCTAssertNil(bytes.range(of: secret))
+        // Metadata is encrypted too.
+        XCTAssertNil(bytes.range(of: Data("visible-ref-name".utf8)))
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+    }
+
+    func testWrongKeyAndDamageAreRejected() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let vault = try Vault(file: file, masterKey: .generate())
+        try vault.insert(Record(ref: try Ref("a/b"), kind: .custom))
+        try vault.save()
+
+        XCTAssertThrowsError(try Vault(file: file, masterKey: .generate()))
+
+        var bytes = try Data(contentsOf: file)
+        bytes[bytes.count - 5] ^= 0x01
+        try bytes.write(to: file)
+        XCTAssertThrowsError(try Vault(file: file, masterKey: .generate()))
+
+        try Data("not a vault".utf8).write(to: file)
+        XCTAssertThrowsError(try Vault(file: file, masterKey: .generate()))
+    }
+
+    func testSealedValueIsBoundToRecordAndField() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let vault = try Vault(file: file, masterKey: .generate())
+        let id = UUID()
+        let sealed = try vault.seal(secret, recordID: id, field: "key")
+        XCTAssertEqual(try vault.reveal(sealed, recordID: id, field: "key"), secret)
+        // Moving ciphertext to another record or field must not decrypt.
+        XCTAssertThrowsError(try vault.reveal(sealed, recordID: UUID(), field: "key"))
+        XCTAssertThrowsError(try vault.reveal(sealed, recordID: id, field: "other"))
+        // Sealing twice gives different ciphertext.
+        XCTAssertNotEqual(try vault.seal(secret, recordID: id, field: "key").box, sealed.box)
+    }
+
+    func testAnotherVaultsKeyCannotOpenAField() throws {
+        let directory = makeScratchDirectory(self)
+        let first = try Vault(file: directory.appendingPathComponent("a"), masterKey: .generate())
+        let second = try Vault(file: directory.appendingPathComponent("b"), masterKey: .generate())
+        let id = UUID()
+        let sealed = try first.seal(secret, recordID: id, field: "key")
+        XCTAssertThrowsError(try second.reveal(sealed, recordID: id, field: "key"))
+    }
+
+    func testInsertUpdateRemove() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let vault = try Vault(file: file, masterKey: .generate())
+        var first = Record(ref: try Ref("b/one"), kind: .custom)
+        try vault.insert(first)
+        try vault.insert(Record(ref: try Ref("a/two"), kind: .custom))
+        XCTAssertEqual(vault.records.map(\.ref.path), ["a/two", "b/one"])
+        XCTAssertThrowsError(try vault.insert(Record(ref: try Ref("b/one"), kind: .custom))) { error in
+            XCTAssertEqual((error as? CredValetError)?.code, .exists)
+        }
+
+        // Renaming keeps the identity, and so the sealed values.
+        first.ref = try Ref("b/renamed")
+        try vault.update(first)
+        XCTAssertNil(vault.record(try Ref("b/one")))
+        XCTAssertEqual(vault.record(try Ref("b/renamed"))?.id, first.id)
+
+        first.ref = try Ref("a/two")
+        XCTAssertThrowsError(try vault.update(first))
+
+        try vault.remove(try Ref("a/two"))
+        XCTAssertThrowsError(try vault.remove(try Ref("a/two")))
+        XCTAssertEqual(vault.records.count, 1)
+    }
+
+    func testSetSecretAndLimits() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let vault = try Vault(file: file, masterKey: .generate())
+        let ref = try Ref("a/b")
+        try vault.insert(Record(ref: ref, kind: .apiKey))
+        try vault.setSecret(secret, ref: ref, field: "key")
+        let record = try XCTUnwrap(vault.record(ref))
+        XCTAssertEqual(try vault.revealValue(of: record, field: "key"), secret)
+        XCTAssertThrowsError(try vault.setSecret(Data(), ref: ref, field: "key"))
+        XCTAssertThrowsError(try vault.setSecret(Data(count: Vault.maximumSecretSize + 1), ref: ref, field: "key"))
+        XCTAssertThrowsError(try vault.setSecret(secret, ref: try Ref("no/such"), field: "key"))
+    }
+
+    func testMasterKeyDerivationsAreSeparate() throws {
+        let key = MasterKey.generate()
+        let other = try MasterKey(rawRepresentation: key.rawRepresentation)
+        XCTAssertEqual(key.derive(.audit), other.derive(.audit))
+        XCTAssertNotEqual(key.derive(.audit), key.derive(.vaultFile))
+        XCTAssertNotEqual(key.derive(.field, salt: Data([1])), key.derive(.field, salt: Data([2])))
+        XCTAssertThrowsError(try MasterKey(rawRepresentation: Data(count: 16)))
+    }
+
+    func testSealedFile() throws {
+        let key = MasterKey.generate()
+        let sealer = SealedFile(masterKey: key, purpose: .proxyAuthority)
+        let box = try sealer.seal(Data("certificate key".utf8))
+        XCTAssertEqual(try sealer.open(box), Data("certificate key".utf8))
+        XCTAssertThrowsError(try SealedFile(masterKey: .generate(), purpose: .proxyAuthority).open(box))
+    }
+}
+
+final class AuditLogTests: XCTestCase {
+    private func makeLog(_ directory: URL, key: MasterKey) throws -> AuditLog {
+        try AuditLog(
+            file: directory.appendingPathComponent("audit.jsonl"),
+            headFile: directory.appendingPathComponent("audit.head"), masterKey: key)
+    }
+
+    private func entry(_ operation: String, _ ref: String = "a/b") -> AuditEntry {
+        AuditEntry(requester: "test-agent", processID: 42, operation: operation, records: [ref],
+                   target: "GET https://api.example.com/v1", outcome: .allowed)
+    }
+
+    func testEmptyLogIsIntact() throws {
+        let log = try makeLog(makeScratchDirectory(self), key: .generate())
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 0))
+        XCTAssertTrue(try log.entries().isEmpty)
+    }
+
+    func testAppendReadAndVerify() throws {
+        let directory = makeScratchDirectory(self)
+        let key = MasterKey.generate()
+        let log = try makeLog(directory, key: key)
+        for index in 1...5 { try log.append(entry("op\(index)", index.isMultiple(of: 2) ? "x/y" : "a/b")) }
+
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 5))
+        XCTAssertEqual(try log.entries().map(\.sequence), [1, 2, 3, 4, 5])
+        XCTAssertEqual(try log.entries(limit: 2).map(\.operation), ["op4", "op5"])
+        XCTAssertEqual(try log.entries(matching: "x/y").map(\.operation), ["op2", "op4"])
+
+        // A new instance continues the same chain.
+        let reopened = try makeLog(directory, key: key)
+        try reopened.append(entry("op6"))
+        XCTAssertEqual(reopened.verify(), AuditVerification(intact: true, entries: 6))
+    }
+
+    /// An entry goes in whole, with its head, or not at all.
+    func testAnEntryThatCannotBeWrittenWholeLeavesTheLogAsItWas() throws {
+        let directory = makeScratchDirectory(self)
+        let key = MasterKey.generate()
+        let log = try makeLog(directory, key: key)
+        try log.append(entry("op1"))
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let head = directory.appendingPathComponent("audit.head")
+        let before = try Data(contentsOf: file)
+
+        // The head cannot be replaced while a folder is in its place.
+        let aside = directory.appendingPathComponent("head.aside")
+        try FileManager.default.moveItem(at: head, to: aside)
+        try FileManager.default.createDirectory(at: head, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try log.append(entry("op2"))) { error in
+            XCTAssertEqual((error as? CredValetError)?.code, .storage)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), before, "an entry without its head was left in the log")
+
+        // With the head back, the log goes on from where it was.
+        try FileManager.default.removeItem(at: head)
+        try FileManager.default.moveItem(at: aside, to: head)
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 1))
+        XCTAssertEqual(try log.append(entry("op3")).sequence, 2)
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 2))
+        XCTAssertEqual(try makeLog(directory, key: key).verify(), AuditVerification(intact: true, entries: 2))
+
+        // The same when it is the log that cannot be written.
+        try FileManager.default.moveItem(at: file, to: aside)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let headBefore = try Data(contentsOf: head)
+        XCTAssertThrowsError(try log.append(entry("op4")))
+        XCTAssertEqual(try Data(contentsOf: head), headBefore)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: aside, to: file)
+        XCTAssertEqual(try log.append(entry("op5")).sequence, 3)
+        XCTAssertEqual(log.verify(), AuditVerification(intact: true, entries: 3))
+    }
+
+    func testEditingALineIsDetected() throws {
+        let directory = makeScratchDirectory(self)
+        let log = try makeLog(directory, key: .generate())
+        for index in 1...4 { try log.append(entry("op\(index)")) }
+
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        try text.replacingOccurrences(of: "\"op2\"", with: "\"xx2\"").write(to: file, atomically: true, encoding: .utf8)
+
+        let result = log.verify()
+        XCTAssertFalse(result.intact)
+        XCTAssertEqual(result.firstBadLine, 2)
+    }
+
+    func testRemovingLinesIsDetected() throws {
+        let directory = makeScratchDirectory(self)
+        let log = try makeLog(directory, key: .generate())
+        for index in 1...4 { try log.append(entry("op\(index)")) }
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+
+        // From the middle.
+        try ([lines[0], lines[2], lines[3]].joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(log.verify().firstBadLine, 2)
+
+        // From the end: every remaining line is valid, only the head knows.
+        try (lines.prefix(3).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        let truncated = log.verify()
+        XCTAssertFalse(truncated.intact)
+        XCTAssertNil(truncated.firstBadLine)
+
+        // The whole file.
+        try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(log.verify().intact)
+    }
+
+    func testForgedHeadIsDetected() throws {
+        let directory = makeScratchDirectory(self)
+        let log = try makeLog(directory, key: .generate())
+        for index in 1...3 { try log.append(entry("op\(index)")) }
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let head = directory.appendingPathComponent("audit.head")
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+        try (lines.prefix(2).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+
+        // Rewrite the head to claim two entries. Without the key its tag
+        // cannot be recomputed.
+        let headText = try String(contentsOf: head, encoding: .utf8).replacingOccurrences(of: "\"entries\":3", with: "\"entries\":2")
+        try headText.write(to: head, atomically: true, encoding: .utf8)
+        XCTAssertFalse(log.verify().intact)
+    }
+
+    func testAnotherKeyDoesNotVerify() throws {
+        let directory = makeScratchDirectory(self)
+        try makeLog(directory, key: .generate()).append(entry("op"))
+        XCTAssertFalse(try makeLog(directory, key: .generate()).verify().intact)
+    }
+}

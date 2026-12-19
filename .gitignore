@@ -13,7 +13,7 @@ dist/
 .DS_Store
 
 # Never commit a vault, a key file or an environment file
-*.kasa-vault
+*.credvalet-vault
 *.keyfile
 .env
 .env.*

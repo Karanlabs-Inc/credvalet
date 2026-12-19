@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "kasa",
+    name: "credvalet",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "kasa", targets: ["kasa"]),
-        .executable(name: "kasad", targets: ["kasad"]),
-        .executable(name: "KasaApp", targets: ["KasaApp"]),
-        .library(name: "KasaCore", targets: ["KasaCore"]),
+        .executable(name: "credvalet", targets: ["credvalet"]),
+        .executable(name: "credvaletd", targets: ["credvaletd"]),
+        .executable(name: "CredValetApp", targets: ["CredValetApp"]),
+        .library(name: "CredValetCore", targets: ["CredValetCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.3.0"),
@@ -21,15 +21,15 @@ let package = Package(
     targets: [
         // Models, vault format, policy, audit log, redaction and the IPC
         // protocol. Depends on nothing but Foundation and CryptoKit.
-        .target(name: "KasaCore"),
+        .target(name: "CredValetCore"),
 
         // ssh-agent protocol server and OpenSSH key handling. Self-contained.
-        .target(name: "KasaSSH"),
+        .target(name: "CredValetSSH"),
 
         // Local intercepting proxy that attaches credentials to outbound
         // requests. Self-contained; the daemon supplies the policy.
         .target(
-            name: "KasaProxy",
+            name: "CredValetProxy",
             dependencies: [
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
@@ -43,46 +43,46 @@ let package = Package(
         ),
 
         // The service that owns the vault: socket server, brokers, approvals.
-        .target(name: "KasaDaemon", dependencies: ["KasaCore", "KasaSSH", "KasaProxy"]),
+        .target(name: "CredValetDaemon", dependencies: ["CredValetCore", "CredValetSSH", "CredValetProxy"]),
 
         // What connects agents to the vault: the Model Context Protocol
         // server, the setup that teaches agents to use it, and their hooks.
         // A client of the daemon, like the command line tool.
-        .target(name: "KasaMCP", dependencies: ["KasaCore"]),
+        .target(name: "CredValetMCP", dependencies: ["CredValetCore"]),
 
-        // `kasa`: the command-line door used by people and agents.
+        // `credvalet`: the command-line door used by people and agents.
         .executableTarget(
-            name: "kasa",
+            name: "credvalet",
             dependencies: [
-                "KasaCore",
-                "KasaMCP",
+                "CredValetCore",
+                "CredValetMCP",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
 
-        // `kasad`: headless daemon for development, CI and servers.
-        .executableTarget(name: "kasad", dependencies: ["KasaDaemon"]),
+        // `credvaletd`: headless daemon for development, CI and servers.
+        .executableTarget(name: "credvaletd", dependencies: ["CredValetDaemon"]),
 
         // Menu bar app. Hosts the daemon in-process and owns the UI.
-        .executableTarget(name: "KasaApp", dependencies: ["KasaCore", "KasaDaemon"]),
+        .executableTarget(name: "CredValetApp", dependencies: ["CredValetCore", "CredValetDaemon"]),
 
-        .testTarget(name: "KasaCoreTests", dependencies: ["KasaCore"]),
-        .testTarget(name: "KasaSSHTests", dependencies: ["KasaSSH"]),
+        .testTarget(name: "CredValetCoreTests", dependencies: ["CredValetCore"]),
+        .testTarget(name: "CredValetSSHTests", dependencies: ["CredValetSSH"]),
         .testTarget(
-            name: "KasaProxyTests",
+            name: "CredValetProxyTests",
             dependencies: [
-                "KasaProxy",
+                "CredValetProxy",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
             ]
         ),
-        .testTarget(name: "KasaDaemonTests", dependencies: ["KasaDaemon", "KasaCore", "KasaProxy", "kasa", "kasad"]),
-        .testTarget(name: "KasaAppTests", dependencies: ["KasaApp", "KasaCore", "KasaDaemon", "kasad"]),
-        // The MCP tests talk to a real daemon, and `run` needs `kasad` as
+        .testTarget(name: "CredValetDaemonTests", dependencies: ["CredValetDaemon", "CredValetCore", "CredValetProxy", "credvalet", "credvaletd"]),
+        .testTarget(name: "CredValetAppTests", dependencies: ["CredValetApp", "CredValetCore", "CredValetDaemon", "credvaletd"]),
+        // The MCP tests talk to a real daemon, and `run` needs `credvaletd` as
         // the program that starts commands.
-        .testTarget(name: "KasaMCPTests", dependencies: ["KasaMCP", "KasaCore", "KasaDaemon", "kasa", "kasad"]),
+        .testTarget(name: "CredValetMCPTests", dependencies: ["CredValetMCP", "CredValetCore", "CredValetDaemon", "credvalet", "credvaletd"]),
     ],
     swiftLanguageModes: [.v5]
 )

@@ -16,7 +16,7 @@ jobs:
   test:
     name: Build and test
     # xcode-27 is one of GitHub's own hosted images, not a runner of ours:
-    # the one with Xcode 27, the toolchain kasa is built and tested with.
+    # the one with Xcode 27, the toolchain credvalet is built and tested with.
     # The packages pinned in Package.resolved need Swift 6.2, which the
     # default Xcode of the macos-15 image does not have.
     runs-on: xcode-27

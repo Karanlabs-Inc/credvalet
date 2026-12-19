@@ -1,0 +1,295 @@
+import XCTest
+@testable import CredValetCore
+
+final class RedactorTests: XCTestCase {
+    private let secret = "sk-test-MADEUP-0123456789abcdefXYZ"
+    private let marker = "[redacted by credvalet]"
+
+    private func redact(_ text: String, secrets: [String]? = nil) -> String {
+        Redactor(secrets: (secrets ?? [secret]).map { Data($0.utf8) }).redacting(text)
+    }
+
+    func testPlainOccurrences() {
+        XCTAssertEqual(redact("key=\(secret)\n"), "key=\(marker)\n")
+        XCTAssertEqual(redact("\(secret)\(secret)"), "\(marker)\(marker)")
+        XCTAssertEqual(redact("nothing to see"), "nothing to see")
+        XCTAssertEqual(redact(""), "")
+    }
+
+    func testCommonEncodings() {
+        let data = Data(secret.utf8)
+        XCTAssertFalse(redact("b64: \(data.base64EncodedString())").contains(data.base64EncodedString()))
+        XCTAssertFalse(redact("b64url: \(data.base64URLString)").contains(data.base64URLString))
+        XCTAssertFalse(redact("hex: \(data.hexString)").contains(data.hexString))
+        XCTAssertFalse(redact("HEX: \(data.hexString.uppercased())").contains(data.hexString.uppercased()))
+
+        let odd = "p@ss word/with+chars&more=1"
+        let encoded = "p%40ss%20word%2Fwith%2Bchars%26more%3D1"
+        XCTAssertFalse(redact("q=\(encoded)", secrets: [odd]).contains(encoded))
+        // Some servers write escapes in lower case, and a form body has a
+        // plus sign for a space.
+        let lower = "p%40ss%20word%2fwith%2bchars%26more%3d1"
+        XCTAssertEqual(redact("q=\(lower)", secrets: [odd]), "q=\(marker)")
+        let form = "p%40ss+word%2Fwith%2Bchars%26more%3D1"
+        XCTAssertEqual(redact("q=\(form)", secrets: [odd]), "q=\(marker)")
+        XCTAssertFalse(redact(#"{"k":"quote\"and\\slash-long-enough"}"#, secrets: [#"quote"and\slash-long-enough"#]).contains("slash-long"))
+    }
+
+    /// A path escapes fewer characters than a query does. Whoever writes a
+    /// secret into one asks for the form it takes there.
+    func testEscapedFormsForACharacterSetOfTheCallersOwn() {
+        var path = CharacterSet.alphanumerics
+        path.insert(charactersIn: "-._~:+")
+        let forms = Redactor.escapedForms(of: "12345:AB+cd?ef#gh%ij", allowing: path)
+        XCTAssertEqual(
+            forms.map { String(decoding: $0, as: UTF8.self) },
+            ["12345:AB+cd%3Fef%23gh%25ij", "12345:AB+cd%3fef%23gh%25ij"])
+        // The redactor does not come to that form by itself.
+        let echoed = "GET /bot12345:AB+cd%3Fef%23gh%25ij/getMe"
+        XCTAssertEqual(redact(echoed, secrets: ["12345:AB+cd?ef#gh%ij"]), echoed)
+        XCTAssertEqual(
+            Redactor(secrets: [Data("12345:AB+cd?ef#gh%ij".utf8)] + forms).redacting(echoed), "GET /bot\(marker)/getMe")
+
+        // Nothing to add for a text that stays as it is.
+        XCTAssertTrue(Redactor.escapedForms(of: "plain-TOKEN_123", allowing: path).isEmpty)
+        // Escapes change case. The text around them does not, and what
+        // only looks like an escape is left alone.
+        XCTAssertEqual(Redactor.lowercasingEscapes("A%2FB%zzC%4"), "A%2fB%zzC%4")
+        XCTAssertEqual(Redactor.lowercasingEscapes("%C3%A9%"), "%c3%a9%")
+    }
+
+    func testBase64InsideALongerValue() {
+        // `Authorization: Basic base64(user:secret)` for user names of every
+        // length modulo three.
+        for user in ["a", "ab", "abc", "abcd", "abcde"] {
+            let header = Data("\(user):\(secret)".utf8).base64EncodedString()
+            let output = redact("Authorization: Basic \(header)")
+            XCTAssertTrue(output.contains(marker), "user '\(user)'")
+            // What is left must not decode to anything containing most of
+            // the secret.
+            let leaked = output.replacingOccurrences(of: marker, with: "")
+            XCTAssertLessThan(leaked.count, "Authorization: Basic ".count + 12, "user '\(user)' leaks: \(leaked)")
+        }
+    }
+
+    func testStreamingAcrossChunkBoundaries() {
+        let text = "before \(secret) middle \(secret) after"
+        for size in [1, 2, 3, 5, 7, 16, 33] {
+            var redactor = Redactor(secrets: [Data(secret.utf8)])
+            var output = Data()
+            let bytes = Array(text.utf8)
+            var index = 0
+            while index < bytes.count {
+                let end = min(index + size, bytes.count)
+                output.append(redactor.process(Data(bytes[index..<end])))
+                index = end
+            }
+            output.append(redactor.finish())
+            XCTAssertEqual(String(decoding: output, as: UTF8.self), "before \(marker) middle \(marker) after", "chunk size \(size)")
+        }
+    }
+
+    func testOnlyHoldsBackWhatCouldBeASecret() {
+        var redactor = Redactor(secrets: [Data(secret.utf8)])
+        // Nothing here starts a secret, so everything passes straight
+        // through. An interactive prompt must not get stuck in the buffer.
+        XCTAssertEqual(redactor.process(Data("Password: ".utf8)), Data("Password: ".utf8))
+        // A partial match is held, then released when it turns out not to
+        // be one.
+        XCTAssertEqual(redactor.process(Data("x sk-te".utf8)), Data("x ".utf8))
+        XCTAssertEqual(redactor.process(Data("a!".utf8)), Data("sk-tea!".utf8))
+        XCTAssertEqual(redactor.process(Data("sk-test-MADE".utf8)), Data())
+        XCTAssertEqual(redactor.finish(), Data("sk-test-MADE".utf8))
+    }
+
+    func testLongestMatchWinsAcrossChunks() {
+        // The stable Base64 prefix is itself a pattern. The full encoding
+        // must still be removed when it arrives in two pieces.
+        let value = "0123456789abcdefg"  // 17 bytes: Base64 ends in padding
+        let encoded = Data(value.utf8).base64EncodedString()
+        var redactor = Redactor(secrets: [Data(value.utf8)])
+        var output = redactor.process(Data(encoded.prefix(20).utf8))
+        output.append(redactor.process(Data(encoded.dropFirst(20).utf8)))
+        output.append(redactor.finish())
+        XCTAssertEqual(String(decoding: output, as: UTF8.self), marker)
+    }
+
+    func testShortSecretsAreNotSearchedFor() {
+        XCTAssertEqual(redact("the cat sat", secrets: ["cat"]), "the cat sat")
+        XCTAssertTrue(Redactor(secrets: [Data("abc".utf8)]).isEmpty)
+    }
+
+    func testMultiLineSecretsAreRedactedLineByLine() {
+        let pem = """
+        -----BEGIN PRIVATE KEY-----
+        MADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUP0001
+        MADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUP0002
+        -----END PRIVATE KEY-----
+        """
+        let output = redact("line: MADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUP0002 end", secrets: [pem])
+        XCTAssertEqual(output, "line: \(marker) end")
+        XCTAssertEqual(redact(pem, secrets: [pem]), marker)
+    }
+
+    func testTrailingNewlineInStoredValueIsIgnored() {
+        XCTAssertEqual(redact("v=\(secret)", secrets: [secret + "\n"]), "v=\(marker)")
+    }
+
+    func testTheFormsOfASecretCanBeUsedElsewhere() {
+        let data = Data(secret.utf8)
+        let forms = Redactor.forms(of: data)
+        XCTAssertEqual(forms.first, data)
+        XCTAssertTrue(forms.contains(Data(data.base64EncodedString().utf8)))
+        XCTAssertTrue(forms.contains(Data(data.hexString.utf8)))
+        // What is inside a Basic credential is found by one of them.
+        let basic = Data("user:\(secret)".utf8).base64EncodedString()
+        XCTAssertTrue(forms.contains { basic.contains(String(decoding: $0, as: UTF8.self)) })
+        // A value too short to search for safely has none.
+        XCTAssertTrue(Redactor.forms(of: Data("abc".utf8)).isEmpty)
+    }
+
+    func testBinaryOutputPassesThrough() {
+        let binary = Data((0...255).map { UInt8($0) })
+        XCTAssertEqual(Redactor(secrets: [Data(secret.utf8)]).redacting(binary), binary)
+    }
+}
+
+final class LineEndTests: XCTestCase {
+    func testLineEndsAfterTheLastLineAreDropped() {
+        XCTAssertEqual("value\n".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\r".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\n\n\r".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("".withoutTrailingLineEnds, "")
+        XCTAssertEqual("\n\r\n".withoutTrailingLineEnds, "")
+    }
+
+    /// A carriage return and a line feed together are one `Character`,
+    /// which is what a check with `hasSuffix("\n")` does not see.
+    func testAWindowsLineEndIsDroppedToo() {
+        XCTAssertFalse("value\r\n".hasSuffix("\n"), "the reason this is not done with hasSuffix")
+        XCTAssertEqual("value\r\n".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\r\n\r\n".withoutTrailingLineEnds, "value")
+        XCTAssertEqual("value\n\r\n".withoutTrailingLineEnds, "value")
+    }
+
+    func testOnlyTheEndIsTouched() {
+        XCTAssertEqual("\r\nfirst\r\nsecond\r\n".withoutTrailingLineEnds, "\r\nfirst\r\nsecond")
+        XCTAssertEqual("value \n".withoutTrailingLineEnds, "value ")
+        XCTAssertEqual("e\u{301}\n".withoutTrailingLineEnds, "e\u{301}")
+        XCTAssertEqual("value\u{2028}".withoutTrailingLineEnds, "value\u{2028}", "only the two characters a file ends a line with")
+    }
+}
+
+final class DotEnvTests: XCTestCase {
+    func testCommonForms() {
+        let text = """
+        # comment
+        PLAIN=value
+        export EXPORTED=yes
+          SPACED = spaced value   # trailing comment
+        EMPTY=
+        HASH=abc#def
+        SINGLE='literal $HOME \\n'
+        DOUBLE="line1\\nline2 \\"quoted\\""
+        URL=postgres://user:pw@host:5432/db?sslmode=require
+
+        not an assignment
+        YAML_STYLE: yes
+        """
+        let entries = Dictionary(uniqueKeysWithValues: DotEnv.parse(text).map { ($0.name, $0.value) })
+        XCTAssertEqual(entries["PLAIN"], "value")
+        XCTAssertEqual(entries["EXPORTED"], "yes")
+        XCTAssertEqual(entries["SPACED"], "spaced value")
+        XCTAssertEqual(entries["EMPTY"], "")
+        XCTAssertEqual(entries["HASH"], "abc#def")
+        XCTAssertEqual(entries["SINGLE"], "literal $HOME \\n")
+        XCTAssertEqual(entries["DOUBLE"], "line1\nline2 \"quoted\"")
+        XCTAssertEqual(entries["URL"], "postgres://user:pw@host:5432/db?sslmode=require")
+        XCTAssertEqual(entries["YAML_STYLE"], "yes")
+        XCTAssertEqual(entries.count, 9)
+    }
+
+    func testMultiLineValuesAndLineNumbers() {
+        let text = "FIRST=1\nKEY=\"-----BEGIN-----\nMADEUP\n-----END-----\"\nAFTER=2\r\nLAST=3"
+        let entries = DotEnv.parse(text)
+        XCTAssertEqual(entries.map(\.name), ["FIRST", "KEY", "AFTER", "LAST"])
+        XCTAssertEqual(entries[1].value, "-----BEGIN-----\nMADEUP\n-----END-----")
+        XCTAssertEqual(entries.map(\.line), [1, 2, 5, 6])
+    }
+
+    func testUnterminatedQuoteDoesNotSwallowTheFile() {
+        let entries = DotEnv.parse("A=\"oops\nB=2\n\nC='also open \nD=4")
+        XCTAssertEqual(entries.map(\.name), ["A", "B", "C", "D"])
+        XCTAssertEqual(entries.map(\.value), ["oops", "2", "also open", "4"])
+        XCTAssertEqual(entries.map(\.line), [1, 2, 4, 5])
+    }
+
+    func testSecretHeuristics() {
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "ANTHROPIC_API_KEY", value: "x"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "MY_SERVICE_TOKEN", value: "x"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "DB_PASSWORD", value: "x"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "DATABASE_URL", value: "postgres://u:p@h/db"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "TELEGRAM_BOT_TOKEN", value: "x"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "PORT", value: "3000"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "NEXT_PUBLIC_API_KEY", value: "x"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "STRIPE_PUBLISHABLE_KEY", value: "x"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "DATABASE_URL", value: "postgres://localhost/db"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "API_KEY", value: ""))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "API_KEY", value: "credvalet://a/b"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "AUTH_URL", value: "https://example.com/login"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "MONKEY_BUSINESS", value: "x"))
+    }
+
+    func testEnvironmentFromFileName() {
+        XCTAssertNil(SecretHeuristics.environment(fromFileName: ".env"))
+        XCTAssertNil(SecretHeuristics.environment(fromFileName: ".env.local"))
+        XCTAssertEqual(SecretHeuristics.environment(fromFileName: ".env.production"), "prod")
+        XCTAssertEqual(SecretHeuristics.environment(fromFileName: ".env.production.local"), "prod")
+        XCTAssertEqual(SecretHeuristics.environment(fromFileName: ".env.staging"), "staging")
+        XCTAssertNil(SecretHeuristics.environment(fromFileName: "config.json"))
+    }
+}
+
+final class ManifestTests: XCTestCase {
+    func testParsesReferencesAndLiterals() throws {
+        let manifest = try Manifest(parsing: """
+        # comment
+        ANTHROPIC_API_KEY=credvalet://shared/anthropic
+        DATABASE_URL=credvalet://app/db#url
+        LOG_LEVEL=debug
+        """)
+        XCTAssertEqual(manifest.bindings, [
+            EnvBinding(name: "ANTHROPIC_API_KEY", pointer: try SecretPointer("shared/anthropic")),
+            EnvBinding(name: "DATABASE_URL", pointer: try SecretPointer("app/db#url")),
+        ])
+        XCTAssertEqual(manifest.literals, ["LOG_LEVEL": "debug"])
+    }
+
+    func testErrorsNameTheLine() {
+        XCTAssertThrowsError(try Manifest(parsing: "OK=1\nBAD=credvalet://not a ref\n")) { error in
+            XCTAssertTrue((error as? CredValetError)?.message.contains("line 2") ?? false)
+        }
+    }
+
+    func testSerializationRoundTrips() throws {
+        var manifest = Manifest()
+        manifest.set("KEY", pointer: try SecretPointer("a/b"))
+        manifest.set("KEY", pointer: try SecretPointer("a/c#token"))
+        manifest.entries.append(.init(name: "GREETING", literal: "hello \"world\" # not a comment"))
+        manifest.entries.append(.init(name: "SIMPLE", literal: "1"))
+        let parsed = try Manifest(parsing: manifest.serialized)
+        XCTAssertEqual(parsed, manifest)
+        XCTAssertEqual(parsed.bindings.count, 1)
+    }
+
+    func testLocateWalksUp() throws {
+        let root = makeScratchDirectory(self)
+        let nested = root.appendingPathComponent("a/b/c")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        XCTAssertNil(Manifest.locate(from: nested, home: root))
+        try "X=1\n".write(to: root.appendingPathComponent("a/\(Manifest.fileName)"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(Manifest.locate(from: nested, home: root)?.resolvingSymlinksInPath().path,
+                       root.appendingPathComponent("a/\(Manifest.fileName)").resolvingSymlinksInPath().path)
+    }
+}

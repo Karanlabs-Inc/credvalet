@@ -26,7 +26,7 @@ identity="${SIGN_IDENTITY:--}"
 
 # The names come from the one file that holds them.
 brand() {
-    sed -n "s/^ *public static let $1 = \"\\(.*\\)\"$/\\1/p" Sources/KasaCore/Brand.swift
+    sed -n "s/^ *public static let $1 = \"\\(.*\\)\"$/\\1/p" Sources/CredValetCore/Brand.swift
 }
 name="$(brand displayName)"
 cli="$(brand cli)"
@@ -35,21 +35,21 @@ version="$(brand version)"
 for value in "$name" "$cli" "$identifier" "$version"; do
     case "$value" in
         "" | */* | .*)
-            echo "bundle-app: could not read the names from Sources/KasaCore/Brand.swift" >&2
+            echo "bundle-app: could not read the names from Sources/CredValetCore/Brand.swift" >&2
             exit 1
             ;;
     esac
 done
 
 echo "Building $name $version ($configuration)"
-swift build -c "$configuration" --product KasaApp
+swift build -c "$configuration" --product CredValetApp
 swift build -c "$configuration" --product "$cli"
 bin="$(swift build -c "$configuration" --show-bin-path)"
 
 app="build/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
-cp "$bin/KasaApp" "$app/Contents/MacOS/$name"
+cp "$bin/CredValetApp" "$app/Contents/MacOS/$name"
 cp "$bin/$cli" "$app/Contents/Helpers/$cli"
 
 cat > "$app/Contents/Info.plist" <<PLIST

@@ -1,0 +1,273 @@
+import CryptoKit
+import Foundation
+
+/// One line of the audit log.
+public struct AuditEntry: Codable, Sendable, Equatable {
+    /// Position in the log, starting at 1.
+    public var sequence: Int
+    /// ISO 8601 with milliseconds. Kept as text so an entry re-encodes to
+    /// exactly the bytes that were authenticated.
+    public var time: String
+    public var requester: String
+    public var processID: Int32?
+    /// `run`, `http`, `proxy`, `ssh`, `add`, `edit`, `remove`, ...
+    public var operation: String
+    public var records: [String]
+    /// The command, or the method and URL without its query.
+    public var target: String?
+    public var outcome: Outcome
+    public var detail: String?
+    /// HMAC over the previous entry's MAC and this entry. Hex.
+    public var mac: String?
+
+    public enum Outcome: String, Codable, Sendable {
+        /// Policy let it through without asking.
+        case allowed
+        /// A person approved it.
+        case approved
+        /// Policy or a person refused.
+        case denied
+        /// It was permitted and then did not work.
+        case failed
+        /// A change to the vault.
+        case changed
+    }
+
+    public init(
+        sequence: Int = 0, time: String = Timestamp.string(from: Date()), requester: String,
+        processID: Int32? = nil, operation: String, records: [String] = [], target: String? = nil,
+        outcome: Outcome, detail: String? = nil, mac: String? = nil
+    ) {
+        self.sequence = sequence
+        self.time = time
+        self.requester = requester
+        self.processID = processID
+        self.operation = operation
+        self.records = records
+        self.target = target
+        self.outcome = outcome
+        self.detail = detail
+        self.mac = mac
+    }
+
+    public var date: Date? { Timestamp.date(from: time) }
+}
+
+/// The result of checking the log's chain.
+public struct AuditVerification: Codable, Sendable, Equatable {
+    public var intact: Bool
+    public var entries: Int
+    /// The first line that does not check out, counted from 1.
+    public var firstBadLine: Int?
+    public var problem: String?
+
+    public init(intact: Bool, entries: Int, firstBadLine: Int? = nil, problem: String? = nil) {
+        self.intact = intact
+        self.entries = entries
+        self.firstBadLine = firstBadLine
+        self.problem = problem
+    }
+}
+
+/// An append-only log of every use, change and refusal.
+///
+/// Each entry carries an HMAC over the previous entry's MAC and its own
+/// content, keyed from the master key. Editing or removing a line breaks the
+/// chain from that point on. A separate head file records the latest MAC and
+/// the entry count, so cutting lines off the end is noticed too.
+///
+/// What this does not catch: replacing both files with an older, consistent
+/// pair. Nothing kept on the same disk can.
+///
+/// Not thread-safe. The daemon serializes access.
+public final class AuditLog {
+    public let file: URL
+    public let headFile: URL
+    private let key: SymmetricKey
+    private var lastMAC: Data
+    private var count: Int
+
+    private struct Head: Codable {
+        var entries: Int
+        var mac: String
+        var tag: String
+    }
+
+    private static let genesis = Data(repeating: 0, count: 32)
+
+    public init(file: URL, headFile: URL, masterKey: MasterKey) throws {
+        self.file = file
+        self.headFile = headFile
+        self.key = masterKey.derive(.audit)
+        self.lastMAC = Self.genesis
+        self.count = 0
+        // Pick up where the existing log ends. A damaged log is not a
+        // reason to refuse to start: new entries chain from the last line
+        // that parses, and `verify` reports the damage.
+        if let lines = try? Self.readLines(file) {
+            for line in lines.reversed() {
+                if let entry = try? CredValetJSON.decode(AuditEntry.self, from: line),
+                   let mac = entry.mac.flatMap({ Data(hexString: $0) }) {
+                    lastMAC = mac
+                    count = entry.sequence
+                    break
+                }
+            }
+        }
+    }
+
+    /// Appends an entry and returns it as written.
+    ///
+    /// An entry is written whole, with the head that goes with it, or not
+    /// at all: if either cannot be written, the log is left as it was and
+    /// the error is thrown. Half an entry would damage the line after it,
+    /// and an entry without its head reads as a log that was tampered with.
+    @discardableResult
+    public func append(_ entry: AuditEntry) throws -> AuditEntry {
+        var entry = entry
+        entry.sequence = count + 1
+        entry.mac = nil
+        let mac = try Self.mac(for: entry, previous: lastMAC, key: key)
+        entry.mac = mac.hexString
+        var line = try CredValetJSON.encode(entry)
+        line.append(0x0a)
+
+        let descriptor = open(file.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw CredValetError.storage("cannot write the audit log: \(String(cString: strerror(errno)))")
+        }
+        defer { close(descriptor) }
+        let end = lseek(descriptor, 0, SEEK_END)
+        func takeBack() {
+            if end >= 0 { _ = ftruncate(descriptor, end) }
+        }
+        let written = line.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+        guard written == line.count else {
+            let reason = written < 0 ? String(cString: strerror(errno)) : "only part of the entry could be written"
+            takeBack()
+            throw CredValetError.storage("cannot write the audit log: \(reason)")
+        }
+
+        let before = (mac: lastMAC, count: count)
+        lastMAC = mac
+        count = entry.sequence
+        do {
+            try writeHead()
+        } catch {
+            (lastMAC, count) = (before.mac, before.count)
+            takeBack()
+            throw CredValetError.storage("cannot write the audit log: \(CredValetError.wrap(error).message)")
+        }
+        return entry
+    }
+
+    /// The most recent entries, newest last.
+    public func entries(limit: Int = 100, matching ref: String? = nil) throws -> [AuditEntry] {
+        let lines = (try? Self.readLines(file)) ?? []
+        var result: [AuditEntry] = []
+        for line in lines.reversed() {
+            guard let entry = try? CredValetJSON.decode(AuditEntry.self, from: line) else { continue }
+            if let ref, !entry.records.contains(ref) { continue }
+            result.append(entry)
+            if result.count >= limit { break }
+        }
+        return result.reversed()
+    }
+
+    /// Walks the whole log and checks every link of the chain.
+    public func verify() -> AuditVerification {
+        let lines: [Data]
+        do {
+            lines = try Self.readLines(file)
+        } catch {
+            if !FileManager.default.fileExists(atPath: file.path) {
+                // No log yet. That is only fine if nothing was ever logged.
+                if FileManager.default.fileExists(atPath: headFile.path) {
+                    return AuditVerification(intact: false, entries: 0, problem: "the log file is missing")
+                }
+                return AuditVerification(intact: true, entries: 0)
+            }
+            return AuditVerification(intact: false, entries: 0, problem: "the log cannot be read")
+        }
+
+        var previous = Self.genesis
+        var checked = 0
+        for (index, line) in lines.enumerated() {
+            let number = index + 1
+            guard var entry = try? CredValetJSON.decode(AuditEntry.self, from: line) else {
+                return AuditVerification(intact: false, entries: checked, firstBadLine: number, problem: "line \(number) is not a valid entry")
+            }
+            guard entry.sequence == number else {
+                return AuditVerification(
+                    intact: false, entries: checked, firstBadLine: number,
+                    problem: "line \(number) has sequence \(entry.sequence): entries were removed or reordered")
+            }
+            guard let stored = entry.mac.flatMap({ Data(hexString: $0) }) else {
+                return AuditVerification(intact: false, entries: checked, firstBadLine: number, problem: "line \(number) has no MAC")
+            }
+            entry.mac = nil
+            guard let expected = try? Self.mac(for: entry, previous: previous, key: key),
+                  Self.constantTimeEqual(expected, stored) else {
+                return AuditVerification(
+                    intact: false, entries: checked, firstBadLine: number,
+                    problem: "line \(number) was changed, or the log was written with a different key")
+            }
+            previous = stored
+            checked += 1
+        }
+
+        guard let head = readHead() else {
+            if checked == 0, !FileManager.default.fileExists(atPath: headFile.path) {
+                return AuditVerification(intact: true, entries: 0)
+            }
+            return AuditVerification(intact: false, entries: checked, problem: "the head record is missing or was changed")
+        }
+        guard head.entries == checked, Data(hexString: head.mac) == previous else {
+            return AuditVerification(
+                intact: false, entries: checked,
+                problem: "the log has \(checked) entries but \(head.entries) were written: entries were removed from the end")
+        }
+        return AuditVerification(intact: true, entries: checked)
+    }
+
+    // MARK: Internals
+
+    private static func mac(for entry: AuditEntry, previous: Data, key: SymmetricKey) throws -> Data {
+        var message = previous
+        message.append(try CredValetJSON.encode(entry))
+        return Data(HMAC<SHA256>.authenticationCode(for: message, using: key))
+    }
+
+    private func headTag(entries: Int, mac: String) -> String {
+        let message = Data("credvalet/v1/audit-head|\(entries)|\(mac)".utf8)
+        return Data(HMAC<SHA256>.authenticationCode(for: message, using: key)).hexString
+    }
+
+    private func writeHead() throws {
+        let mac = lastMAC.hexString
+        let head = Head(entries: count, mac: mac, tag: headTag(entries: count, mac: mac))
+        try Vault.writeAtomically(try CredValetJSON.encode(head), to: headFile)
+    }
+
+    private func readHead() -> Head? {
+        guard let data = try? Data(contentsOf: headFile),
+              let head = try? CredValetJSON.decode(Head.self, from: data),
+              let stored = Data(hexString: head.tag),
+              let expected = Data(hexString: headTag(entries: head.entries, mac: head.mac)),
+              Self.constantTimeEqual(stored, expected)
+        else { return nil }
+        return head
+    }
+
+    private static func readLines(_ file: URL) throws -> [Data] {
+        let data = try Data(contentsOf: file)
+        return data.split(separator: 0x0a, omittingEmptySubsequences: true).map { Data($0) }
+    }
+
+    private static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        var difference: UInt8 = 0
+        for (left, right) in zip(lhs, rhs) { difference |= left ^ right }
+        return difference == 0
+    }
+}
