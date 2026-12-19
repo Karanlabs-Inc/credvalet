@@ -549,7 +549,7 @@ A use that cannot be written to the log does not happen.
 | `credvalet status` | Is the service running, and how does it see you |
 | `credvalet find`, `credvalet show` | Search records and look at one, without secret values |
 | `credvalet services` | The services credvalet knows how to authenticate to |
-| `credvalet add`, `credvalet set`, `credvalet edit`, `credvalet rm` | Change the vault. Each needs a person. |
+| `credvalet add`, `credvalet set` (also `credvalet rotate`), `credvalet edit`, `credvalet rm` | Change the vault. Each needs a person. |
 | `credvalet import` | Move the secrets of a `.env` file into the vault |
 | `credvalet http` | Make a request with a record's credential |
 | `credvalet run` | Run a command with secrets from the vault |

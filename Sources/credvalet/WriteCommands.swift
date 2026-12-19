@@ -213,7 +213,14 @@ struct AddCommand: ParsableCommand {
 struct SetCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "set", abstract: "Set or replace a secret value of an existing record.",
-        discussion: "Replacing a value needs a person's approval.")
+        discussion: """
+            Replacing a value needs a person's approval. The record keeps its \
+            hosts, rules and level, so this is also how a key is rotated:
+
+              \(Brand.cli) set myapp/stripe --clipboard
+              \(Brand.cli) rotate myapp/stripe --clipboard     (the same command under another name)
+            """,
+        aliases: ["rotate"])
 
     @Argument(help: "The record.")
     var ref: Ref
