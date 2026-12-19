@@ -816,6 +816,34 @@ final class SSHAgentServerTests: XCTestCase {
         XCTAssertEqual(try client.request(type: AgentMessages.requestIdentities).type, AgentMessages.identitiesAnswer)
     }
 
+    /// The kernel opens every descriptor a client sends along, in this
+    /// process, whether the server asks for them or not. They have to be
+    /// closed, or a client can use up all the server may have.
+    func testDescriptorsAClientSendsAlongAreClosedAndItIsDropped() throws {
+        func cycle(_ count: Int, with bytes: [UInt8]) throws {
+            let client = try connect()
+            XCTAssertEqual(client.send(bytes, withDescriptors: count), bytes.count)
+            XCTAssertTrue(client.isClosedByServer(), "a client that sent \(count) descriptors is still served")
+            client.close()
+        }
+        // Once before counting, for whatever the first use opens for good.
+        try cycle(1, with: [0])
+        var before = openFileDescriptorCount()
+        waitUntil("the first connection is gone") {
+            let now = openFileDescriptorCount()
+            defer { before = now }
+            return now == before
+        }
+        for count in [1, 8, 9, 64, 200, 254] {
+            // With the first byte of a message, and in the middle of one.
+            try cycle(count, with: [0])
+            try cycle(count, with: [0, 0, 0, 9, AgentMessages.signRequest, 1, 2])
+        }
+        waitUntil("every descriptor that was sent is closed") { openFileDescriptorCount() == before }
+        // And the server goes on serving the others.
+        XCTAssertEqual(try connect().request(type: AgentMessages.requestIdentities).type, AgentMessages.identitiesAnswer)
+    }
+
     func testNoFileDescriptorsAreLeftOpen() throws {
         let path = directory.file("cycle.sock")
         let filePath = try directory.write(Data(), to: "plain-file")

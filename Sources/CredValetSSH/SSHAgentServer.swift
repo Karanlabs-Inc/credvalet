@@ -180,6 +180,73 @@ enum SSHAgentSocket {
             socklen_t(MemoryLayout<Int32>.size)) == 0
     }
 
+    /// Room for the descriptors of one message. The system sends at most
+    /// 254 with one `sendmsg`, and all of them have to fit: of the ones
+    /// that do not, the kernel opens every one and tells nobody its number.
+    static let controlCapacity = MemoryLayout<cmsghdr>.size + 512 * MemoryLayout<Int32>.size
+
+    /// Reads as `read` does, and closes every descriptor that came with
+    /// the bytes.
+    ///
+    /// Descriptors can be sent along with any bytes on a Unix socket, and
+    /// the kernel opens them in the receiving process whether or not it
+    /// asks for them: after a plain `read` they are open here and nobody
+    /// knows their numbers. A client could use up every descriptor this
+    /// process may have that way, 254 with each byte. An agent is never
+    /// sent one, so they are taken here only to be closed.
+    ///
+    /// - Returns: what `read` returns, `errno` if that is negative, and
+    ///   whether descriptors came along.
+    static func receive(
+        _ descriptor: Int32, into buffer: UnsafeMutableRawPointer?, count: Int, control: inout [UInt8]
+    ) -> (count: Int, code: Int32, broughtDescriptors: Bool) {
+        let capacity = control.count
+        var controlLength = 0
+        var flags: Int32 = 0
+        var code: Int32 = 0
+        let received: Int = control.withUnsafeMutableBytes { controlBytes in
+            var vector = iovec(iov_base: buffer, iov_len: count)
+            return withUnsafeMutablePointer(to: &vector) { vectorPointer in
+                var message = msghdr()
+                message.msg_iov = vectorPointer
+                message.msg_iovlen = 1
+                message.msg_control = controlBytes.baseAddress
+                message.msg_controllen = socklen_t(capacity)
+                let result = recvmsg(descriptor, &message, 0)
+                code = errno
+                controlLength = min(Int(message.msg_controllen), capacity)
+                flags = message.msg_flags
+                return result
+            }
+        }
+        guard received >= 0 else {
+            return (received, code, false)
+        }
+        var brought = flags & MSG_CTRUNC != 0
+        let headerSize = MemoryLayout<cmsghdr>.size
+        control.withUnsafeBytes { raw in
+            var offset = 0
+            while offset + headerSize <= controlLength {
+                let header = raw.loadUnaligned(fromByteOffset: offset, as: cmsghdr.self)
+                let length = Int(header.cmsg_len)
+                guard length >= headerSize else { break }
+                // A message that was cut short still says its full length.
+                let end = min(offset + length, controlLength)
+                if header.cmsg_level == SOL_SOCKET, header.cmsg_type == SCM_RIGHTS {
+                    var position = offset + headerSize
+                    while position + MemoryLayout<Int32>.size <= end {
+                        Darwin.close(raw.loadUnaligned(fromByteOffset: position, as: Int32.self))
+                        brought = true
+                        position += MemoryLayout<Int32>.size
+                    }
+                }
+                guard offset + length <= controlLength else { break }
+                offset += (length + 3) & ~3
+            }
+        }
+        return (received, 0, brought)
+    }
+
     /// Who is at the other end. Nil if the kernel cannot tell or if the
     /// peer is another user: the mode of the socket file already keeps other
     /// users out, and this holds even if somebody changes that mode. Root
@@ -464,6 +531,7 @@ private final class SSHAgentReactor: @unchecked Sendable {
     /// nanoseconds of uptime, before which we do not try again.
     private var acceptResumeTime: UInt64?
     private var readBuffer = [UInt8](repeating: 0, count: 64 * 1024)
+    private var controlBuffer = [UInt8](repeating: 0, count: SSHAgentSocket.controlCapacity)
 
     private init(
         listener: SSHAgentListener, backend: SSHAgentBackend, limits: SSHAgentLimits,
@@ -681,7 +749,13 @@ private final class SSHAgentReactor: @unchecked Sendable {
         }
         let descriptor = connection.descriptor
         return readBuffer.withUnsafeMutableBytes { buffer -> Bool in
-            let count = Darwin.read(descriptor, buffer.baseAddress, min(buffer.count, room))
+            let (count, code, broughtDescriptors) = SSHAgentSocket.receive(
+                descriptor, into: buffer.baseAddress, count: min(buffer.count, room), control: &controlBuffer)
+            // Nobody who speaks the agent protocol sends descriptors. They
+            // are closed by now, and whoever sent them is not served.
+            if broughtDescriptors {
+                return false
+            }
             if count > 0 {
                 connection.input.append(UnsafeRawBufferPointer(rebasing: buffer[0..<count]))
                 return true
@@ -689,7 +763,7 @@ private final class SSHAgentReactor: @unchecked Sendable {
             if count == 0 {
                 return false
             }
-            return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR
+            return code == EAGAIN || code == EWOULDBLOCK || code == EINTR
         }
     }
 

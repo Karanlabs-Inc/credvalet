@@ -173,6 +173,40 @@ final class AgentClient {
         close()
     }
 
+    /// Sends `bytes` with `count` copies of a descriptor attached, which
+    /// no client of an agent has a reason to do. Returns what `sendmsg`
+    /// returns.
+    func send(_ bytes: [UInt8], withDescriptors count: Int) -> Int {
+        let null = open("/dev/null", O_RDONLY)
+        defer { Darwin.close(null) }
+        let controlLength = MemoryLayout<cmsghdr>.size + count * MemoryLayout<Int32>.size
+        var control = [UInt8](repeating: 0, count: controlLength)
+        control.withUnsafeMutableBytes { raw in
+            let header = raw.baseAddress!.assumingMemoryBound(to: cmsghdr.self)
+            header.pointee.cmsg_len = socklen_t(controlLength)
+            header.pointee.cmsg_level = SOL_SOCKET
+            header.pointee.cmsg_type = SCM_RIGHTS
+            for index in 0..<count {
+                raw.storeBytes(of: null, toByteOffset: MemoryLayout<cmsghdr>.size + index * 4, as: Int32.self)
+            }
+        }
+        var bytes = bytes
+        let socket = descriptor
+        return bytes.withUnsafeMutableBytes { data in
+            control.withUnsafeMutableBytes { controlBytes in
+                var vector = iovec(iov_base: data.baseAddress, iov_len: data.count)
+                return withUnsafeMutablePointer(to: &vector) { pointer in
+                    var message = msghdr()
+                    message.msg_iov = pointer
+                    message.msg_iovlen = 1
+                    message.msg_control = controlBytes.baseAddress
+                    message.msg_controllen = socklen_t(controlLength)
+                    return sendmsg(socket, &message, 0)
+                }
+            }
+        }
+    }
+
     func close() {
         if descriptor >= 0 {
             Darwin.close(descriptor)

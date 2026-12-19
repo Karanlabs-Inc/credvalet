@@ -79,16 +79,25 @@ public enum Wire {
         }
     }
 
+    /// Reads `count` bytes of a frame's payload.
+    ///
+    /// Not with `read`. Descriptors can be sent along with any bytes on a
+    /// Unix socket, and the kernel opens them in the receiving process
+    /// whether or not it asks for them: after a plain `read` they are
+    /// open here and nobody knows their numbers. A client could use up
+    /// every descriptor the daemon may have that way. So every read takes
+    /// what came with it, and what came where nothing belongs is closed
+    /// and ends the frame.
     static func readExactly(_ count: Int, from descriptor: Int32) throws -> Data {
         var data = Data(count: count)
         var offset = 0
         try data.withUnsafeMutableBytes { buffer in
             guard let base = buffer.baseAddress else { return }
             while offset < count {
-                let received = read(descriptor, base + offset, count - offset)
-                if received < 0 {
-                    if errno == EINTR { continue }
-                    throw CredValetError.failed("read failed: \(String(cString: strerror(errno)))")
+                let (received, descriptors) = try receive(into: base + offset, count: count - offset, on: descriptor)
+                guard descriptors.isEmpty else {
+                    for unwanted in descriptors { close(unwanted) }
+                    throw CredValetError.invalid("descriptors arrived in the middle of a message")
                 }
                 if received == 0 {
                     throw CredValetError.failed("connection closed in the middle of a message")
@@ -144,31 +153,49 @@ public enum Wire {
         }
     }
 
+    /// Room for the descriptors of one message. The system sends at most
+    /// 254 with one `sendmsg`, and all of them have to fit here: of the
+    /// ones that do not fit, the kernel opens every one and tells nobody
+    /// its number.
+    private static let controlCapacity = controlHeaderSize + 512 * descriptorSize
+
     /// Reads up to `count` bytes and any descriptors that arrive with them.
     /// Returns nil at end of stream.
     private static func receiveWithDescriptors(on socket: Int32, count: Int) throws -> ([UInt8], [Int32])? {
         var bytes = [UInt8](repeating: 0, count: count)
-        let controlCapacity = controlHeaderSize + maximumDescriptors * descriptorSize
+        let (received, descriptors) = try bytes.withUnsafeMutableBytes {
+            try receive(into: $0.baseAddress, count: $0.count, on: socket)
+        }
+        if received == 0 {
+            for descriptor in descriptors { close(descriptor) }
+            return nil
+        }
+        return (Array(bytes.prefix(received)), descriptors)
+    }
+
+    /// One `recvmsg`: up to `count` bytes into `buffer`, and every
+    /// descriptor that came with them, for the caller to keep or close.
+    private static func receive(
+        into buffer: UnsafeMutableRawPointer?, count: Int, on socket: Int32
+    ) throws -> (count: Int, descriptors: [Int32]) {
         var control = [UInt8](repeating: 0, count: controlCapacity)
         var controlLength = 0
         var flags: Int32 = 0
 
-        let received: Int = bytes.withUnsafeMutableBytes { data in
-            control.withUnsafeMutableBytes { controlBytes in
-                var vector = iovec(iov_base: data.baseAddress, iov_len: data.count)
-                return withUnsafeMutablePointer(to: &vector) { vectorPointer in
-                    var message = msghdr()
-                    message.msg_iov = vectorPointer
-                    message.msg_iovlen = 1
-                    message.msg_control = controlBytes.baseAddress
-                    message.msg_controllen = socklen_t(controlCapacity)
-                    while true {
-                        let result = recvmsg(socket, &message, 0)
-                        if result < 0, errno == EINTR { continue }
-                        controlLength = Int(message.msg_controllen)
-                        flags = message.msg_flags
-                        return result
-                    }
+        let received: Int = control.withUnsafeMutableBytes { controlBytes in
+            var vector = iovec(iov_base: buffer, iov_len: count)
+            return withUnsafeMutablePointer(to: &vector) { vectorPointer in
+                var message = msghdr()
+                message.msg_iov = vectorPointer
+                message.msg_iovlen = 1
+                message.msg_control = controlBytes.baseAddress
+                message.msg_controllen = socklen_t(controlCapacity)
+                while true {
+                    let result = recvmsg(socket, &message, 0)
+                    if result < 0, errno == EINTR { continue }
+                    controlLength = min(Int(message.msg_controllen), controlCapacity)
+                    flags = message.msg_flags
+                    return result
                 }
             }
         }
@@ -182,14 +209,19 @@ public enum Wire {
             while offset + controlHeaderSize <= controlLength {
                 let header = raw.loadUnaligned(fromByteOffset: offset, as: cmsghdr.self)
                 let length = Int(header.cmsg_len)
-                guard length >= controlHeaderSize, offset + length <= controlLength else { break }
+                guard length >= controlHeaderSize else { break }
+                // A message that was cut short still says its full
+                // length. What did arrive of it is read all the same: those
+                // descriptors are open, and have to be closed by someone.
+                let end = min(offset + length, controlLength)
                 if header.cmsg_level == SOL_SOCKET, header.cmsg_type == SCM_RIGHTS {
                     var position = offset + controlHeaderSize
-                    while position + descriptorSize <= offset + length {
+                    while position + descriptorSize <= end {
                         descriptors.append(raw.loadUnaligned(fromByteOffset: position, as: Int32.self))
                         position += descriptorSize
                     }
                 }
+                guard offset + length <= controlLength else { break }
                 offset += (length + 3) & ~3
             }
         }
@@ -197,16 +229,11 @@ public enum Wire {
             _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
         }
         if flags & MSG_CTRUNC != 0 {
-            // More descriptors were sent than we have room for. Some were
-            // dropped by the kernel; refuse the rest too.
+            // More descriptors than there is room for. Refuse them all.
             for descriptor in descriptors { close(descriptor) }
             throw CredValetError.invalid("too many descriptors")
         }
-        if received == 0 {
-            for descriptor in descriptors { close(descriptor) }
-            return nil
-        }
-        return (Array(bytes.prefix(received)), descriptors)
+        return (received, descriptors)
     }
 }
 

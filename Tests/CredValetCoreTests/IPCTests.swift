@@ -388,6 +388,83 @@ final class WireTests: XCTestCase {
         XCTAssertNil(try Wire.receive(on: right))
     }
 
+    /// Descriptors this process has open.
+    private func openDescriptors() -> Int {
+        (0..<getdtablesize()).filter { fcntl($0, F_GETFD) != -1 }.count
+    }
+
+    /// Sends `bytes` with `count` copies of a descriptor, the way a
+    /// client of its own making would.
+    private func send(_ bytes: [UInt8], withDescriptors count: Int, on socket: Int32) -> Int {
+        let null = open("/dev/null", O_RDONLY)
+        defer { close(null) }
+        let controlLength = MemoryLayout<cmsghdr>.size + count * MemoryLayout<Int32>.size
+        var control = [UInt8](repeating: 0, count: controlLength)
+        control.withUnsafeMutableBytes { raw in
+            let header = raw.baseAddress!.assumingMemoryBound(to: cmsghdr.self)
+            header.pointee.cmsg_len = socklen_t(controlLength)
+            header.pointee.cmsg_level = SOL_SOCKET
+            header.pointee.cmsg_type = SCM_RIGHTS
+            for index in 0..<count {
+                raw.storeBytes(of: null, toByteOffset: MemoryLayout<cmsghdr>.size + index * 4, as: Int32.self)
+            }
+        }
+        var bytes = bytes
+        return bytes.withUnsafeMutableBytes { data in
+            control.withUnsafeMutableBytes { controlBytes in
+                var vector = iovec(iov_base: data.baseAddress, iov_len: data.count)
+                return withUnsafeMutablePointer(to: &vector) { pointer in
+                    var message = msghdr()
+                    message.msg_iov = pointer
+                    message.msg_iovlen = 1
+                    message.msg_control = controlBytes.baseAddress
+                    message.msg_controllen = socklen_t(controlLength)
+                    return sendmsg(socket, &message, 0)
+                }
+            }
+        }
+    }
+
+    /// The kernel opens every descriptor that is sent, in the process
+    /// that receives. One that is not asked for has to be closed all the
+    /// same, or whoever can reach the socket can use up the daemon's.
+    func testDescriptorsNobodyAskedForAreNotLeftOpen() throws {
+        let before = openDescriptors()
+        for count in [9, 16, 64, 200, 254, 255, 600] {
+            let (left, right) = try makePair()
+            let sent = send([0, 0, 0, 0], withDescriptors: count, on: left)
+            guard sent == 4 else {
+                // More than the system sends with one message.
+                close(left)
+                close(right)
+                continue
+            }
+            XCTAssertThrowsError(try Wire.receive(on: right), "\(count) descriptors were accepted") { error in
+                XCTAssertEqual((error as? CredValetError)?.code, .invalid)
+            }
+            close(left)
+            close(right)
+            XCTAssertEqual(openDescriptors(), before, "descriptors were left open after \(count) were sent")
+        }
+        // Sent in pieces, with the bytes of one header.
+        let (left, right) = try makePair()
+        for _ in 0..<3 { XCTAssertEqual(send([0], withDescriptors: 4, on: left), 1) }
+        XCTAssertThrowsError(try Wire.receive(on: right))
+        close(left)
+        close(right)
+        XCTAssertEqual(openDescriptors(), before)
+        // With the bytes that follow the header, where none are expected.
+        let (left2, right2) = try makePair()
+        try Wire.writeAll(Data([0, 0, 0, 2]), to: left2)
+        XCTAssertEqual(send([1, 2], withDescriptors: 5, on: left2), 2)
+        XCTAssertThrowsError(try Wire.receive(on: right2)) { error in
+            XCTAssertEqual((error as? CredValetError)?.code, .invalid)
+        }
+        close(left2)
+        close(right2)
+        XCTAssertEqual(openDescriptors(), before)
+    }
+
     func testTruncatedAndOversizedFramesAreErrors() throws {
         let (left, right) = try makePair()
         // Claims 100 bytes, sends 3, then closes.
