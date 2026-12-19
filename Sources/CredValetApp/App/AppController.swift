@@ -96,12 +96,18 @@ final class AppController {
     /// Requests that wait for a person are refused, so no client is left
     /// waiting, and the daemon stops once their clients have been told.
     /// However often this is called, the work is done once.
+    ///
+    /// A value the person copied a moment ago is taken off the clipboard
+    /// first. The timer that would have done it stops with the app.
     func stop() async {
         if let stopping {
             await stopping.value
             return
         }
         let work = Task { @MainActor in
+            // Before anything that can take a while. What the person has
+            // copied since is not touched.
+            Clipboard.clearCopiedSecret()
             approvals.shutDown()
             hotkeys.deactivate()
             store.detach()
