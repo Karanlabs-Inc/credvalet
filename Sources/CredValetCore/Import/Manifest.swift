@@ -394,11 +394,10 @@ public struct Manifest: Sendable, Equatable {
         "HOME", "XDG_CONFIG_HOME",
         // Node.js and its package managers.
         "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "ELECTRON_RUN_AS_NODE",
-        "YARN_YARN_PATH", "YARN_RC_FILENAME",
         // Python.
         "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONBREAKPOINT", "PYTHONWARNINGS",
         // Ruby.
-        "RUBYOPT", "RUBYLIB", "GEM_PATH", "GEM_HOME", "BUNDLE_GEMFILE",
+        "RUBYOPT", "RUBYLIB", "GEM_PATH", "GEM_HOME",
         // Perl.
         "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB",
         // Java.
@@ -406,18 +405,25 @@ public struct Manifest: Sendable, Equatable {
         // git and ssh: the programs they hand work to.
         "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND",
         "GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_TEMPLATE_DIR",
+        // git and Mercurial: which repository is used, and with it whose
+        // hooks and settings.
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "HGRCPATH",
         // Programs that other programs start for a person.
         "EDITOR", "VISUAL", "PAGER", "MANPAGER", "BROWSER", "LESSOPEN", "LESSCLOSE",
+        // Builds: the compiler and the linker a build starts, and what
+        // make is told on the side.
+        "CC", "CXX", "CPP", "LD", "MAKEFLAGS", "MAKEFILES", "RUSTC", "RUSTDOC",
         // Other toolchains.
-        "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "GOFLAGS", "DOTNET_STARTUP_HOOKS",
+        "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "GOFLAGS", "DOTNET_STARTUP_HOOKS",
         "PHPRC", "PHP_INI_SCAN_DIR", "LUA_INIT", "R_PROFILE", "R_PROFILE_USER",
         "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
     ]
 
     /// Beginnings of names that are counted the same way: the dynamic
-    /// linker's variables, and git settings passed through the
-    /// environment.
-    public static let codeLoadingPrefixes = ["DYLD_", "LD_", "GIT_CONFIG"]
+    /// linker's variables, git settings passed through the environment,
+    /// and the settings of Cargo, Bundler and Yarn, which name the
+    /// programs, plugins and folders of code those tools use.
+    public static let codeLoadingPrefixes = ["DYLD_", "LD_", "GIT_CONFIG", "CARGO_", "BUNDLE_", "YARN_"]
 
     /// Whether setting this variable makes programs load code.
     public static func loadsCode(_ name: String) -> Bool {

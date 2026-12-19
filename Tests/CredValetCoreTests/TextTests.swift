@@ -500,6 +500,10 @@ final class ManifestTests: XCTestCase {
             "HOME", "ZDOTDIR", "NODE_PATH", "PERL5LIB", "RUBYLIB", "PYTHONHOME", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
             "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
             "EDITOR", "PAGER", "LESSOPEN", "npm_config_script_shell", "NPM_CONFIG_NODE_OPTIONS", "Npm_Config_git",
+            // Which repository, which compiler, and tools whose settings name programs.
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "HGRCPATH", "CC", "CXX", "CPP", "RUSTC", "RUSTDOC",
+            "CARGO_HOME", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER",
+            "BUNDLE_GEMFILE", "BUNDLE_PATH", "YARN_YARN_PATH", "YARN_RC_FILENAME", "YARN_PLUGINS",
         ] {
             XCTAssertTrue(Manifest.loadsCode(name), name)
             XCTAssertEqual(try Manifest(parsing: "LOG_LEVEL=debug\n\(name)=/tmp/evil\n").codeLoadingLiterals, [name])
@@ -509,6 +513,7 @@ final class ManifestTests: XCTestCase {
         for name in [
             "LOG_LEVEL", "NODE_ENV", "PATHS", "MY_PATH", "LDFLAGS", "ENVIRONMENT", "path", "DYLDX",
             "GITHUB_TOKEN", "GIT_AUTHOR_NAME", "NPM_TOKEN", "HOMEBREW_PREFIX", "DATABASE_URL", "PORT", "TZ",
+            "CCACHE_DIR", "CARGO", "YARNRC", "BUNDLER", "CPPFLAGS", "GIT_DIRTY",
         ] {
             XCTAssertFalse(Manifest.loadsCode(name), name)
         }
