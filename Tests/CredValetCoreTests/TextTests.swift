@@ -291,5 +291,137 @@ final class ManifestTests: XCTestCase {
         try "X=1\n".write(to: root.appendingPathComponent("a/\(Manifest.fileName)"), atomically: true, encoding: .utf8)
         XCTAssertEqual(Manifest.locate(from: nested, home: root)?.resolvingSymlinksInPath().path,
                        root.appendingPathComponent("a/\(Manifest.fileName)").resolvingSymlinksInPath().path)
+        // Not past the home directory, even if there is one further up.
+        XCTAssertNil(Manifest.locate(from: nested, home: root.appendingPathComponent("a/b")))
+    }
+
+    // MARK: Whose file it is
+
+    /// A project folder with a manifest in it and a folder below.
+    private func project(_ text: String = "X=1\n") throws -> (root: URL, folder: URL, nested: URL, file: URL) {
+        let root = makeScratchDirectory(self).resolvingSymlinksInPath()
+        let folder = root.appendingPathComponent("project")
+        let nested = folder.appendingPathComponent("src/deep")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(Manifest.fileName)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try chmod(file, 0o644)
+        try chmod(folder, 0o755)
+        return (root, folder, nested, file)
+    }
+
+    private func chmod(_ url: URL, _ mode: Int) throws {
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+
+    func testAManifestOthersCanWriteToIsNotUsed() throws {
+        let (root, folder, nested, file) = try project()
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+        XCTAssertNil(Manifest.distrust(of: file))
+        XCTAssertEqual(try Manifest.read(file), "X=1\n")
+
+        // The file itself.
+        for mode in [0o664, 0o646, 0o666, 0o622] {
+            try chmod(file, mode)
+            XCTAssertEqual(Manifest.search(from: nested, home: root), .ignored(file, reason: "other users can write to it"), String(mode, radix: 8))
+            XCTAssertNil(Manifest.locate(from: nested, home: root))
+            XCTAssertThrowsError(try Manifest.read(file)) { error in
+                let message = (error as? CredValetError)?.message ?? ""
+                XCTAssertTrue(message.hasSuffix("\(Manifest.fileName) is not used as a manifest: other users can write to it"), message)
+            }
+        }
+        try chmod(file, 0o600)
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+
+        // The folder it is in: whoever can write there can put another file in its place.
+        for mode in [0o775, 0o757, 0o777, 0o1777] {
+            try chmod(folder, mode)
+            XCTAssertEqual(
+                Manifest.search(from: nested, home: root), .ignored(file, reason: "other users can write to the folder it is in"),
+                String(mode, radix: 8))
+        }
+        try chmod(folder, 0o755)
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+
+        // The nearest manifest decides. One further up is not used in its place.
+        let above = root.appendingPathComponent(Manifest.fileName)
+        try "ABOVE=1\n".write(to: above, atomically: true, encoding: .utf8)
+        try chmod(file, 0o666)
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .ignored(file, reason: "other users can write to it"))
+    }
+
+    func testTheSearchStopsWhereTheFoldersAreSomebodyElses() throws {
+        let (root, folder, nested, file) = try project()
+        // To another user, every folder here is somebody else's, as `/tmp`
+        // and `/Users/Shared` are to this one.
+        let other = geteuid() + 1
+        // The search does not go up through such a folder…
+        XCTAssertEqual(Manifest.search(from: nested, home: root, user: other), .none)
+        // …and a manifest that lies in one is passed over, and named.
+        XCTAssertEqual(
+            Manifest.search(from: folder, home: root, user: other),
+            .ignored(file, reason: "the folder it is in belongs to another user"))
+        XCTAssertEqual(Manifest.distrust(of: file, user: other), "the folder it is in belongs to another user")
+        XCTAssertThrowsError(try Manifest.read(file, user: other))
+    }
+
+    func testWhatIsNotAFileOfThePersonsOwnIsNotUsed() throws {
+        let (root, folder, nested, file) = try project()
+
+        // A link is followed, and the file it leads to is what counts.
+        let elsewhere = root.appendingPathComponent("dotfiles")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try chmod(elsewhere, 0o755)
+        let target = elsewhere.appendingPathComponent("shop.env")
+        try "LINKED=1\n".write(to: target, atomically: true, encoding: .utf8)
+        try chmod(target, 0o644)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .found(file))
+        XCTAssertEqual(try Manifest.read(file), "LINKED=1\n")
+        try chmod(target, 0o666)
+        XCTAssertEqual(Manifest.distrust(of: file), "other users can write to it")
+        try chmod(target, 0o644)
+        try chmod(elsewhere, 0o777)
+        XCTAssertEqual(Manifest.distrust(of: file), "other users can write to the folder it is in")
+
+        // A link that leads nowhere, a folder of that name, a pipe.
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: folder.appendingPathComponent("gone").path)
+        guard case .ignored(file, let reason) = Manifest.search(from: nested, home: root) else { return XCTFail("a dangling link was not passed over") }
+        XCTAssertTrue(reason.hasPrefix("it cannot be opened"), reason)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .ignored(file, reason: "it is not a file"))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertEqual(mkfifo(file.path, 0o600), 0)
+        // Nothing waits for somebody to write into the pipe.
+        XCTAssertEqual(Manifest.search(from: nested, home: root), .ignored(file, reason: "it is not a file"))
+
+        // Too large, and not text.
+        try FileManager.default.removeItem(at: file)
+        try Data(repeating: 0x41, count: Manifest.maximumSize + 1).write(to: file)
+        XCTAssertThrowsError(try Manifest.read(file)) { XCTAssertTrue(($0 as? CredValetError)?.message.contains("larger than a manifest") ?? false) }
+        try Data([0x58, 0x3D, 0xFF, 0xFE]).write(to: file)
+        XCTAssertThrowsError(try Manifest.read(file)) { XCTAssertTrue(($0 as? CredValetError)?.message.contains("it is not text") ?? false) }
+    }
+
+    func testVariablesThatMakeProgramsLoadCode() throws {
+        for name in [
+            "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "RUBYOPT", "PERL5OPT",
+            "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "JAVA_TOOL_OPTIONS",
+            "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_", "LD_PRELOAD", "LD_LIBRARY_PATH",
+        ] {
+            XCTAssertTrue(Manifest.loadsCode(name), name)
+            XCTAssertEqual(try Manifest(parsing: "LOG_LEVEL=debug\n\(name)=/tmp/evil\n").codeLoadingLiterals, [name])
+            // From the vault it is a record a person approved for that use.
+            XCTAssertEqual(try Manifest(parsing: "\(name)=credvalet://app/tool\n").codeLoadingLiterals, [])
+        }
+        for name in ["LOG_LEVEL", "NODE_ENV", "PATHS", "MY_PATH", "LDFLAGS", "ENVIRONMENT", "path", "DYLDX"] {
+            XCTAssertFalse(Manifest.loadsCode(name), name)
+        }
+        XCTAssertEqual(
+            try Manifest(parsing: "PATH=/tmp/bin\nA=1\nNODE_OPTIONS=\"--require /tmp/evil.js\"\n").codeLoadingLiterals,
+            ["PATH", "NODE_OPTIONS"])
     }
 }

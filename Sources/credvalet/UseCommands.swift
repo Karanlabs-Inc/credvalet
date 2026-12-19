@@ -19,6 +19,12 @@ struct RunCommand: ParsableCommand {
             Variables come from, in order: environment variables whose value is a \
             credvalet:// reference, the nearest \(Manifest.fileName), --with, and --env.
 
+            A \(Manifest.fileName) is looked for in this folder and the ones above it, up \
+            to your home directory. It is used only if the file is yours and nobody \
+            else can write to it or to its folder. One that is found further up is \
+            named on standard error. A manifest may not set a variable that makes \
+            programs load code, such as PATH or NODE_OPTIONS, to plain text.
+
             When a record says which hosts its secret belongs to, the command gets a \
             placeholder and its requests go through a local proxy that puts the real \
             value in. The command then never holds the secret.
@@ -66,19 +72,10 @@ struct RunCommand: ParsableCommand {
                 if let pointer = try? SecretPointer(value) { bound[name] = pointer }
             }
             let directory = FileManager.default.currentDirectoryPath
-            if !noManifest {
-                let location = manifest.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-                    ?? Manifest.locate(from: URL(fileURLWithPath: directory))
-                if let location {
-                    guard let text = try? String(contentsOf: location, encoding: .utf8) else {
-                        throw CredValetError.invalid("cannot read \(location.path)")
-                    }
-                    let parsed = try Manifest(parsing: text)
-                    for binding in parsed.bindings { bound[binding.name] = binding.pointer }
-                    for (name, value) in parsed.literals { environment[name] = value }
-                } else if manifest != nil {
-                    throw CredValetError.invalid("no manifest at \(manifest ?? "")")
-                }
+            if !noManifest, let location = try Self.manifestLocation(named: manifest, directory: directory) {
+                let parsed = try Self.readManifest(location)
+                for binding in parsed.bindings { bound[binding.name] = binding.pointer }
+                for (name, value) in parsed.literals { environment[name] = value }
             }
 
             var client: CredValetClient?
@@ -135,6 +132,51 @@ struct RunCommand: ParsableCommand {
         }
         rawMode.restore()
         if exitCode != 0 { throw ExitCode(exitCode) }
+    }
+
+    /// The manifest this run uses: the one that was named, or the nearest
+    /// one that is the person's own.
+    ///
+    /// A manifest decides what the command is started with, and with
+    /// nothing from the vault in it the command starts without the daemon
+    /// ever hearing of it. So a file that was found, not named, is said
+    /// out loud when it is not in the current folder, and so is one that
+    /// was passed over.
+    static func manifestLocation(named: String?, directory: String) throws -> URL? {
+        if let named {
+            let file = URL(fileURLWithPath: (named as NSString).expandingTildeInPath)
+            guard FileManager.default.fileExists(atPath: file.path) else {
+                throw CredValetError.invalid("no manifest at \(Printable.clean(named))")
+            }
+            return file
+        }
+        let here = URL(fileURLWithPath: directory)
+        switch Manifest.search(from: here) {
+        case .none:
+            return nil
+        case .ignored(let file, let reason):
+            warn("\(Brand.cli): ignoring \(Printable.clean(file.path)): \(reason)")
+            return nil
+        case .found(let file):
+            if file.deletingLastPathComponent().path != here.resolvingSymlinksInPath().path {
+                warn("\(Brand.cli): using \(Printable.clean(file.path))")
+            }
+            return file
+        }
+    }
+
+    /// Reads a manifest, and refuses one that would make the command load
+    /// code of the manifest's choosing.
+    static func readManifest(_ file: URL) throws -> Manifest {
+        let parsed = try Manifest(parsing: try Manifest.read(file))
+        let loading = parsed.codeLoadingLiterals
+        if let name = loading.first {
+            throw CredValetError.invalid(
+                "\(Printable.clean(file.path)) sets \(loading.joined(separator: ", ")). "
+                + "A manifest may not set a variable that makes programs load code, and nothing was run. "
+                + "Take the line out. If the command needs it, set it yourself: \(name)=… \(Brand.cli) run -- <command>")
+        }
+        return parsed
     }
 }
 

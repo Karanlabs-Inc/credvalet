@@ -401,6 +401,13 @@ credvalet run -e DATABASE_URL=credvalet://myapp/db -- psql
 credvalet run -- npm start                    # uses .credvalet.env
 ```
 
+`.credvalet.env` is looked for in the current folder and the ones above it, up
+to your home directory. It is used only if the file is yours and nobody
+else can write to it or to its folder, and credvalet says so when it uses one
+from a folder further up or passes one over. A line of plain text in it
+may not set a variable that makes programs load code, such as `PATH` or
+`NODE_OPTIONS`: credvalet then runs nothing and names the line.
+
 When a record says which hosts its secret belongs to, the program gets a
 placeholder and its requests go through credvalet's proxy. This works with
 programs that honour the usual proxy and certificate variables: curl, git,
