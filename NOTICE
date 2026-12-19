@@ -2,3 +2,10 @@ credvalet
 Copyright 2026 The credvalet Authors
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This product includes icons from Iconoir (https://iconoir.com).
+Copyright (c) 2021 Luca Burgio. Licensed under the MIT License; its text is
+in scripts/icons/iconoir/LICENSE and, in the app, in
+Contents/Resources/Iconoir-LICENSE.txt. The icons are the files in
+scripts/icons/iconoir and, as drawings made from them, the file
+Sources/CredValetApp/Support/IconDrawings.swift.

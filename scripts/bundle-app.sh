@@ -48,9 +48,13 @@ bin="$(swift build -c "$configuration" --show-bin-path)"
 
 app="build/$name.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "$bin/CredValetApp" "$app/Contents/MacOS/$name"
 cp "$bin/$cli" "$app/Contents/Helpers/$cli"
+# The licenses go where the app goes: its own, and the one of the icons
+# that are drawn into it.
+cp LICENSE NOTICE "$app/Contents/Resources/"
+cp scripts/icons/iconoir/LICENSE "$app/Contents/Resources/Iconoir-LICENSE.txt"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
