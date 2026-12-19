@@ -510,7 +510,7 @@ extension Daemon {
         if info.ref != record.ref { state.renameGrants(recordID: record.id, to: info.ref) }
         if changes.touchesPolicy {
             // An approval was given for the record as it was.
-            state.revokeGrants(recordID: record.id)
+            revokeApprovals(recordID: record.id)
         }
         recordChange(requester: requester, operation: "edit", records: [info.ref], detail: summary.joined(separator: "; "))
         return info
@@ -641,7 +641,7 @@ extension Daemon {
             requester: requester, operation: "remove", action: "delete the record \(record.ref)",
             records: [record.ref], origin: origin)
         _ = try state.write { try $0.remove(record.ref) }
-        state.revokeGrants(recordID: record.id)
+        revokeApprovals(recordID: record.id)
         recordChange(requester: requester, operation: "remove", records: [record.ref])
         return Empty()
     }

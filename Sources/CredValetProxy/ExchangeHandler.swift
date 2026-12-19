@@ -543,9 +543,11 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                     }
                 }
                 if !kept.isEmpty { headers.add(name: name, value: kept.joined(separator: ", ")) }
-            case "accept-encoding", "te", "range", "if-range":
+            case "accept-encoding", "te", "range", "if-range", "request-range":
                 // A compressed body cannot be searched, and a value can be
                 // cut in two by asking for the response in ranges.
+                // `Request-Range` is the old name of `Range`, which some
+                // servers still act on.
                 if redactor == nil { headers.add(name: name, value: value) }
             default:
                 headers.add(name: name, value: value)
@@ -840,6 +842,13 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 .map { $0.asciiLowercased() }
             guard encodings.allSatisfy({ $0.isEmpty || $0 == "identity" }), codings.isEmpty || codings == ["chunked"]
             else {
+                return self.originFailed(.unredactable)
+            }
+            // A part of a body was not asked for: the headers that ask
+            // for one were left out. An origin that sends one all the
+            // same, told to in some way of its own, could send a value
+            // in two halves that are each too short to be recognised.
+            guard code != 206, origin.headers["content-range"].isEmpty else {
                 return self.originFailed(.unredactable)
             }
             // The length changes with every replacement, so the origin's

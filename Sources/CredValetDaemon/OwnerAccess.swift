@@ -183,7 +183,7 @@ public struct OwnerAccess: Sendable {
     /// access away, and that should never be the slow thing to do.
     @discardableResult
     public func revokeGrants(id: String? = nil) -> Int {
-        let count = daemon.state.revokeGrants(id: id)
+        let count = daemon.revokeApprovals(id: id)
         daemon.recordChange(requester: Self.requester, operation: "revokeGrants", records: [], detail: "\(count) revoked")
         return count
     }

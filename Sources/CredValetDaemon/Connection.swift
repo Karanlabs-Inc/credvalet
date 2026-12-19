@@ -76,7 +76,7 @@ final class Connection {
         case Remove.name: respond(Remove.self, payload) { try self.daemon.remove($0, requester: self.requester) }
         case RevokeGrants.name:
             respond(RevokeGrants.self, payload) { request in
-                let count = self.daemon.state.revokeGrants(id: request.id)
+                let count = self.daemon.revokeApprovals(id: request.id)
                 self.daemon.recordChange(requester: self.requester, operation: "revokeGrants", records: [], detail: "\(count) revoked")
                 return .init(revoked: count)
             }

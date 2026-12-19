@@ -146,6 +146,17 @@ struct HTTPBroker {
             throw CredValetError.failed(reason)
         }
 
+        // Nor is a part of a body passed on. No part was asked for: a
+        // client may not send `Range`. A service that sends one anyway
+        // could hand the credential back in two halves.
+        guard outcome.status != 206, !outcome.headers.contains(where: { $0.0.lowercased() == "content-range" }) else {
+            let reason = "the response is a part of a body, which \(Brand.name) cannot check for the credential, so it is not passed on"
+            daemon.state.record(AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: "http",
+                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason))
+            throw CredValetError.failed(reason)
+        }
+
         var headers: [HeaderField] = []
         for (name, value) in outcome.headers {
             let lower = name.lowercased()
@@ -154,7 +165,10 @@ struct HTTPBroker {
             if lower == "content-encoding" || lower == "content-length" { continue }
             headers.append(HeaderField(name: name, value: prepared.redactor.redacting(value)))
         }
-        let body = prepared.redactor.redacting(outcome.body)
+        var body = prepared.redactor.redacting(outcome.body)
+        if outcome.truncated {
+            body = Data(body.dropLast(Self.cutOffTail(longestForm: prepared.longestForm)))
+        }
         headers.append(HeaderField(name: "Content-Length", value: String(body.count)))
         return HTTPCall.Reply(
             status: outcome.status, headers: headers.sorted { $0.name.lowercased() < $1.name.lowercased() },
@@ -166,6 +180,24 @@ struct HTTPBroker {
     struct Prepared {
         var request: URLRequest
         var redactor: Redactor
+        /// The length of the longest form any of the secrets is searched
+        /// for in.
+        var longestForm = 0
+    }
+
+    /// How much is taken off the end of a body that was cut at the size
+    /// limit.
+    ///
+    /// Where a body is cut, a secret may have been cut with it, and half a
+    /// secret is not recognised by the search. So the end is dropped: far
+    /// enough back that no beginning of a secret can be left, by an amount
+    /// that is the same whatever the bytes are (or the length of what was
+    /// passed on would say whether a guess placed at the cut began like
+    /// the secret). A match that was replaced takes up to four times the
+    /// room in the result, hence the factor.
+    static func cutOffTail(longestForm: Int) -> Int {
+        let reach = 4 * longestForm + Redactor.marker.count
+        return (reach / 256 + 1) * 256
     }
 
     /// Headers a client may not set.
@@ -175,7 +207,9 @@ struct HTTPBroker {
     /// another character set, or in pieces. A client may not set them,
     /// because an echo of the credential has to reach the redactor whole
     /// and readable.
-    static let representationHeaders: Set<String> = ["accept-encoding", "accept-charset", "range", "if-range"]
+    static let representationHeaders: Set<String> = [
+        "accept-encoding", "accept-charset", "range", "if-range", "request-range",
+    ]
 
     /// The one content coding that is asked for.
     static let acceptedCoding = "gzip"
@@ -218,6 +252,13 @@ struct HTTPBroker {
                 throw CredValetError.invalid("field '\(field.name)' of \(record.ref) contains a line break and cannot be sent in a request")
             }
             if field.isSecret {
+                // What cannot be told from ordinary text cannot be taken
+                // out of the answer of a service that repeats it.
+                guard !Redactor.forms(of: Data(text.utf8)).isEmpty else {
+                    throw CredValetError.invalid(
+                        "field '\(field.name)' of \(record.ref) is shorter than \(Redactor.minimumSecretLength) characters, "
+                        + "too short to be recognised and removed if the service repeats it in its answer, so it is not sent")
+                }
                 sensitive.append(Data(text.utf8))
                 secrets.append(text)
             }
@@ -296,7 +337,8 @@ struct HTTPBroker {
                 sensitive += Redactor.escapedForms(of: secret, allowing: allowed)
             }
         }
-        return Prepared(request: request, redactor: Redactor(secrets: sensitive))
+        let longest = sensitive.flatMap { Redactor.forms(of: $0) }.map(\.count).max() ?? 0
+        return Prepared(request: request, redactor: Redactor(secrets: sensitive), longestForm: longest)
     }
 
     private static let pathAllowed: CharacterSet = {

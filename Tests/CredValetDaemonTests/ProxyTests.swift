@@ -232,6 +232,28 @@ final class ProxyTests: XCTestCase {
         XCTAssertTrue(server.received.isEmpty)
     }
 
+    /// A command in proxy mode is approved once, when it starts. Taking
+    /// approvals back reaches the command that is still running.
+    func testTakingApprovalsBackStopsARunningCommand() throws {
+        let flag = harness.home.appendingPathComponent("revoked").path
+        let server = self.server!
+        let harness = self.harness!
+        let script = """
+            \(curl) -sS -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $KEY" '\(server.origin)/first'
+            n=0; while [ ! -e '\(flag)' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done
+            \(curl) -sS -w '%{http_code}' -H "Authorization: Bearer $KEY" '\(server.origin)/second'
+            """
+        let result = try harness.run(["/bin/sh", "-c", script], bindings: ["KEY": "demo/local"], whileRunning: { _ in
+            for _ in 0..<200 where server.received.isEmpty { usleep(50_000) }
+            _ = try? harness.call(RevokeGrants())
+            FileManager.default.createFile(atPath: flag, contents: nil)
+        })
+        XCTAssertTrue(result.output.hasPrefix("200 "), result.output)
+        XCTAssertTrue(result.output.hasSuffix("403"), result.output)
+        XCTAssertTrue(result.output.contains("has been taken back"), result.output)
+        XCTAssertEqual(server.received.map(\.target), ["/first"])
+    }
+
     func testOnlyCommandsStartedByCredValetMayUseTheProxy() throws {
         let port = try XCTUnwrap(try harness.call(Status()).proxyPort)
         let process = Process()
@@ -284,6 +306,120 @@ final class ProxyTests: XCTestCase {
         return record
     }
 
+    /// Fills in one placeholder and checks the result against the recipe,
+    /// the way the proxy does for a request.
+    private func settled(
+        _ recipe: AuthRecipe, _ request: ProxyRequestHead, secret value: String? = nil, fields: [String: String] = [:]
+    ) -> ProxyRequestHead? {
+        let placeholder = "credvalet-placeholder-abc"
+        let value = value ?? secret
+        let record = record(recipe, fields: fields)
+        var head = request
+        guard ProxyService.substitute(placeholder: placeholder, secret: value, recipe: recipe, record: record, in: &head),
+              ProxyService.settle(&head, original: request, placeholders: [placeholder], recipe: recipe, record: record, resolve: { name in
+                  guard let name else { return value }
+                  return try XCTUnwrap(fields[name])
+              })
+        else { return nil }
+        return head
+    }
+
+    /// The secret goes out as the whole of what the recipe writes, and in
+    /// no shape a client makes up around the placeholder.
+    func testACredentialGoesOutAsTheRecipeWritesIt() throws {
+        let placeholder = "credvalet-placeholder-abc"
+
+        // As the recipe has it.
+        XCTAssertEqual(settled(.bearer, head("/x", [("Authorization", "Bearer \(placeholder)")]))?.headers[0].value, "Bearer \(secret)")
+        // The word in front of a token is the library's habit. The
+        // recipe's word is the one that is sent.
+        XCTAssertEqual(settled(.bearer, head("/x", [("authorization", "token \(placeholder)")]))?.headers[0].value, "Bearer \(secret)")
+        XCTAssertEqual(settled(.bearer, head("/x", [("authorization", placeholder)]))?.headers[0].value, "Bearer \(secret)")
+        XCTAssertEqual(settled(.header("X-Api-Key"), head("/x", [("x-api-key", placeholder)]))?.headers[0].value, secret)
+
+        // Anything else around it: refused.
+        for value in [
+            "Bearer \(placeholder) and more", "Bearer x\(placeholder)", "Bearer \(placeholder)\(placeholder)",
+            "Digest username=\"\(placeholder)\"", "Bearer \(placeholder), Basic eDp5",
+        ] {
+            XCTAssertNil(settled(.bearer, head("/x", [("Authorization", value)])), value)
+        }
+        XCTAssertNil(settled(.header("X-Api-Key"), head("/x", [("x-api-key", "\(placeholder)\(placeholder)")])))
+        // Two headers of the name, one of them the client's own.
+        XCTAssertNil(settled(.bearer, head("/x", [("Authorization", "Bearer \(placeholder)"), ("authorization", "Basic eDp5")])))
+
+        // A Basic credential is user name and password as the recipe has
+        // them. The secret as the user name is what a service would print.
+        let basic = AuthRecipe(basic: .init(username: "{field:user}", password: "{secret}"))
+        func credential(_ text: String) -> ProxyRequestHead {
+            head("/x", [("Authorization", "Basic " + Data(text.utf8).base64EncodedString())])
+        }
+        XCTAssertEqual(
+            settled(basic, credential("deploy:\(placeholder)"), fields: ["user": "deploy"])?.headers[0].value,
+            "Basic " + Data("deploy:\(secret)".utf8).base64EncodedString())
+        XCTAssertNil(settled(basic, credential("\(placeholder):x"), fields: ["user": "deploy"]))
+        XCTAssertNil(settled(basic, credential("someone-else:\(placeholder)"), fields: ["user": "deploy"]))
+        XCTAssertNil(settled(basic, credential("deploy:\(placeholder)x"), fields: ["user": "deploy"]))
+
+        // A query parameter: the whole value, in the one parameter.
+        XCTAssertEqual(settled(.query("key"), head("/x?a=1&key=\(placeholder)&b=2"))?.path, "/x?a=1&key=\(secret)&b=2")
+        XCTAssertNil(settled(.query("key"), head("/x?key=x\(placeholder)")))
+        XCTAssertNil(settled(.query("key"), head("/x?key=\(placeholder)&key=other")))
+        // The Kelvin sign is a K to a string comparison and another
+        // parameter to a service.
+        XCTAssertNil(settled(.query("Key"), head("/x?%E2%84%AAey=\(placeholder)")))
+        XCTAssertNotNil(settled(.query("Key"), head("/x?Key=\(placeholder)")))
+    }
+
+    func testARequestThatGetsAroundTheRulesIsNotGivenTheSecret() throws {
+        var changes = RecordChanges()
+        changes.rules = [try AccessRule(parsing: "deny DELETE /**")]
+        _ = try harness.call(Edit(ref: try Ref("demo/local"), changes: changes))
+
+        // A header that has the service act on another method or path.
+        for header in ["X-HTTP-Method-Override: DELETE", "X-Original-URL: /admin", "X-Forwarded-Host: other.example.net"] {
+            let result = try run("\(curl) -sS -X POST -w '%{http_code}' -H '\(header)' -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/things/1'")
+            XCTAssertTrue(result.output.hasSuffix("403"), result.output)
+            XCTAssertTrue(result.output.contains("cannot be sent with a credential"), result.output)
+        }
+        // A target with a fragment in it, which curl sends only when told to.
+        let fragment = try run("\(curl) -sS -w '%{http_code}' --request-target '/v1/x#/v1/y' -H \"Authorization: Bearer $KEY\" '\(server.origin)/'")
+        XCTAssertTrue(fragment.output.hasSuffix("403") || fragment.output.hasSuffix("400"), fragment.output)
+        XCTAssertTrue(server.received.isEmpty)
+
+        // The shape of the credential is the recipe's.
+        let shaped = try run("\(curl) -sS -w '%{http_code}' -H \"Authorization: Bearer $KEY trailing\" '\(server.origin)/v1/x'")
+        XCTAssertTrue(shaped.output.hasSuffix("403"), shaped.output)
+        XCTAssertTrue(shaped.output.contains("is not written the way its record sends it"), shaped.output)
+        XCTAssertTrue(server.received.isEmpty)
+        // And `token` is as good as `Bearer`.
+        let token = try run("\(curl) -sS -o /dev/null -w '%{http_code}' -H \"Authorization: token $KEY\" '\(server.origin)/v1/x'")
+        XCTAssertEqual(token.output, "200")
+        XCTAssertEqual(server.received.last?.headers["authorization"], "Bearer \(secret)")
+    }
+
+    func testAnAnswerInPartsIsNotPassedOn() throws {
+        // The old name of `Range` is left out like the new one.
+        _ = try run("\(curl) -sS -o /dev/null -H 'Request-Range: bytes=0-9' -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/x'")
+        XCTAssertNil(try XCTUnwrap(server.received.last).headers["request-range"])
+
+        // A service that answers with a part all the same: half of the
+        // credential would not be recognised as the credential.
+        let result = try run("\(curl) -sS -w '%{http_code}' -H \"Authorization: Bearer $KEY\" '\(server.origin)/partial'")
+        XCTAssertTrue(result.output.hasSuffix("502"), result.output)
+        XCTAssertFalse(result.output.contains(String(secret.prefix(8))), result.output)
+    }
+
+    func testASecretTooShortToBeRemovedFromAnAnswerIsNotSent() throws {
+        try harness.add("demo/pin", secret: "12345", hosts: [server.origin], auth: .bearer)
+        let result = try harness.run(
+            ["/bin/sh", "-c", "\(curl) -sS -w '%{http_code}' -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/x'"],
+            bindings: ["KEY": "demo/pin"])
+        XCTAssertTrue(result.output.hasSuffix("403"), result.output)
+        XCTAssertTrue(result.output.contains("too short"), result.output)
+        XCTAssertTrue(server.received.isEmpty)
+    }
+
     func testTheRecipeSaysWhereTheSecretGoes() throws {
         let placeholder = "credvalet-placeholder-abc"
 
@@ -295,7 +431,7 @@ final class ProxyTests: XCTestCase {
         XCTAssertEqual(request.headers[1].value, "*/*")
 
         // Basic credentials are encoded; the placeholder is found inside.
-        let basic = AuthRecipe(basic: .init(username: "{user}", password: "{secret}"))
+        let basic = AuthRecipe(basic: .init(username: "{field:user}", password: "{secret}"))
         let encoded = Data("alice:\(placeholder)".utf8).base64EncodedString()
         request = head("/v1/x", [("Authorization", "Basic \(encoded)")])
         XCTAssertTrue(ProxyService.mentions(placeholder, in: request))

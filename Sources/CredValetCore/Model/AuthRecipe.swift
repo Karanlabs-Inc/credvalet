@@ -103,9 +103,20 @@ public struct AuthRecipe: Codable, Sendable, Equatable {
     /// request goes or how it is framed, or they tell some servers to treat
     /// the request as another method or path than the one the rules were
     /// checked against.
-    public static let forbiddenHeaders: Set<String> = [
+    public static let forbiddenHeaders: Set<String> = rewritingHeaders.union([
         "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer",
         "keep-alive", "proxy-authorization", "proxy-connection", "expect",
+    ])
+
+    /// Headers that tell some servers to treat a request as another method,
+    /// path or host than the one on its first line, which is the one the
+    /// rules were checked against. `X-HTTP-Method-Override: DELETE` on a
+    /// POST gets past a rule that denies DELETE.
+    ///
+    /// A request that carries a credential is not sent with any of these,
+    /// whether it was written by `http` or came through the proxy, where a
+    /// client writes all its other headers itself.
+    public static let rewritingHeaders: Set<String> = [
         "x-http-method-override", "x-http-method", "x-method-override",
         "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-forwarded-prefix",
         "x-forwarded-host", "x-forwarded-server", "x-host", "forwarded",
@@ -141,6 +152,11 @@ public struct Template: Sendable, Equatable {
     }
 
     public let parts: [Part]
+
+    /// A template of parts that are already known.
+    public init(parts: [Part]) {
+        self.parts = parts
+    }
 
     public init(_ text: String) throws {
         var parts: [Part] = []

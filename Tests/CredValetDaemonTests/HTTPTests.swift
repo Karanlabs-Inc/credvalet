@@ -124,6 +124,34 @@ final class HTTPTests: XCTestCase {
         XCTAssertEqual(server.received.count, before)
     }
 
+    func testAnAnswerInPartsIsNotPassedOn() throws {
+        let message = assertFails(.failed) { try call("GET", "/partial") }
+        XCTAssertTrue(message.contains("a part of a body"), message)
+        XCTAssertFalse(message.contains(String(secret.prefix(8))), message)
+        assertFails(.invalid) { try call("GET", "/x", headers: [HeaderField(name: "Request-Range", value: "bytes=0-9")]) }
+    }
+
+    func testASecretTooShortToBeRemovedFromAnAnswerIsNotSent() throws {
+        try harness.add("demo/pin", secret: "12345", hosts: [server.origin], auth: .header("X-Pin"))
+        let before = server.received.count
+        let message = assertFails(.invalid) { try call("GET", "/x", ref: "demo/pin") }
+        XCTAssertTrue(message.contains("too short"), message)
+        XCTAssertEqual(server.received.count, before)
+    }
+
+    /// Where a body is cut at the size limit, the end is dropped by an
+    /// amount that covers the longest form of the secret and does not
+    /// depend on what the bytes are.
+    func testTheEndOfACutBodyIsDropped() {
+        XCTAssertEqual(HTTPBroker.cutOffTail(longestForm: 0), 256)
+        XCTAssertEqual(HTTPBroker.cutOffTail(longestForm: 100), 512)
+        for longest in [6, 40, 108, 300, 4096] {
+            let tail = HTTPBroker.cutOffTail(longestForm: longest)
+            XCTAssertGreaterThanOrEqual(tail, 4 * longest + Redactor.marker.count)
+            XCTAssertEqual(tail % 256, 0)
+        }
+    }
+
     func testAnEchoCannotBeHiddenInAnotherFormOfTheResponse() throws {
         // A compressed answer is read after it has been unpacked.
         let reply = try call("GET", "/encoded/gzip")

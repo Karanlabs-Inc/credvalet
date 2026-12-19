@@ -395,6 +395,13 @@ final class EchoServer: @unchecked Sendable {
         if request.target.hasPrefix("/redirect") {
             // Somewhere the credential must not follow.
             answer = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        } else if request.target.hasPrefix("/partial") {
+            // A part of a body nobody asked for: the first half of what
+            // the client sent as its credential.
+            let credential = Data((headers["authorization"] ?? "").utf8)
+            payload = credential.prefix(credential.count / 2)
+            answer = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-\(max(payload.count - 1, 0))/\(credential.count)\r\n"
+                + "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
         } else {
             let echo: [String: Any] = [
                 "method": request.method, "target": request.target, "headers": headers,

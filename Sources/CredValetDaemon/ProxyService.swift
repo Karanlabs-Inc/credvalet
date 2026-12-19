@@ -22,6 +22,7 @@ final class ProxySession: @unchecked Sendable {
     let environment: [String: String]
     private let lock = NSLock()
     private var seen = 0
+    private var revoked = false
     private let onClose: @Sendable () -> Void
 
     init(
@@ -51,6 +52,20 @@ final class ProxySession: @unchecked Sendable {
     }
 
     func close() { onClose() }
+
+    /// Whether the approval the command was started with has been taken
+    /// back. Its placeholders are then worth nothing.
+    var isRevoked: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return revoked
+    }
+
+    func revoke() {
+        lock.lock()
+        revoked = true
+        lock.unlock()
+    }
 }
 
 /// Runs the intercepting proxy for commands started by `run`.
@@ -202,6 +217,25 @@ final class ProxyService: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Takes from running commands what an approval gave them.
+    ///
+    /// A command in proxy mode was approved once, when it started, and
+    /// its requests are not asked about again. When the person takes
+    /// approvals back, or changes a record an approval was given for,
+    /// that has to reach the command that is already running too.
+    ///
+    /// - Parameter records: the records whose approvals ended, or nil for
+    ///   all of them.
+    func revoke(records: Set<UUID>?) {
+        lock.lock()
+        let affected = sessions.values.filter { session in
+            guard let records else { return true }
+            return session.bindings.contains { records.contains($0.record.id) }
+        }
+        lock.unlock()
+        for session in affected { session.revoke() }
+    }
+
     fileprivate func session(for token: String?) -> ProxySession? {
         guard let token else { return nil }
         lock.lock()
@@ -216,24 +250,51 @@ final class ProxyService: @unchecked Sendable {
     fileprivate func evaluate(_ original: ProxyRequestHead, session: ProxySession) -> ProxyRequestVerdict {
         guard let daemon else { return .deny(status: 503, reason: "\(Brand.name) is shutting down") }
         session.noteUse()
+        guard !session.isRevoked else {
+            let reason = "the approval this command was started with has been taken back. Start the command again."
+            let records = session.bindings.filter { Self.mentions($0.placeholder, in: original) }.map(\.record.ref.path)
+            daemon.state.record(AuditEntry(
+                requester: session.requester.summary, processID: session.requester.processID,
+                operation: "proxy", records: records, outcome: .denied, detail: reason))
+            return .deny(status: 403, reason: "\(Brand.name): \(reason)\n")
+        }
         // Records name IPv6 hosts the way URLs do.
         let host = original.host.contains(":") ? "[\(original.host)]" : original.host
         var head = original
         var redact: [Data] = []
         var uses: [IntendedUse] = []
         var summary = ""
+        // What was put in, by record: the request is checked against each
+        // record's recipe once all of its placeholders are filled in.
+        var filled: [(record: Record, recipe: AuthRecipe, placeholders: [String], secrets: [String])] = []
+
+        func deny(_ reason: String, for ref: Ref) -> ProxyRequestVerdict {
+            let target = RequestShape(
+                scheme: original.scheme, host: host, port: original.port, method: original.method,
+                path: original.path
+            ).summary
+            daemon.state.record(AuditEntry(
+                requester: session.requester.summary, processID: session.requester.processID,
+                operation: "proxy", records: [ref.path], target: target, outcome: .denied, detail: reason))
+            return .deny(status: 403, reason: "\(Brand.name): \(reason)\n")
+        }
 
         for binding in session.bindings where Self.mentions(binding.placeholder, in: original) {
             let ref = binding.record.ref
-            func refuse(_ reason: String) -> ProxyRequestVerdict {
-                let target = RequestShape(
-                    scheme: original.scheme, host: host, port: original.port, method: original.method,
-                    path: original.path
-                ).summary
-                daemon.state.record(AuditEntry(
-                    requester: session.requester.summary, processID: session.requester.processID,
-                    operation: "proxy", records: [ref.path], target: target, outcome: .denied, detail: reason))
-                return .deny(status: 403, reason: "\(Brand.name): \(reason)\n")
+            func refuse(_ reason: String) -> ProxyRequestVerdict { deny(reason, for: ref) }
+
+            // The rules are checked against the first line of the request.
+            // A header that has a server act on another method, path or
+            // host would take the request out from under them, and a
+            // fragment is a part of the target that servers and rules do
+            // not agree on.
+            if let rewriting = original.headers.first(where: { AuthRecipe.rewritingHeaders.contains($0.name.lowercased()) }) {
+                return refuse(
+                    "the '\(rewriting.name)' header cannot be sent with a credential: some servers act on it "
+                    + "in place of the method, path or host that the rules were checked against")
+            }
+            guard !original.path.contains("#") else {
+                return refuse("the request target has a '#' in it, which a request line does not have")
             }
 
             // The record as it is now, not as it was when the command
@@ -258,6 +319,14 @@ final class ProxyService: @unchecked Sendable {
             } catch {
                 return refuse("the secret cannot be read")
             }
+            // A value too short to be told from ordinary text cannot be
+            // taken out of an answer. A service that repeats what it was
+            // sent would hand it to the command.
+            guard !Redactor.forms(of: Data(secret.utf8)).isEmpty else {
+                return refuse(
+                    "the secret of \(ref) is shorter than \(Redactor.minimumSecretLength) characters, too short to be "
+                    + "recognised and removed if the service repeats it in its answer, so it is not sent")
+            }
 
             // Rules judge the request as the client wrote it, with the
             // placeholder in it. The secret is never in a prompt or a log.
@@ -273,11 +342,38 @@ final class ProxyService: @unchecked Sendable {
             }
             uses.append(IntendedUse(record: record, use: .proxy, request: shape))
             redact += Redactor.forms(of: Data(secret.utf8))
-            redact += Self.writtenForms(of: secret, recipe: recipe, in: head)
             summary = shape.summary
+            if let index = filled.firstIndex(where: { $0.record.id == record.id }) {
+                filled[index].placeholders.append(binding.placeholder)
+                filled[index].secrets.append(secret)
+            } else {
+                filled.append((record, recipe, [binding.placeholder], [secret]))
+            }
         }
 
         guard !uses.isEmpty else { return .forward(original, redact: []) }
+        // The placeholders stood in places the recipe names. Now the whole
+        // of each credential has to be what the recipe writes there, no
+        // more and no less.
+        for item in filled {
+            let record = item.record
+            let settled = Self.settle(
+                &head, original: original, placeholders: item.placeholders, recipe: item.recipe, record: record
+            ) { name in
+                let field = try record.resolveField(name)
+                if field.isSecret { return try Self.text(of: record, field: field.name, daemon: daemon) }
+                guard let plain = field.plainValue else { throw CredValetError.invalid("unsupported") }
+                return plain
+            }
+            guard settled else {
+                return deny(
+                    "the credential of \(record.ref) is not written the way its record sends it "
+                    + "(\(item.recipe.summary)), and it is sent in no other form", for: record.ref)
+            }
+            for secret in item.secrets {
+                redact += Self.writtenForms(of: secret, recipe: item.recipe, in: head)
+            }
+        }
         do {
             // The person approved the command with these records. What is
             // left to decide for each request is whether the rules allow it.
@@ -394,7 +490,11 @@ final class ProxyService: @unchecked Sendable {
             let names = Set(recipe.query.keys)
             query = query.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
                 let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                guard parts.count == 2, let name = String(parts[0]).removingPercentEncoding, names.contains(name) else {
+                // Compared byte for byte. To a string comparison the
+                // Kelvin sign is a K, and to the service it is another
+                // parameter, one it may well repeat in its answer.
+                guard parts.count == 2, let name = String(parts[0]).removingPercentEncoding,
+                      names.contains(where: { $0.utf8.elementsEqual(name.utf8) }) else {
                     return String(pair)
                 }
                 return parts[0] + "=" + parts[1].replacingOccurrences(of: placeholder, with: encoded)
@@ -407,6 +507,125 @@ final class ProxyService: @unchecked Sendable {
 
         // Anything left over stands where the recipe does not put it.
         return !mentions(placeholder, in: head)
+    }
+
+    /// Checks that each credential `substitute` filled in is, as a whole,
+    /// what the recipe writes in that place, and writes it that way.
+    ///
+    /// A placeholder may stand in a credential header with anything around
+    /// it. Sent like that, the secret would reach the service in a shape
+    /// the client chose: as the user name of a Basic credential, which
+    /// services print in their errors, or with text after it that makes
+    /// the service answer with a part of it. So the value that goes out is
+    /// the recipe's own, and a request that had something else there is
+    /// refused. One thing is not held against a client: the word in front
+    /// of a token (`token` for `Bearer`), which libraries write as they
+    /// please. The recipe's word is the one that is sent.
+    ///
+    /// - Parameter original: the request before any placeholder was filled in.
+    /// - Parameter resolve: the value of a field of the record, nil for its
+    ///   primary secret.
+    static func settle(
+        _ head: inout ProxyRequestHead, original: ProxyRequestHead, placeholders: [String],
+        recipe: AuthRecipe, record: Record, resolve: (String?) throws -> String
+    ) -> Bool {
+        guard head.headers.count == original.headers.count else { return false }
+        func carries(_ text: String) -> Bool { placeholders.contains { text.contains($0) } }
+
+        for index in original.headers.indices {
+            let header = original.headers[index]
+            let lower = header.name.lowercased()
+            guard carries(header.value) || decodeBasic(header).map(carries) == true else { continue }
+            // Two headers of one name reach a service as a list, or as
+            // whichever of the two it happens to read.
+            guard original.headers.filter({ $0.name.lowercased() == lower }).count == 1 else { return false }
+            let sent = head.headers[index].value
+
+            if let template = recipe.headers.first(where: { $0.key.lowercased() == lower })?.value {
+                guard let parsed = try? Template(template), let expected = try? parsed.render(resolve),
+                      isWritten(sent, as: expected, template: parsed, resolve: resolve)
+                else { return false }
+                head.headers[index].value = expected
+            } else if lower == "authorization", let basic = recipe.basic {
+                guard let user = try? Template(basic.username).render(resolve),
+                      let password = try? Template(basic.password).render(resolve),
+                      let decoded = decodeBasic((name: header.name, value: sent)),
+                      same(decoded, "\(user):\(password)")
+                else { return false }
+                head.headers[index].value = "Basic " + Data("\(user):\(password)".utf8).base64EncodedString()
+            } else {
+                return false
+            }
+        }
+
+        // The query, pair by pair. Filling in does not add or remove a
+        // pair, so the two lists line up.
+        guard !recipe.query.isEmpty, let mark = original.path.firstIndex(of: "?"),
+              let sentMark = head.path.firstIndex(of: "?")
+        else { return true }
+        let before = original.path[original.path.index(after: mark)...].split(separator: "&", omittingEmptySubsequences: false)
+        var after = head.path[head.path.index(after: sentMark)...].split(separator: "&", omittingEmptySubsequences: false).map(String.init)
+        guard before.count == after.count else { return false }
+        func name(of pair: Substring) -> String? {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            return parts.count == 2 ? String(parts[0]).removingPercentEncoding : nil
+        }
+        for (index, pair) in before.enumerated() where carries(String(pair)) {
+            guard let parameter = name(of: pair),
+                  let template = recipe.query.first(where: { $0.key.utf8.elementsEqual(parameter.utf8) })?.value,
+                  before.filter({ name(of: $0).map { $0.utf8.elementsEqual(parameter.utf8) } == true }).count == 1,
+                  let expected = try? Template(template).render(resolve),
+                  let encoded = expected.addingPercentEncoding(withAllowedCharacters: queryAllowed)
+            else { return false }
+            let parts = after[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let sent = String(parts[1]).removingPercentEncoding, same(sent, expected) else {
+                return false
+            }
+            after[index] = parts[0] + "=" + encoded
+        }
+        head.path = String(head.path[..<sentMark]) + "?" + after.joined(separator: "&")
+        return true
+    }
+
+    /// Whether `sent` is the recipe's `expected` value, give or take the
+    /// word in front of a token and the case of its letters.
+    private static func isWritten(
+        _ sent: String, as expected: String, template: Template, resolve: (String?) throws -> String
+    ) -> Bool {
+        if same(sent, expected) { return true }
+        // `Bearer {secret}`, or `{secret}` alone: one value, with at most
+        // a word and a space in front of it.
+        var parts = template.parts
+        guard let last = parts.popLast(), parts.count <= 1 else { return false }
+        if case .literal = last { return false }
+        if let first = parts.first {
+            guard case .literal(let word) = first, word.hasSuffix(" "), isSchemeWord(word.dropLast()) else { return false }
+        }
+        guard let value = try? Template(parts: [last]).render(resolve) else { return false }
+        if same(sent, value) { return true }
+        guard let space = sent.firstIndex(of: " "), isSchemeWord(sent[..<space]) else { return false }
+        let rest = sent[space...].drop(while: { $0 == " " })
+        return same(String(rest), value)
+    }
+
+    /// The word in front of a token: `Bearer`, `token`, `Bot`.
+    private static func isSchemeWord(_ text: Substring) -> Bool {
+        !text.isEmpty && text.count <= 32 && text.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_")
+        }
+    }
+
+    /// Whether two texts are the same bytes, found out in a time that does
+    /// not depend on where they first differ: one of the two is a secret,
+    /// and the other may be a guess.
+    private static func same(_ left: String, _ right: String) -> Bool {
+        let a = Array(left.utf8)
+        let b = Array(right.utf8)
+        var difference = UInt8(a.count == b.count ? 0 : 1)
+        for index in 0..<max(a.count, b.count) {
+            difference |= (index < a.count ? a[index] : 0) ^ (index < b.count ? b[index] : 0)
+        }
+        return difference == 0
     }
 
     /// The secret in the forms `substitute` wrote it in, where those are
@@ -439,6 +658,25 @@ final class ProxyService: @unchecked Sendable {
         set.insert(charactersIn: "-._~")
         return set
     }()
+}
+
+extension Daemon {
+    /// Ends approvals by grant or session id, or all of them, and with
+    /// them what commands that are still running were let do.
+    func revokeApprovals(id: String?) -> Int {
+        let records: Set<UUID>? = id.map { id in
+            Set(state.activeGrants().filter { $0.id == id || $0.session == id }.map(\.recordID))
+        }
+        let count = state.revokeGrants(id: id)
+        if records?.isEmpty != true { proxy?.revoke(records: records) }
+        return count
+    }
+
+    /// Ends the approvals given for one record.
+    func revokeApprovals(recordID: UUID) {
+        state.revokeGrants(recordID: recordID)
+        proxy?.revoke(records: [recordID])
+    }
 }
 
 /// The proxy's questions, answered from the vault.

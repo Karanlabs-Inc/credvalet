@@ -43,7 +43,7 @@ enum OriginFailure: Error, Equatable {
         case .closed: return "credvalet proxy: the origin server closed the connection without answering"
         case .idle: return "credvalet proxy: the origin server did not answer in time"
         case .malformedResponse: return "credvalet proxy: the origin server sent a malformed response"
-        case .unredactable: return "credvalet proxy: the response is encoded in a way that prevents redaction"
+        case .unredactable: return "credvalet proxy: the response is encoded or cut in a way that prevents redaction"
         }
     }
 
