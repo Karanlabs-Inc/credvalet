@@ -174,6 +174,24 @@ public final class AuditLog {
         return result.reversed()
     }
 
+    /// The operations that put a secret to work, as against the ones that
+    /// change the vault or only ask.
+    public static let useOperations: Set<String> = ["http", "run", "proxy", "ssh", "reveal", "copy"]
+
+    /// When each record was last used, by its ref, as far as the log goes.
+    public func lastUses() -> [String: Date] {
+        var result: [String: Date] = [:]
+        for line in (try? Self.readLines(file)) ?? [] {
+            guard let entry = try? CredValetJSON.decode(AuditEntry.self, from: line),
+                  Self.useOperations.contains(entry.operation),
+                  entry.outcome == .allowed || entry.outcome == .approved,
+                  let date = entry.date
+            else { continue }
+            for ref in entry.records where result[ref].map({ $0 < date }) ?? true { result[ref] = date }
+        }
+        return result
+    }
+
     /// Walks the whole log and checks every link of the chain.
     public func verify() -> AuditVerification {
         let lines: [Data]

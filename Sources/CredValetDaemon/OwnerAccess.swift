@@ -72,11 +72,15 @@ public struct OwnerAccess: Sendable {
     }
 
     /// Sets or replaces one secret field.
+    ///
+    /// - Parameter expiresAt: when the service stops taking the new value.
+    ///   A new main secret does not keep the date of the one it replaces.
     @discardableResult
-    public func setSecret(_ ref: Ref, _ secret: SecretInput) async throws -> RecordInfo {
+    public func setSecret(_ ref: Ref, _ secret: SecretInput, expiresAt: Date? = nil) async throws -> RecordInfo {
         try Self.refuseTyped([secret])
         return try await change { daemon in
-            try daemon.setSecret(SetSecret(ref: ref, secret: secret), requester: Self.requester, origin: .owner)
+            try daemon.setSecret(
+                SetSecret(ref: ref, secret: secret, expiresAt: expiresAt), requester: Self.requester, origin: .owner)
         }
     }
 
@@ -164,9 +168,11 @@ public struct OwnerAccess: Sendable {
         let value = try daemon.state.read { try $0.revealValue(of: current, field: field) }
         // Showing or copying a value is a use like any other: without its
         // entry in the log, the value stays where it is.
-        try daemon.state.recordBeforeUse(AuditEntry(
-            requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
-            records: [record.ref.path], outcome: .approved, detail: "field \(name)"))
+        try daemon.state.recordBeforeUse(
+            AuditEntry(
+                requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
+                records: [record.ref.path], outcome: .approved, detail: "field \(name)"),
+            of: [record.id])
         return value
     }
 

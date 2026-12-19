@@ -73,7 +73,10 @@ final class VaultState: @unchecked Sendable {
     /// whoever can make the log unwritable for a while would otherwise use
     /// a secret and leave a log that looks whole. Call this last, right
     /// before the use.
-    func recordBeforeUse(_ entry: AuditEntry) throws {
+    ///
+    /// - Parameter used: the records whose secrets the use puts to work.
+    ///   Each has the time noted as its last use.
+    func recordBeforeUse(_ entry: AuditEntry, of used: [UUID] = []) throws {
         lock.lock()
         defer { lock.unlock() }
         do {
@@ -83,7 +86,38 @@ final class VaultState: @unchecked Sendable {
             throw CredValetError.storage(
                 "\(CredValetError.wrap(error).message). Nothing is used while a use cannot be recorded.")
         }
+        noteUse(of: used)
         onChange()
+    }
+
+    /// Keeps the time of the last use with the records. The log is what
+    /// says a use happened, and it has been written by now. This is the
+    /// convenience of seeing it on the record, so a vault that cannot be
+    /// written does not stop the use.
+    private func noteUse(of ids: [UUID]) {
+        guard !ids.isEmpty, vault.noteUse(of: ids) else { return }
+        do {
+            try vault.save()
+        } catch {
+            log("the time of the last use was not stored: \(error)")
+        }
+    }
+
+    /// Gives records written before they kept their last use the time the
+    /// audit log has for them. Does nothing the second time.
+    func fillInLastUses() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !vault.contents.settings.lastUsesFilledIn else { return }
+        let before = vault.contents
+        vault.fillInLastUses(audit.lastUses())
+        do {
+            try vault.save()
+        } catch {
+            // Tried again the next time the daemon starts.
+            vault.restore(before)
+            log("the times of last use were not stored: \(error)")
+        }
     }
 
     /// Writes an entry. One that cannot be written is counted, and a note

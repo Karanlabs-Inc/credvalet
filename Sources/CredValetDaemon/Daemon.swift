@@ -77,6 +77,7 @@ public final class Daemon: @unchecked Sendable {
         if !Vault.exists(at: paths.vaultFile) { try vault.save() }
         let audit = try AuditLog(file: paths.auditLog, headFile: paths.auditHead, masterKey: masterKey)
         state = VaultState(vault: vault, audit: audit, log: configuration.log)
+        state.fillInLastUses()
         // Off the caller's thread: it may hold the state's lock, and
         // whoever listens must be free to read the state.
         state.onChange = {

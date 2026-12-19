@@ -213,6 +213,19 @@ public struct Record: Codable, Sendable, Equatable, Identifiable {
     public var notes: String?
     public var createdAt: Date
     public var updatedAt: Date
+    /// When the service stops taking the secret, if the person said so. It
+    /// is a note for people: nothing is refused because of it, since only
+    /// the service knows whether a key still works.
+    public var expiresAt: Date?
+    /// When the record's secret was last put to work: sent in a request,
+    /// handed to a program, signed with, shown or copied. Kept to within
+    /// `Record.lastUsePrecision`. Nil if it never was.
+    public var lastUsedAt: Date?
+
+    /// How far the stored time of the last use may lag behind. A record
+    /// in steady use would otherwise have the vault written for every
+    /// request, and what the time is for is counted in days.
+    public static let lastUsePrecision: TimeInterval = 60 * 60
 
     public init(
         id: UUID = UUID(), ref: Ref, kind: RecordKind, title: String? = nil,
@@ -220,7 +233,7 @@ public struct Record: Codable, Sendable, Equatable, Identifiable {
         fields: [Field] = [], hosts: [HostPattern] = [], auth: AuthRecipe? = nil,
         envName: String? = nil, level: SecurityLevel = .standard, rules: [AccessRule] = [],
         writeOnce: Bool = false, allowEnvironment: Bool = true, notes: String? = nil,
-        createdAt: Date = Date(), updatedAt: Date = Date()
+        createdAt: Date = Date(), updatedAt: Date = Date(), expiresAt: Date? = nil, lastUsedAt: Date? = nil
     ) {
         self.id = id
         self.ref = ref
@@ -240,6 +253,8 @@ public struct Record: Codable, Sendable, Equatable, Identifiable {
         self.notes = notes
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.expiresAt = expiresAt
+        self.lastUsedAt = lastUsedAt
     }
 
     public func field(_ name: String) -> Field? {

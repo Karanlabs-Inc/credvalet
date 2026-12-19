@@ -92,9 +92,11 @@ extension Daemon {
         // The entry comes first, and the rest depends on it. A use that
         // cannot be recorded does not happen, and a yes that led to none is
         // not remembered either.
-        try state.recordBeforeUse(AuditEntry(
-            requester: requester.summary, processID: requester.processID, operation: operation,
-            records: refs, target: target, outcome: outcome))
+        try state.recordBeforeUse(
+            AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: operation,
+                records: refs, target: target, outcome: outcome),
+            of: uses.map(\.record.id))
         for use in remembered {
             // The approval covers what was asked for and no more: saying
             // yes to a request the daemon sends is not saying yes to
