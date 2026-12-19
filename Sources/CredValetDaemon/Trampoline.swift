@@ -12,6 +12,10 @@ import Foundation
 ///
 /// Every executable that hosts a daemon must call `runIfRequested()` before
 /// anything else in `main`.
+///
+/// That makes the marker argument a way into every such executable, the
+/// app included, so it is honoured only for a process that a daemon
+/// spawned itself. See `mayRun(parent:)`.
 public enum Trampoline {
     static let marker = "__credvalet-trampoline"
 
@@ -30,6 +34,10 @@ public enum Trampoline {
     public static func runIfRequested() {
         let arguments = CommandLine.arguments
         guard arguments.count >= 7, arguments[1] == marker else { return }
+        // Before anything is done with the arguments.
+        guard mayRun(parent: getppid()) else {
+            fail("not started by the daemon, so no command is run", status: 126)
+        }
 
         // A session of its own: signals meant for the daemon's process
         // group do not reach the command, and the daemon can signal the
@@ -62,6 +70,25 @@ public enum Trampoline {
 
         let status: Int32 = errno == ENOENT ? 127 : 126
         fail("\(command[0]): \(String(cString: strerror(errno)))", status: status)
+    }
+
+    /// Whether a process may act as a trampoline, going by its parent.
+    ///
+    /// The daemon spawns the trampoline itself. A real one is therefore
+    /// the child of a process that hosts a daemon: the app, `credvaletd`,
+    /// or a test that runs one.
+    ///
+    /// A process whose parent is launchd is none of these. It was started
+    /// through the system, as `open -a <app> --args <marker> …` does with
+    /// the app, or its parent has gone. Acting on the arguments there
+    /// would start any program for whoever asked: outside the sandbox the
+    /// asker is in, with nobody asked and nothing in the audit log. That
+    /// is what the daemon refuses to do over its socket.
+    ///
+    /// Started by another program directly, the copy is that program's
+    /// own child and can do nothing its parent could not.
+    static func mayRun(parent: pid_t) -> Bool {
+        parent > 1
     }
 
     private static func fail(_ message: String, status: Int32) -> Never {

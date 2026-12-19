@@ -57,6 +57,10 @@ cp LICENSE NOTICE "$app/Contents/Resources/"
 cp scripts/icons/iconoir/LICENSE "$app/Contents/Resources/Iconoir-LICENSE.txt"
 cp assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 
+# LSMultipleInstancesProhibited: the system starts one copy of the app and
+# no second one beside it. One vault has one daemon, and a second copy
+# asked for with arguments of somebody's choosing (open -n -a ... --args)
+# has no business running.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -86,6 +90,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
