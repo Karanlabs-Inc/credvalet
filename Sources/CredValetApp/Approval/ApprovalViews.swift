@@ -452,7 +452,23 @@ private struct SecretPromptView: View {
             Hairline()
             footer
         }
-        .onAppear { clipboardHasText = NSPasteboard.general.availableType(from: [.string]) != nil }
+        // The person usually copies the value after this prompt has come
+        // up: the prompt is what tells them to. So "Use Clipboard" follows
+        // the clipboard for as long as the prompt is there, and looks at
+        // once when the person comes back to this window. Only the kind
+        // of thing on the clipboard is asked for. What it is stays unread
+        // until the button is clicked.
+        .task {
+            var watch = ClipboardWatch()
+            while !Task.isCancelled {
+                let holdsText = watch.look()
+                if holdsText != clipboardHasText { clipboardHasText = holdsText }
+                try? await Task.sleep(for: ClipboardWatch.interval)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            clipboardHasText = Clipboard.holdsText
+        }
         .task {
             try? await Task.sleep(for: ApprovalLayout.armingDelay)
             armed = true

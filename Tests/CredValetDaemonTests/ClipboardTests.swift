@@ -11,11 +11,14 @@ final class StandInBoard: ClipboardBoard {
     private(set) var options: NSPasteboard.ContentsOptions = []
     /// How often the text itself was read.
     private(set) var reads = 0
+    /// How often it was asked what kind of thing it holds.
+    private(set) var questions = 0
 
     var text: String? { contents[.string] }
 
     func availableType(from types: [NSPasteboard.PasteboardType]) -> NSPasteboard.PasteboardType? {
-        types.first { contents[$0] != nil }
+        questions += 1
+        return types.first { contents[$0] != nil }
     }
 
     func string(forType dataType: NSPasteboard.PasteboardType) -> String? {
@@ -231,6 +234,68 @@ final class ClipboardTests: XCTestCase {
         XCTAssertFalse(kept.contains(secret))
     }
 
+    // MARK: A button that offers to take what is on the clipboard
+
+    /// The usual order of events. The prompt comes up, and then the
+    /// person goes and copies the key it asks for.
+    func testTextCopiedAfterTheWatchBeganIsSeen() {
+        var watch = ClipboardWatch(board: board)
+        XCTAssertFalse(watch.look())
+        XCTAssertFalse(watch.holdsText)
+
+        board.somebodyCopies(secret)
+        XCTAssertTrue(watch.look())
+        XCTAssertTrue(watch.holdsText)
+    }
+
+    func testTextThatWasThereBeforeIsSeenAtTheFirstLook() {
+        board.somebodyCopies(secret)
+        var watch = ClipboardWatch(board: board)
+        XCTAssertFalse(watch.holdsText, "nothing is known before the first look")
+
+        XCTAssertTrue(watch.look())
+    }
+
+    func testTheButtonGoesOffAgainWhenTheTextIsGone() {
+        var watch = ClipboardWatch(board: board)
+        board.somebodyCopies(secret)
+        XCTAssertTrue(watch.look())
+
+        board.somebodyCopiesAPicture()
+        XCTAssertFalse(watch.look())
+
+        board.somebodyCopies(secret)
+        XCTAssertTrue(watch.look())
+
+        board.clearContents()
+        XCTAssertFalse(watch.look())
+    }
+
+    /// The value is the person's until they click the button. Watching
+    /// only ever asks what kind of thing is there.
+    func testWatchingNeverReadsWhatIsOnTheClipboard() {
+        var watch = ClipboardWatch(board: board)
+        watch.look()
+        board.somebodyCopies(secret)
+        watch.look()
+        board.somebodyCopies("something else")
+        watch.look()
+        board.somebodyCopiesAPicture()
+        watch.look()
+
+        XCTAssertEqual(board.reads, 0)
+    }
+
+    func testTheClipboardIsAskedOnlyWhenSomebodyHasWritten() {
+        var watch = ClipboardWatch(board: board)
+        for _ in 0..<5 { watch.look() }
+        XCTAssertEqual(board.questions, 1)
+
+        board.somebodyCopies(secret)
+        for _ in 0..<5 { watch.look() }
+        XCTAssertEqual(board.questions, 2)
+    }
+
     // MARK: The system's own pasteboard
 
     /// The same on a pasteboard of the system's, to see that it takes the
@@ -266,7 +331,10 @@ final class ClipboardTests: XCTestCase {
 
         // Untouched: taken away without a look at it.
         copied.copy(secret, lifetime: 30)
+        var watch = ClipboardWatch(board: board)
+        XCTAssertTrue(watch.look())
         copied.clear()
         XCTAssertNil(board.string(forType: .string))
+        XCTAssertFalse(watch.look())
     }
 }

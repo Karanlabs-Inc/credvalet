@@ -21,6 +21,12 @@ public enum Clipboard {
         NSPasteboard.general.string(forType: .string)
     }
 
+    /// Whether the clipboard holds text. This asks what kind of thing is
+    /// there and does not read it.
+    public static var holdsText: Bool {
+        NSPasteboard.general.availableType(from: [.string]) != nil
+    }
+
     /// Clears the clipboard if it still holds `text`. If the person copied
     /// something else in the meantime, it is left alone.
     public static func clear(ifStillContains text: String) {
@@ -72,6 +78,47 @@ protocol ClipboardBoard: AnyObject {
 }
 
 extension NSPasteboard: ClipboardBoard {}
+
+/// Follows whether the clipboard holds text, for a button that offers to
+/// take what is there.
+///
+/// A person usually copies a value after the button has come up, so the
+/// answer from that moment is soon out of date. Whoever shows the button
+/// looks again every `interval`.
+///
+/// What is on the clipboard is never read here. The change count says
+/// whether anybody has written, and only then is the pasteboard asked
+/// what kind of thing it holds.
+public struct ClipboardWatch {
+    /// How long to leave between two looks while the button is on screen.
+    public static let interval: Duration = .milliseconds(400)
+
+    private let board: any ClipboardBoard
+    /// The change count at the last look.
+    private var seen: Int?
+    /// The answer of the last look.
+    public private(set) var holdsText = false
+
+    /// Watches the system clipboard.
+    public init() {
+        self.init(board: NSPasteboard.general)
+    }
+
+    init(board: any ClipboardBoard) {
+        self.board = board
+    }
+
+    /// Looks again, and says whether the clipboard holds text now.
+    @discardableResult
+    public mutating func look() -> Bool {
+        let count = board.changeCount
+        if count != seen {
+            seen = count
+            holdsText = board.availableType(from: [.string]) != nil
+        }
+        return holdsText
+    }
+}
 
 /// A secret that was put on a pasteboard for a person to paste, and the
 /// taking away of it: when its time is up, and when the program stops.
