@@ -51,6 +51,85 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "$bin/CredValetApp" "$app/Contents/MacOS/$name"
 cp "$bin/$cli" "$app/Contents/Helpers/$cli"
+
+# Where the two programs look for libraries.
+#
+# A library named @rpath/... is looked for in the directories the program
+# lists in its LC_RPATH entries. The build leaves three: /usr/lib/swift,
+# the directory the program itself is in, and a directory inside the Xcode
+# of the Mac that built it. Only the first belongs to the system. On many
+# Macs the Xcode one can be written to by the person's own programs, and a
+# library put there would be loaded into the program that holds the master
+# key. So every entry but the system's is taken out, and the bundle is not
+# made if a library would then not be found.
+system_libraries="/usr/lib/swift"
+
+# The LC_RPATH entries of a program, one a line.
+rpaths() {
+    otool -l "$1" | awk '
+        $1 == "cmd" { wanted = ($2 == "LC_RPATH") }
+        wanted && $1 == "path" {
+            sub(/^ *path /, "")
+            sub(/ \(offset [0-9]+\)$/, "")
+            print
+        }'
+}
+
+# The libraries a program needs, one a line.
+libraries() {
+    otool -L "$1" | awk '/^\t/ { sub(/^\t/, ""); sub(/ \(compatibility version .*$/, ""); print }'
+}
+
+# Whether the system has a library at this path. Most of its libraries are
+# not files of their own: they are in its shared cache, which dyld_info
+# reads the way the loader does.
+system_has() {
+    local found
+    [ -f "$1" ] && return 0
+    found="$(dyld_info -platform "$1" 2> /dev/null || true)"
+    grep -q -- "-platform:" <<< "$found"
+}
+
+keep_system_rpath_only() {
+    local program="$1" listed foreign library
+    # One entry a round. A path can be listed more than once.
+    while true; do
+        listed="$(rpaths "$program")"
+        foreign="$(grep -vxF "$system_libraries" <<< "$listed" | sed -n 1p || true)"
+        [ -n "$foreign" ] || break
+        install_name_tool -delete_rpath "$foreign" "$program"
+    done
+
+    while IFS= read -r library; do
+        case "$library" in
+            /System/Library/* | /usr/lib/*)
+                ;;
+            @rpath/*)
+                if ! grep -qxF "$system_libraries" <<< "$listed" ||
+                    ! system_has "$system_libraries/${library#@rpath/}"; then
+                    echo "bundle-app: $program needs $library, and $system_libraries on this Mac does not have it." >&2
+                    echo "bundle-app: the app would not start. No bundle was made." >&2
+                    rm -rf "$app"
+                    exit 1
+                fi
+                ;;
+            *)
+                echo "bundle-app: $program needs $library, which is not a library of the system." >&2
+                echo "bundle-app: no bundle was made." >&2
+                rm -rf "$app"
+                exit 1
+                ;;
+        esac
+    done < <(libraries "$program")
+}
+
+# The build signs what it links. That signature goes with the change, and
+# both programs are signed again below.
+for program in "$app/Contents/MacOS/$name" "$app/Contents/Helpers/$cli"; do
+    codesign --remove-signature "$program"
+    keep_system_rpath_only "$program"
+done
+
 # The licenses go where the app goes: its own, and the one of the icons
 # that are drawn into it.
 cp LICENSE NOTICE "$app/Contents/Resources/"
