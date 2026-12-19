@@ -465,7 +465,7 @@ public struct AgentSetup: Sendable {
         do {
             try keep(target, named: "\(agent.rawValue)-\(file.lastPathComponent)", run: &run)
             if let result {
-                try write(result, to: target)
+                try Self.write(result, to: target)
             } else {
                 try FileManager.default.removeItem(at: target)
             }
@@ -501,7 +501,7 @@ public struct AgentSetup: Sendable {
 
     /// Writes a file so that at every moment it is either the old one or
     /// the new one, and keeps the permissions it had.
-    private func write(_ text: String, to file: URL) throws {
+    static func write(_ text: String, to file: URL) throws {
         let manager = FileManager.default
         let directory = file.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)

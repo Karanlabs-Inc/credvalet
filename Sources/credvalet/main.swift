@@ -25,7 +25,7 @@ struct CredValet: ParsableCommand {
             AddCommand.self, SetCommand.self, EditCommand.self, RemoveCommand.self, ImportCommand.self,
             RunCommand.self, HTTPCommand.self, TestCommand.self, CheckCommand.self, SSHCommand.self, GitSigningCommand.self,
             GrantsCommand.self, SessionCommand.self, RulesCommand.self, AuditCommand.self,
-            SetupCommand.self, MCPCommand.self, HookCommand.self,
+            SetupCommand.self, ServerKeysCommand.self, MCPCommand.self, HookCommand.self,
         ])
 }
 
