@@ -13,7 +13,9 @@ final class FloatingPanel: NSPanel {
     ///
     /// - Parameter title: shown in a title bar. Without one the panel has
     ///   no visible title bar or window buttons, and its content fills it.
-    static func make(size: NSSize, content: NSViewController, title: String? = nil) -> FloatingPanel {
+    static func make(
+        size: NSSize, content: NSViewController, title: String? = nil, appearance: NSAppearance? = nil
+    ) -> FloatingPanel {
         let panel = FloatingPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: title == nil
@@ -29,7 +31,7 @@ final class FloatingPanel: NSPanel {
                 panel.standardWindowButton(button)?.isHidden = true
             }
         }
-        panel.appearance = Theme.appearance
+        panel.appearance = appearance
         panel.isMovableByWindowBackground = true
         // Floating, not higher: the system's own dialog for Touch ID has
         // to be able to come up in front.
@@ -72,18 +74,24 @@ final class FloatingPanel: NSPanel {
 final class ApprovalPanelController {
     private let center: ApprovalCenter
     private let options: LaunchOptions
+    private let appearance: AppearanceController
     private var panel: FloatingPanel?
     /// The request the panel was last brought forward for.
     private var shown: UUID?
 
-    init(center: ApprovalCenter, options: LaunchOptions) {
+    init(center: ApprovalCenter, options: LaunchOptions, appearance: AppearanceController? = nil) {
         self.center = center
         self.options = options
+        self.appearance = appearance ?? AppearanceController()
         center.onChange = { [weak self] in self?.sync() }
     }
 
     /// True while the panel is on screen.
     var isVisible: Bool { panel?.isVisible ?? false }
+
+    func apply(appearance: NSAppearance?) {
+        panel?.appearance = appearance
+    }
 
     private func sync() {
         guard let current = center.current else {
@@ -120,6 +128,6 @@ final class ApprovalPanelController {
         host.sizingOptions = []
         return FloatingPanel.make(
             size: NSSize(width: ApprovalLayout.width, height: ApprovalLayout.height), content: host,
-            title: nil)
+            title: nil, appearance: appearance.setting.nsAppearance)
     }
 }

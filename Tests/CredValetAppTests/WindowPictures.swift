@@ -40,6 +40,8 @@ final class WindowPictures: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let hotkeys = HotkeyController(defaults: defaults)
+        let appearance = AppearanceController(defaults: defaults)
+        appearance.change(to: .light)
 
         // An agent asks to use a record: the approval panel. The request
         // is written out here, because the daemon names a requester after
@@ -58,6 +60,9 @@ final class WindowPictures: XCTestCase {
         try await draw(
             ApprovalRootView(center: center, options: store.options), size: Self.panel,
             to: "approval-panel", frameless: true, settle: Self.armed, in: folder)
+        try await draw(
+            ApprovalRootView(center: center, options: store.options), size: Self.panel,
+            to: "approval-panel-dark", frameless: true, settle: Self.armed, appearance: .dark, in: folder)
         center.denyShown()
         _ = try await asking.value
 
@@ -93,7 +98,7 @@ final class WindowPictures: XCTestCase {
         let records = MainNavigation()
         records.show(try Ref("myapp/stripe"))
         try await draw(
-            MainView(store: store, navigation: records, hotkeys: hotkeys), size: Self.main,
+            MainView(store: store, navigation: records, hotkeys: hotkeys, appearance: appearance), size: Self.main,
             to: "records", mainWindow: true, in: folder)
         for (section, name) in [
             (MainSection.approvals, "approvals"), (.activity, "activity"), (.rules, "rules"), (.settings, "settings"),
@@ -101,15 +106,16 @@ final class WindowPictures: XCTestCase {
             let navigation = MainNavigation()
             navigation.section = section
             try await draw(
-                MainView(store: store, navigation: navigation, hotkeys: hotkeys), size: Self.main,
-                to: name, mainWindow: true, settle: .milliseconds(1500), in: folder)
+                MainView(store: store, navigation: navigation, hotkeys: hotkeys, appearance: appearance),
+                size: Self.main, to: name, mainWindow: true, settle: .milliseconds(1500), in: folder)
         }
         for name in ["ops/web1", "keys/deploy", "blog/admin"] {
             let navigation = MainNavigation()
             navigation.show(try Ref(name))
             try await draw(
-                MainView(store: store, navigation: navigation, hotkeys: hotkeys), size: Self.main,
-                to: "record-" + name.replacingOccurrences(of: "/", with: "-"), mainWindow: true, in: folder)
+                MainView(store: store, navigation: navigation, hotkeys: hotkeys, appearance: appearance),
+                size: Self.main, to: "record-" + name.replacingOccurrences(of: "/", with: "-"),
+                mainWindow: true, in: folder)
         }
         // An entry of the log read in full, as under the table when a row
         // is picked.
@@ -122,8 +128,25 @@ final class WindowPictures: XCTestCase {
             size: NSSize(width: 870, height: 170), to: "activity-entry", in: folder)
         let empty = MainNavigation()
         try await draw(
-            MainView(store: store, navigation: empty, hotkeys: hotkeys), size: Self.main,
+            MainView(store: store, navigation: empty, hotkeys: hotkeys, appearance: appearance), size: Self.main,
             to: "records-nothing-selected", mainWindow: true, in: folder)
+
+        // Key pages in dark mode.
+        appearance.change(to: .dark)
+        try await draw(
+            MainView(store: store, navigation: records, hotkeys: hotkeys, appearance: appearance), size: Self.main,
+            to: "records-dark", mainWindow: true, appearance: .dark, in: folder)
+        for (section, name) in [
+            (MainSection.settings, "settings-dark"), (.activity, "activity-dark"), (.rules, "rules-dark"),
+        ] {
+            let navigation = MainNavigation()
+            navigation.section = section
+            try await draw(
+                MainView(store: store, navigation: navigation, hotkeys: hotkeys, appearance: appearance),
+                size: Self.main, to: name, mainWindow: true, settle: .milliseconds(1500),
+                appearance: .dark, in: folder)
+        }
+        appearance.change(to: .light)
 
         // The forms.
         let stripe = try XCTUnwrap(store.record(try Ref("myapp/stripe")))
@@ -148,8 +171,14 @@ final class WindowPictures: XCTestCase {
             QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
             size: menuBar, to: "quick-access", frameless: true, in: folder)
         try await draw(
+            QuickAccessView(store: store, model: quick, style: .menuBar, onClose: {}, onOpen: { _ in }),
+            size: menuBar, to: "quick-access-dark", frameless: true, appearance: .dark, in: folder)
+        try await draw(
             QuickAccessView(store: store, model: quick, style: .palette, onClose: {}, onOpen: { _ in }),
             size: palette, to: "quick-access-palette", frameless: true, in: folder)
+        try await draw(
+            QuickAccessView(store: store, model: quick, style: .palette, onClose: {}, onOpen: { _ in }),
+            size: palette, to: "quick-access-palette-dark", frameless: true, appearance: .dark, in: folder)
         // The panel starts over each time it comes up, so the search is
         // typed once it is there.
         try await draw(
@@ -169,8 +198,8 @@ final class WindowPictures: XCTestCase {
         let navigation = MainNavigation()
         navigation.show(try Ref("myapp/anthropic"))
         try await draw(
-            MainView(store: unsafeStore, navigation: navigation, hotkeys: hotkeys), size: Self.main,
-            to: "records-development-mode", mainWindow: true, in: folder)
+            MainView(store: unsafeStore, navigation: navigation, hotkeys: hotkeys, appearance: appearance),
+            size: Self.main, to: "records-development-mode", mainWindow: true, in: folder)
         try await draw(
             StartupFailureView(
                 message: "another credvalet daemon is already serving \(vault.home.path)", home: vault.home.path,
@@ -245,6 +274,7 @@ final class WindowPictures: XCTestCase {
     private func draw<Content: View>(
         _ view: Content, size: NSSize, title: String? = nil, to name: String,
         mainWindow: Bool = false, frameless: Bool = false, settle: Duration = .milliseconds(700),
+        appearance: AppAppearance = .light,
         then act: (() -> Void)? = nil, in folder: URL
     ) async throws {
         let host = NSHostingController(rootView: view)
@@ -259,9 +289,7 @@ final class WindowPictures: XCTestCase {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        // As the app does for every window it opens: light, whatever the
-        // Mac is set to.
-        window.appearance = Theme.appearance
+        window.appearance = appearance.nsAppearance
         window.title = title ?? Brand.displayName
         if mainWindow || frameless {
             window.titleVisibility = .hidden

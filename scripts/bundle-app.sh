@@ -55,6 +55,7 @@ cp "$bin/$cli" "$app/Contents/Helpers/$cli"
 # that are drawn into it.
 cp LICENSE NOTICE "$app/Contents/Resources/"
 cp scripts/icons/iconoir/LICENSE "$app/Contents/Resources/Iconoir-LICENSE.txt"
+cp assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +68,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>$name</string>
     <key>CFBundleExecutable</key>
     <string>$name</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>$identifier</string>
     <key>CFBundleInfoDictionaryVersion</key>

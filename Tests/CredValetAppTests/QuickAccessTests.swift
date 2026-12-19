@@ -47,19 +47,25 @@ final class QuickAccessTests: XCTestCase {
         XCTAssertEqual(dotted.size.height, MenuBarIcon.key.size.height)
     }
 
-    func testAPanelIsLightAndAsLargeAsItsContent() {
+    func testAPanelHonorsAppearanceAndIsAsLargeAsItsContent() {
         let content = NSViewController()
         content.view = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 30))
         let size = NSSize(width: 468, height: 430)
 
         // Never shown here.
-        let panel = FloatingPanel.make(size: size, content: content)
+        let panel = FloatingPanel.make(size: size, content: content, appearance: AppAppearance.light.nsAppearance)
         defer { panel.close() }
         panel.layoutIfNeeded()
 
         XCTAssertEqual(panel.frame.size, size)
         XCTAssertEqual(content.view.frame.size, size)
-        XCTAssertEqual(panel.effectiveAppearance.name, .aqua, "light, whatever the Mac is set to")
+        XCTAssertEqual(panel.effectiveAppearance.name, .aqua)
+
+        panel.appearance = AppAppearance.dark.nsAppearance
+        XCTAssertEqual(panel.effectiveAppearance.name, .darkAqua)
+
+        panel.appearance = AppAppearance.system.nsAppearance
+        XCTAssertNil(panel.appearance)
         XCTAssertFalse(panel.isVisible)
     }
 }

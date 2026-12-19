@@ -82,6 +82,7 @@ struct QuickAccessView: View {
     /// Opens the main window at a place.
     var onOpen: (QuickAccessDestination) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
     @State private var window: NSWindow?
 
@@ -326,7 +327,8 @@ struct QuickAccessView: View {
             Divider()
             Button("Quit \(Brand.displayName)") { AppController.shared.quit() }
         } label: {
-            Image(nsImage: Icon.moreHorizCircle.picture(size: 18, color: NSColor(Theme.textTertiary)))
+            Image(nsImage: Icon.moreHorizCircle.picture(
+                size: 18, color: Theme.resolvedNSColor(Theme.textTertiary, for: colorScheme)))
                 .frame(width: 26, height: 24)
                 .contentShape(Rectangle())
         }
@@ -531,10 +533,11 @@ struct MenuBarContent: View {
         }
         .background(WindowReader {
             window = $0
-            // The system's panel under the menu bar follows the Mac's
-            // light or dark setting. This one is light, as the app is.
-            $0?.appearance = Theme.appearance
+            $0?.appearance = controller.appearance.setting.nsAppearance
         })
+        .onChange(of: controller.appearance.setting) { _, setting in
+            window?.appearance = setting.nsAppearance
+        }
     }
 
     private func notice(icon: Icon, tone: Tone, title: String, message: String?) -> some View {
@@ -651,6 +654,10 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    func apply(appearance: NSAppearance?) {
+        panel?.appearance = appearance
+    }
+
     func toggle() {
         if isVisible {
             close()
@@ -693,7 +700,8 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
         let host = NSHostingController(rootView: view)
         host.safeAreaRegions = []
         host.sizingOptions = []
-        let panel = FloatingPanel.make(size: host.view.fittingSize, content: host)
+        let panel = FloatingPanel.make(
+            size: host.view.fittingSize, content: host, appearance: controller.appearance.setting.nsAppearance)
         panel.delegate = self
         return panel
     }

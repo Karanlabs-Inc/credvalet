@@ -15,6 +15,7 @@ final class AppController {
     let store: AppStore
     let approvals: ApprovalCenter
     let hotkeys = HotkeyController()
+    let appearance = AppearanceController()
     let navigation = MainNavigation()
 
     private let presence: any PresenceChecker
@@ -34,6 +35,7 @@ final class AppController {
         store = AppStore(options: options)
         presence = DaemonHost.presence(for: options)
         approvals = ApprovalCenter(presence: presence)
+        appearance.onChange = { [weak self] _ in self?.applyAppearance() }
     }
 
     // MARK: Life cycle
@@ -42,7 +44,7 @@ final class AppController {
     /// is opened off the main thread, because reading the key from the
     /// keychain can wait on a password prompt.
     func start() {
-        approvalPanel = ApprovalPanelController(center: approvals, options: options)
+        approvalPanel = ApprovalPanelController(center: approvals, options: options, appearance: appearance)
         quickPanel = QuickAccessPanelController(controller: self)
         hotkeys.onPress = { [weak self] in self?.quickPanel?.toggle() }
         installSignalHandlers()
@@ -189,9 +191,20 @@ final class AppController {
         window.orderFrontRegardless()
     }
 
+    /// Applies the chosen appearance to every window the app owns, leaving
+    /// `NSApp.appearance` alone so the menu bar item stays the system's to colour.
+    func applyAppearance() {
+        let resolved = appearance.setting.nsAppearance
+        mainWindow?.appearance = resolved
+        mainWindow?.sheets.forEach { $0.appearance = resolved }
+        failureWindow?.appearance = resolved
+        approvalPanel?.apply(appearance: resolved)
+        quickPanel?.apply(appearance: resolved)
+    }
+
     private func makeMainWindow() -> NSWindow {
         let host = NSHostingController(
-            rootView: MainView(store: store, navigation: navigation, hotkeys: hotkeys))
+            rootView: MainView(store: store, navigation: navigation, hotkeys: hotkeys, appearance: appearance))
 
         let size = NSSize(width: 1080, height: 700)
         let window = MainWindow(
@@ -202,7 +215,7 @@ final class AppController {
         window.title = Brand.displayName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.appearance = Theme.appearance
+        window.appearance = appearance.setting.nsAppearance
         window.contentViewController = host
         window.setContentSize(size)
         window.contentMinSize = NSSize(width: 880, height: 540)
@@ -224,7 +237,7 @@ final class AppController {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
-            window.appearance = Theme.appearance
+            window.appearance = appearance.setting.nsAppearance
             window.contentViewController = host
             window.isReleasedWhenClosed = false
             window.isRestorable = false

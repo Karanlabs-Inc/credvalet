@@ -29,7 +29,7 @@ struct DevelopmentBanner: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.caution)
+            .background(Theme.cautionBannerBg)
             .accessibilityElement(children: .combine)
         }
     }

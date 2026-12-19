@@ -591,22 +591,45 @@ struct RulesPage: View {
 
 // MARK: Settings
 
-/// How long an approval lasts, the shortcut, where things are, and how to
-/// connect agents.
+/// Appearance, how long an approval lasts, the shortcut, where things are,
+/// and how to connect agents.
 struct SettingsPage: View {
     @Environment(AppStore.self) private var store
     let hotkeys: HotkeyController
+    let appearance: AppearanceController
     @State private var isRecording = false
     @State private var problem: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Settings", subtitle: "Vault defaults, shortcut, and agent setup") {
+            PageHeader(title: "Settings", subtitle: "Appearance, vault defaults, shortcut, and agent setup") {
                 EmptyView()
             }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    // Appearance
+                    VStack(alignment: .leading, spacing: 0) {
+                        CredValetSectionHeader(title: "Appearance")
+                        CredValetCard(padding: 14) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Theme")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(verbatim: appearance.setting.description)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                }
+                                Spacer(minLength: 10)
+                                AppearancePicker(selection: Binding(
+                                    get: { appearance.setting },
+                                    set: { appearance.change(to: $0) }
+                                ))
+                            }
+                        }
+                    }
+
                     // Approvals duration
                     VStack(alignment: .leading, spacing: 0) {
                         CredValetSectionHeader(title: "Approvals")
@@ -849,5 +872,83 @@ struct SettingsPage: View {
         isRecording = false
         hotkeys.change(to: hotkey == .standard ? .standard : .custom(hotkey))
         return true
+    }
+}
+
+/// Three-way appearance control: System, Light, Dark.
+private struct AppearancePicker: View {
+    @Binding var selection: AppAppearance
+
+    var body: some View {
+        let track = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        HStack(spacing: 2) {
+            ForEach(AppAppearance.allCases) { option in
+                OptionButton(option: option, selected: selection == option) {
+                    selection = option
+                }
+            }
+        }
+        .padding(3)
+        .background(Theme.segmentedTrackBg, in: track)
+        .overlay(track.strokeBorder(Theme.cardBorder, lineWidth: 1))
+        .fixedSize()
+    }
+
+    private struct OptionButton: View {
+        let option: AppAppearance
+        let selected: Bool
+        var action: () -> Void
+        @State private var hovered = false
+
+        var body: some View {
+            let pill = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    Swatch(option: option)
+                    Text(verbatim: option.title)
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected || hovered ? Theme.textPrimary : Theme.textSecondary)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(selected ? Theme.cardElevatedBg : (hovered ? Theme.hoverBg : .clear), in: pill)
+                .overlay(pill.strokeBorder(selected ? Theme.segmentedPillBorder : .clear, lineWidth: 1))
+                .shadow(color: selected ? Theme.shadeSmall : .clear, radius: 1, x: 0, y: 1)
+                .contentShape(pill)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            .accessibilityLabel("\(option.title) appearance")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+    }
+
+    private struct Swatch: View {
+        let option: AppAppearance
+
+        var body: some View {
+            Group {
+                switch option {
+                case .system:
+                    HStack(spacing: 0) {
+                        Color(nsColor: NSColor(srgbRed: 0.984, green: 0.984, blue: 1.0, alpha: 1))
+                        Color(nsColor: NSColor(srgbRed: 0.086, green: 0.082, blue: 0.137, alpha: 1))
+                    }
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(Theme.inputBorder, lineWidth: 1))
+                case .light:
+                    Circle()
+                        .fill(Color(nsColor: NSColor(srgbRed: 0.984, green: 0.984, blue: 1.0, alpha: 1)))
+                        .overlay(Circle().strokeBorder(Theme.brandIndigo.opacity(0.65), lineWidth: 1.25))
+                case .dark:
+                    Circle()
+                        .fill(Color(nsColor: NSColor(srgbRed: 0.086, green: 0.082, blue: 0.137, alpha: 1)))
+                        .overlay(Circle().strokeBorder(Color(nsColor: NSColor(srgbRed: 0.596, green: 0.671, blue: 0.973, alpha: 0.85)), lineWidth: 1.25))
+                }
+            }
+            .frame(width: 11, height: 11)
+            .accessibilityHidden(true)
+        }
     }
 }

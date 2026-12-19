@@ -1,102 +1,231 @@
 import AppKit
 import CredValetCore
+import Observation
 import SwiftUI
+
+/// Which palette the app's windows use.
+enum AppAppearance: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .system: return "Follows your Mac's Light or Dark appearance."
+        case .light: return "Always uses the light palette."
+        case .dark: return "Always uses the dark palette."
+        }
+    }
+
+    /// The AppKit appearance to set on each window. Nil lets AppKit follow the Mac.
+    @MainActor var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    static let preferencesKey = "appAppearance"
+
+    init(stored: Any?) {
+        if let raw = stored as? String, let parsed = AppAppearance(rawValue: raw) {
+            self = parsed
+        } else {
+            self = .system
+        }
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> AppAppearance {
+        AppAppearance(stored: defaults.object(forKey: preferencesKey))
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        if self == .system {
+            defaults.removeObject(forKey: Self.preferencesKey)
+        } else {
+            defaults.set(rawValue, forKey: Self.preferencesKey)
+        }
+    }
+}
+
+/// The chosen appearance, persisted in user defaults and applied to every
+/// window the app owns.
+@MainActor
+@Observable
+final class AppearanceController {
+    private(set) var setting: AppAppearance
+    @ObservationIgnored var onChange: ((AppAppearance) -> Void)?
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        setting = AppAppearance.load(from: defaults)
+    }
+
+    func change(to setting: AppAppearance) {
+        guard self.setting != setting else { return }
+        self.setting = setting
+        setting.save(to: defaults)
+        onChange?(setting)
+    }
+}
 
 /// The colours and measures of the app.
 ///
-/// One light palette: a cool white ground, indigo for what can be pressed
-/// and what is selected, a soft blue behind a selection, and one red for
-/// both a warning and a deletion. The app looks the same whether the Mac
-/// is set to light or dark: every window it opens is given `appearance`.
+/// Two paired palettes built on the same indigo, periwinkle, and vermilion
+/// DNA: cool alabaster in light mode, calm obsidian-indigo in dark mode.
+/// Appearance is set on each window and not on the app as a whole, so the
+/// menu bar item stays the system's to colour.
 ///
 /// Text colours are chosen so that each can be read on every surface it
-/// is written on: at least 4.5 to 1.
+/// is written on: at least 4.5 to 1 in both light and dark modes.
 enum Theme {
-    private static func hex(_ value: UInt32, alpha: CGFloat = 1) -> Color {
-        Color(nsColor: NSColor(
+    private static func srgb(_ value: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(
             srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
-            blue: CGFloat(value & 0xFF) / 255, alpha: alpha))
+            blue: CGFloat(value & 0xFF) / 255, alpha: alpha)
     }
 
-    /// The look of every window of the app. Set on each window and not on
-    /// the app as a whole, so that the item in the menu bar stays the
-    /// system's to colour.
-    @MainActor static var appearance: NSAppearance? { NSAppearance(named: .aqua) }
+    private static func fixed(_ value: UInt32, alpha: CGFloat = 1) -> Color {
+        Color(nsColor: srgb(value, alpha: alpha))
+    }
+
+    private static func dynamic(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
+        dynamic(light: light, lightAlpha: alpha, dark: dark, darkAlpha: alpha)
+    }
+
+    private static func dynamic(
+        light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? srgb(dark, alpha: darkAlpha) : srgb(light, alpha: lightAlpha)
+        })
+    }
+
+    /// Resolves a dynamic SwiftUI colour into a concrete `NSColor` for a given
+    /// colour scheme, for AppKit surfaces that bake an image (`Menu` labels).
+    @MainActor static func resolvedNSColor(_ color: Color, for scheme: ColorScheme) -> NSColor {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let dynamic = NSColor(color)
+        var resolved = dynamic
+        appearance?.performAsCurrentDrawingAppearance {
+            resolved = dynamic.usingColorSpace(.sRGB) ?? dynamic
+        }
+        return resolved
+    }
 
     // MARK: Surfaces
 
     /// The ground of the main window.
-    static let canvasBg = hex(0xFBFBFF)
-    static let listBg = hex(0xFBFBFF)
-    static let sidebarBg = hex(0xEFEEFA)
-    static let panelBg = hex(0xFDFDFF)
-    static let panelFooterBg = hex(0xEFEEFA)
+    static let canvasBg = dynamic(light: 0xFBFBFF, dark: 0x161523)
+    static let listBg = dynamic(light: 0xFBFBFF, dark: 0x161523)
+    static let sidebarBg = dynamic(light: 0xEFEEFA, dark: 0x11101B)
+    static let panelBg = dynamic(light: 0xFDFDFF, dark: 0x181726)
+    static let panelFooterBg = dynamic(light: 0xEFEEFA, dark: 0x12111D)
 
-    /// A card on the ground: a touch whiter, with a line around it.
-    static let cardBg = hex(0xFDFDFF)
-    /// What is raised above its surroundings: a button, the selected page.
-    static let cardElevatedBg = hex(0xFFFFFF)
+    /// A card on the ground: slightly lifted, with a line around it.
+    static let cardBg = dynamic(light: 0xFDFDFF, dark: 0x1C1B2C)
+    /// What is raised above its surroundings: a button, a keycap, a selected pill.
+    static let cardElevatedBg = dynamic(light: 0xFFFFFF, dark: 0x242338)
     /// What is set into the ground: a search field, a value, a tag.
-    static let wellBg = hex(0xF0EFFA)
+    static let wellBg = dynamic(light: 0xF0EFFA, dark: 0x212034)
     static let codeWellBg = wellBg
     static let searchWellBg = wellBg
-    /// A well on the sidebar, which is darker than the ground.
-    static let sidebarWellBg = hex(0xDEDCF3)
-    static let inputBg = hex(0xFFFFFF)
+    /// A well on the sidebar, distinct from the rail behind it.
+    static let sidebarWellBg = dynamic(light: 0xDEDCF3, dark: 0x232237)
+    static let inputBg = dynamic(light: 0xFFFFFF, dark: 0x12111D)
+    /// Recessed track under a segmented control inside a card.
+    static let segmentedTrackBg = dynamic(light: 0xF0EFFA, dark: 0x12111D)
+    static let segmentedPillBorder = dynamic(light: 0xE3E1F4, dark: 0x3B3958)
 
-    static let hoverBg = hex(0x3626A7, alpha: 0.055)
-    static let rowSelectedBg = hex(0xE2E6F8)
+    static let hoverBg = dynamic(light: 0x3626A7, lightAlpha: 0.055, dark: 0x8F9FF5, darkAlpha: 0.09)
+    static let rowSelectedBg = dynamic(light: 0xE2E6F8, dark: 0x262849)
 
     // MARK: Lines
 
-    static let hairline = hex(0xE3E1F4)
-    static let cardBorder = hex(0xE3E1F4)
-    static let subtleDivider = hex(0xEBEAF7)
-    static let inputBorder = hex(0xD0CCEC)
+    static let hairline = dynamic(light: 0xE3E1F4, dark: 0x2D2C44)
+    static let cardBorder = dynamic(light: 0xE3E1F4, dark: 0x2D2C44)
+    static let subtleDivider = dynamic(light: 0xEBEAF7, dark: 0x242338)
+    static let inputBorder = dynamic(light: 0xD0CCEC, dark: 0x3B3958)
 
     // MARK: Text
 
-    static let textPrimary = hex(0x0D0106)
-    static let textSecondary = hex(0x625C60)
-    static let textTertiary = hex(0x6F6A6D)
+    static let textPrimary = dynamic(light: 0x0D0106, dark: 0xF4F4FC)
+    static let textSecondary = dynamic(light: 0x625C60, dark: 0xB2AFC8)
+    static let textTertiary = dynamic(light: 0x6F6A6D, dark: 0x9793B3)
 
     // MARK: Meaning
 
-    static let accent = hex(0x3626A7)
-    static let accentHover = hex(0x2B1E86)
-    static let accentSoft = hex(0xE2E6F8)
-    /// The lighter blue of the palette: one end of the brand mark.
-    static let highlight = hex(0x657ED4)
+    /// Accent ink for text, icons, selection highlights, and tints.
+    static let accent = dynamic(light: 0x3626A7, dark: 0x98ABF8)
+    /// Solid accent fill behind white text (primary buttons, badges, + button).
+    static let accentFill = dynamic(light: 0x3626A7, dark: 0x5042D1)
+    static let accentHover = dynamic(light: 0x2B1E86, dark: 0x6052DF)
+    static let accentSoft = dynamic(light: 0xE2E6F8, dark: 0x252748)
+    /// The lighter blue of the palette.
+    static let highlight = dynamic(light: 0x657ED4, dark: 0x7B93E8)
 
-    /// Good news, as text. On a white ground and on `goodSoft`.
-    static let good = hex(0x156B49)
-    static let goodSoft = hex(0xE2F2EC)
+    /// Good news, as text. On the ground and on `goodSoft`.
+    static let good = dynamic(light: 0x156B49, dark: 0x4ADEA5)
+    static let goodSoft = dynamic(light: 0xE2F2EC, dark: 0x142E27)
     /// The same green as a dot or a small filled shape.
-    static let goodMark = hex(0x1F9D6B)
+    static let goodMark = dynamic(light: 0x1F9D6B, dark: 0x34C78D)
 
     /// Something to be careful with, as text.
-    static let caution = hex(0xB22416)
+    static let caution = dynamic(light: 0xB22416, dark: 0xFF7E70)
+    /// Solid warning banner fill behind white text.
+    static let cautionBannerBg = dynamic(light: 0xB22416, dark: 0xB8281A)
     /// The red of the palette itself, as a dot or a small filled shape.
-    static let warn = hex(0xFF331F)
-    static let cautionSoft = hex(0xFFF0EE)
-    static let cautionLine = hex(0xFFC6C0)
+    static let warn = dynamic(light: 0xFF331F, dark: 0xFF5242)
+    static let cautionSoft = dynamic(light: 0xFFF0EE, dark: 0x30181C)
+    static let cautionLine = dynamic(light: 0xFFC6C0, dark: 0x632A2E)
 
-    /// What destroys or was refused, as text on a plain ground and as a
-    /// filled button.
-    static let danger = hex(0xDC2C1A)
-    static let dangerSoft = hex(0xFCEAE8)
+    /// What destroys or was refused, as text on a surface.
+    static let danger = dynamic(light: 0xDC2C1A, dark: 0xFF7668)
+    /// Solid destructive button fill behind white text.
+    static let dangerFill = dynamic(light: 0xDC2C1A, dark: 0xD43122)
+    static let dangerFillHover = dynamic(light: 0xB22416, dark: 0xB82416)
+    static let dangerSoft = dynamic(light: 0xFCEAE8, dark: 0x33171B)
 
     /// The shadow under a window-like surface, and the faint one under a
     /// button.
-    static let shade = hex(0x1B0E3E, alpha: 0.30)
-    static let shadeSmall = hex(0x0D0106, alpha: 0.08)
+    static let shade = dynamic(light: 0x1B0E3E, lightAlpha: 0.30, dark: 0x05040B, darkAlpha: 0.55)
+    static let shadeSmall = dynamic(light: 0x0D0106, lightAlpha: 0.08, dark: 0x05040B, darkAlpha: 0.36)
+
+    // Fixed brand-mark colours so the in-app emblem always matches AppIcon.icns.
+    static let brandTileTop = fixed(0xFFFFFF)
+    static let brandTileBottom = fixed(0xF0EFFA)
+    static let brandIndigo = fixed(0x3626A7)
+    static let brandIndigoDeep = fixed(0x2B1E86)
+    static let brandPeriwinkle = fixed(0x657ED4)
+    static let brandVeilSoft = fixed(0xE2E6F8)
+    static let brandTileBorder = dynamic(light: 0xD0CCEC, lightAlpha: 0.85, dark: 0xFFFFFF, darkAlpha: 0.18)
 
     /// The colours a service's letter stands on, in white. As many as
     /// `RecordEmblem.tones`, and in an order that must not change: a
     /// service keeps its colour for as long as this list stays as it is.
     static let monogramTones: [Color] = [
-        0x0D0106, 0x4E52BE, 0xFF331F, 0x657ED4, 0x3626A7, 0xA32016, 0x3D4677, 0x211868,
-    ].map { hex($0) }
+        dynamic(light: 0x0D0106, dark: 0x34324A),
+        dynamic(light: 0x4E52BE, dark: 0x585CD0),
+        dynamic(light: 0xFF331F, dark: 0xE53928),
+        dynamic(light: 0x657ED4, dark: 0x5B74CE),
+        dynamic(light: 0x3626A7, dark: 0x4D3EC6),
+        dynamic(light: 0xA32016, dark: 0xB82D22),
+        dynamic(light: 0x3D4677, dark: 0x4C5791),
+        dynamic(light: 0x211868, dark: 0x3B2F96),
+    ]
 
     // MARK: Measures
 
@@ -270,10 +399,10 @@ struct CredValetButtonStyle: ButtonStyle {
 
         private var background: Color {
             switch variant {
-            case .primary: return hovered ? Theme.accentHover : Theme.accent
+            case .primary: return hovered ? Theme.accentHover : Theme.accentFill
             case .secondary: return hovered ? Theme.wellBg : Theme.cardElevatedBg
             case .ghost: return hovered ? Theme.hoverBg : .clear
-            case .destructive: return hovered ? Theme.caution : Theme.danger
+            case .destructive: return hovered ? Theme.dangerFillHover : Theme.dangerFill
             case .subtleDestructive: return hovered ? Theme.dangerSoft : Theme.cardElevatedBg
             }
         }
@@ -500,21 +629,67 @@ struct CredValetEmptyState: View {
     }
 }
 
-/// The app's mark: a white key on the two blues of the palette.
+/// The app's mark: a deep indigo secret pill veiled behind a frosted periwinkle glass shield.
 struct CredValetBrandMark: View {
     var size: CGFloat = 24
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        Glyph(.key, size: size * 0.58, line: max(1.2, size * 0.05))
-            .foregroundStyle(.white)
-            .rotationEffect(.degrees(-45))
-            .frame(width: size, height: size)
-            .background(
+        let tile = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+        let veil = RoundedRectangle(cornerRadius: size * 0.125, style: .continuous)
+        let stroke = max(0.75, size * 0.032)
+
+        ZStack {
+            tile.fill(
                 LinearGradient(
-                    colors: [Theme.highlight, Theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(0.2), lineWidth: 1))
-            .accessibilityHidden(true)
+                    colors: [Theme.brandTileTop, Theme.brandTileBottom],
+                    startPoint: .top, endPoint: .bottom))
+
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [Theme.brandIndigo, Theme.brandIndigoDeep],
+                        startPoint: .top, endPoint: .bottom))
+                .overlay(
+                    Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: max(0.5, size * 0.02))
+                )
+                .frame(width: size * 0.315, height: size * 0.56)
+                .offset(y: -size * 0.085)
+
+            ZStack {
+                LinearGradient(
+                    colors: [Theme.brandTileTop.opacity(0.78), Theme.brandVeilSoft.opacity(0.88)],
+                    startPoint: .top, endPoint: .bottom)
+
+                Capsule()
+                    .fill(Theme.brandIndigo.opacity(0.84))
+                    .frame(width: size * 0.315, height: size * 0.56)
+                    .offset(y: -size * 0.20)
+                    .blur(radius: max(0.8, size * 0.055))
+
+                LinearGradient(
+                    colors: [Theme.brandPeriwinkle.opacity(0.26), Theme.brandPeriwinkle.opacity(0.54)],
+                    startPoint: .top, endPoint: .bottom)
+
+                LinearGradient(
+                    colors: [Color.white.opacity(0.46), .clear],
+                    startPoint: .top, endPoint: .center)
+            }
+            .frame(width: size * 0.525, height: size * 0.505)
+            .clipShape(veil)
+            .overlay(
+                veil.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.92), Theme.brandPeriwinkle.opacity(0.68)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: stroke)
+            )
+            .shadow(color: Theme.brandIndigo.opacity(0.18), radius: max(0.8, size * 0.055), y: max(0.5, size * 0.025))
+            .offset(y: size * 0.115)
+        }
+        .frame(width: size, height: size)
+        .clipShape(tile)
+        .overlay(tile.strokeBorder(Theme.brandTileBorder, lineWidth: stroke))
+        .shadow(color: Theme.shadeSmall, radius: max(1, size * 0.06), y: max(0.5, size * 0.03))
+        .accessibilityHidden(true)
     }
 }

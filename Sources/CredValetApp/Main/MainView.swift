@@ -7,6 +7,7 @@ struct MainView: View {
     let store: AppStore
     @Bindable var navigation: MainNavigation
     let hotkeys: HotkeyController
+    let appearance: AppearanceController
 
     var body: some View {
         HStack(spacing: 0) {
@@ -172,7 +173,7 @@ struct MainView: View {
             case .approvals: ApprovalsPage()
             case .activity: ActivityPage()
             case .rules: RulesPage()
-            case .settings: SettingsPage(hotkeys: hotkeys)
+            case .settings: SettingsPage(hotkeys: hotkeys, appearance: appearance)
             }
         }
     }
@@ -214,7 +215,7 @@ private struct SidebarNavRow: View {
                         .foregroundStyle(highlightBadge ? Color.white : Theme.textSecondary)
                         .padding(.horizontal, 6)
                         .frame(minWidth: 20, minHeight: 18)
-                        .background(highlightBadge ? Theme.accent : Theme.sidebarWellBg, in: Capsule())
+                        .background(highlightBadge ? Theme.accentFill : Theme.sidebarWellBg, in: Capsule())
                 }
             }
             .padding(.horizontal, 10)
@@ -235,6 +236,7 @@ private struct SidebarNavRow: View {
 /// The list of records and the details of the selected one.
 struct RecordsPage: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var navigation: MainNavigation
 
     var body: some View {
@@ -293,7 +295,7 @@ struct RecordsPage: View {
                     Glyph(.plus, size: 17, line: 1.6)
                         .foregroundStyle(.white)
                         .frame(width: 34, height: 34)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                        .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                         .shadow(color: Theme.shadeSmall, radius: 1, x: 0, y: 1)
                 }
                 .buttonStyle(.plain)
@@ -381,7 +383,8 @@ struct RecordsPage: View {
             }
         } label: {
             Image(nsImage: Icon.filterList.picture(
-                size: 17, color: NSColor(navigation.kinds.isEmpty ? Theme.textSecondary : Theme.accent)))
+                size: 17,
+                color: Theme.resolvedNSColor(navigation.kinds.isEmpty ? Theme.textSecondary : Theme.accent, for: colorScheme)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
