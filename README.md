@@ -9,6 +9,17 @@ read the key.
 The name is for the valet key of a car: the one that starts the engine and
 opens nothing else. An agent gets that kind of key.
 
+**Full illustrated documentation:** [karanlabs.com/credvalet/docs](https://karanlabs.com/credvalet/docs/)
+— [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) ·
+[macOS App](https://karanlabs.com/credvalet/docs/macos-app/) ·
+[Records & 69 Services](https://karanlabs.com/credvalet/docs/records-and-services/) ·
+[Agents & MCP](https://karanlabs.com/credvalet/docs/agents-and-mcp/) ·
+[Running & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) ·
+[SSH & Git](https://karanlabs.com/credvalet/docs/ssh-and-git/) ·
+[Security & Rules](https://karanlabs.com/credvalet/docs/security-and-rules/) ·
+[CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) ·
+[FAQ](https://karanlabs.com/credvalet/docs/faq/)
+
 > **Status: early.** Version 0.1, macOS only, built from source. Nobody
 > outside the project has reviewed it. The parts that lean on the Mac
 > itself (the keychain, Touch ID, a signed build) were written against
@@ -258,7 +269,8 @@ Not a secret? Send the message again with credvalet-allow as its first or last w
 ## The app
 
 The app is a key in the menu bar. It has no Dock icon and no window until
-you ask for one. Its windows are light, on a Mac set to dark as well.
+you ask for one. Its appearance follows your Mac by default, or can be
+switched live between System, Light and Dark in Settings.
 
 **Search and copy.** Click the key, or press ⌃⌥K in any app, and type.
 The records you used last are at the top. The shortcut can be changed in
@@ -574,6 +586,15 @@ It is worth knowing where it stops.
 [SECURITY.md](SECURITY.md) has the full list and the reasoning.
 
 ## Documentation
+
+**User & visual documentation (website):**
+
+- [Overview & Docs Hub](https://karanlabs.com/credvalet/docs/): illustrated guides with interactive search (`⌘K`), annotated Light/Dark app screenshots, and copyable workflows.
+- [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [The macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records, Allowed Hosts & 69 Built-in Services](https://karanlabs.com/credvalet/docs/records-and-services/)
+- [Coding Agents, MCP Server & Paste Guard](https://karanlabs.com/credvalet/docs/agents-and-mcp/) · [Running Commands, Proxy Mode & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) · [Servers, SSH & Git Signing](https://karanlabs.com/credvalet/docs/ssh-and-git/)
+- [Security Levels, Approvals, Rules & Audit Log](https://karanlabs.com/credvalet/docs/security-and-rules/) · [Complete CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) · [FAQ & Troubleshooting](https://karanlabs.com/credvalet/docs/faq/)
+
+**Engineering & security documentation (versioned in this repository):**
 
 - [SECURITY.md](SECURITY.md): what credvalet promises, who it defends against,
   known limits, and how to report a problem.
