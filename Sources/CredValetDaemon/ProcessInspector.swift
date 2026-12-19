@@ -4,9 +4,18 @@ import CredValetCore
 
 /// Works out who is on the other end of a socket.
 ///
-/// The answer labels prompts and log entries and scopes approvals. It is
-/// advisory: a process can detach from its parents and look like something
-/// else. Nothing is granted on the strength of it.
+/// The answer labels prompts and log entries and scopes approvals. As a
+/// label it is advisory: a process can detach from its parents and look
+/// like something else, and nothing is granted on the strength of a name.
+///
+/// As a scope it has to hold: an approval a person gave to one program
+/// must not be usable by another. A process id alone does not do that. It
+/// is a number, given out again once its process has gone, so a program
+/// could connect, go away, and be looked up here as whatever runs under
+/// its number by then. Two things stand against that. The process that
+/// connected is known by the kernel's token for it, which is not given
+/// out twice, and has to be still running once it has been looked at. And
+/// no process further up may be younger than the look itself.
 enum ProcessInspector {
     struct ProcessInfo {
         var pid: pid_t
@@ -18,15 +27,58 @@ enum ProcessInspector {
         var name: String { (path as NSString).lastPathComponent }
     }
 
-    /// The process connected to a Unix socket, and the user it runs as.
-    static func peer(of socket: Int32) -> (pid: pid_t, uid: uid_t)? {
-        var pid: pid_t = 0
-        var size = socklen_t(MemoryLayout<pid_t>.size)
-        guard getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else { return nil }
+    /// The process connected to a Unix socket, the user it runs as, and
+    /// the kernel's token for that process.
+    static func peer(of socket: Int32) -> (pid: pid_t, uid: uid_t, token: audit_token_t)? {
+        guard let token = token(ofPeerOn: socket) else { return nil }
+        let pid = pid_t(bitPattern: token.val.5)
+        guard pid > 0 else { return nil }
         var uid: uid_t = 0
         var gid: gid_t = 0
         guard getpeereid(socket, &uid, &gid) == 0 else { return nil }
-        return (pid, uid)
+        return (pid, uid, token)
+    }
+
+    /// `LOCAL_PEERTOKEN`, which the Swift overlay does not name.
+    private static let localPeerToken: Int32 = 0x006
+
+    /// The kernel's token for the process that connected. It names the
+    /// process by its id and by a counter that changes whenever the id is
+    /// given out again.
+    static func token(ofPeerOn socket: Int32) -> audit_token_t? {
+        var token = audit_token_t()
+        var size = socklen_t(MemoryLayout<audit_token_t>.size)
+        guard getsockopt(socket, SOL_LOCAL, localPeerToken, &token, &size) == 0,
+              size == socklen_t(MemoryLayout<audit_token_t>.size) else { return nil }
+        return token
+    }
+
+    /// Whether the process a token was made for is still running.
+    static func isRunning(_ token: audit_token_t) -> Bool {
+        var token = token
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return proc_pidpath_audittoken(&token, &buffer, UInt32(buffer.count)) > 0
+    }
+
+    /// The token of a process that is running now. For tests.
+    static func token(ofProcess pid: pid_t) -> audit_token_t? {
+        var name: mach_port_name_t = 0
+        guard task_name_for_pid(mach_task_self_, pid, &name) == KERN_SUCCESS else { return nil }
+        defer { mach_port_deallocate(mach_task_self_, name) }
+        var token = audit_token_t()
+        var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &token) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(name, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? token : nil
+    }
+
+    /// Someone whose process could not be pinned down. Taken for an agent,
+    /// and given a scope that holds no approvals.
+    static func unknown(_ pid: pid_t) -> Requester {
+        Requester(label: "unknown", isAgent: true, processID: pid, rootProcessID: pid)
     }
 
     static func info(_ pid: pid_t) -> ProcessInfo? {
@@ -101,13 +153,33 @@ enum ProcessInspector {
 
     /// Walks up from `pid` and describes the requester.
     ///
+    /// - Parameter token: the kernel's token for the process that
+    ///   connected, when the caller has it from the socket. The process
+    ///   has to be running still once it has been looked at. Otherwise
+    ///   what was looked at may have been another process under its id,
+    ///   and the answer is that nobody is known.
     /// - Parameter startedByDaemon: returns who asked for a command this
     ///   daemon started, given the command's process id.
-    static func requester(for pid: pid_t, startedByDaemon: (pid_t) -> Requester? = { _ in nil }) -> Requester {
+    static func requester(
+        for pid: pid_t, token: audit_token_t? = nil, startedByDaemon: (pid_t) -> Requester? = { _ in nil }
+    ) -> Requester {
+        if let token, pid_t(bitPattern: token.val.5) != pid { return unknown(pid) }
+        let requester = describe(pid, startedByDaemon: startedByDaemon)
+        if let token, !isRunning(token) { return unknown(pid) }
+        return requester
+    }
+
+    private static func describe(_ pid: pid_t, startedByDaemon: (pid_t) -> Requester?) -> Requester {
         var chain: [ProcessInfo] = []
         var current = pid
         var seen = Set<pid_t>()
         let daemon = getpid()
+        // A parent's id is read from a child that is running, so the
+        // parent was running at that moment too. A process found under
+        // that id which started after this look began is not that parent:
+        // the parent went away in between and its number was given out
+        // again.
+        let began = Date().timeIntervalSince1970
         while current > 1, seen.insert(current).inserted, chain.count < 64 {
             if current == daemon {
                 // The process descends from a command this daemon started
@@ -131,6 +203,7 @@ enum ProcessInspector {
                     rootProcessID: pid, rootStartTime: client?.startTime, executable: client?.path)
             }
             guard let info = info(current) else { break }
+            if !chain.isEmpty, info.startTime > began { return unknown(pid) }
             chain.append(info)
             current = info.parent
         }
@@ -155,7 +228,7 @@ enum ProcessInspector {
         guard let top = chain.last, let client = chain.first else {
             // The process could not be looked at. Whatever it is, it is
             // not known to be a person.
-            return Requester(label: "unknown", isAgent: true, processID: pid, rootProcessID: pid, executable: executable)
+            return unknown(pid)
         }
         let root = chain.dropFirst().first(where: { shells.contains($0.name) }) ?? client
         let label = Ref.slug(top.name.replacingOccurrences(of: ".app", with: ""))

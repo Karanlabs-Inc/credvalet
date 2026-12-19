@@ -193,7 +193,13 @@ enum SSHAgentSocket {
         var process: pid_t = 0
         var size = socklen_t(MemoryLayout<pid_t>.size)
         let known = getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERPID, &process, &size) == 0
-        return SSHAgentPeer(processIdentifier: known && process > 0 ? process : nil)
+        // `LOCAL_PEERTOKEN`, which the Swift overlay does not name.
+        var token = audit_token_t()
+        var tokenSize = socklen_t(MemoryLayout<audit_token_t>.size)
+        let hasToken = getsockopt(descriptor, SOL_LOCAL, 0x006, &token, &tokenSize) == 0
+            && tokenSize == socklen_t(MemoryLayout<audit_token_t>.size)
+        return SSHAgentPeer(
+            processIdentifier: known && process > 0 ? process : nil, auditToken: hasToken ? token : nil)
     }
 
     static func isSocket(_ status: stat) -> Bool {

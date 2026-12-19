@@ -82,10 +82,16 @@ private final class VaultKeys: SSHAgentBackend, @unchecked Sendable {
 
         let requester: Requester
         var details: [String] = []
-        if let pid = peer.processIdentifier {
-            requester = ProcessInspector.requester(for: pid, startedByDaemon: { daemon.commands.requester(for: $0) })
-            if let command = ProcessInspector.info(pid)?.arguments, !command.isEmpty {
-                details.append("asked by: \(command.joined(separator: " "))")
+        if let pid = peer.processIdentifier, let token = peer.auditToken {
+            // The connection may be much older than this request. The
+            // process that made it has to be the one running under its id
+            // now, or an approval given to whatever runs there would be
+            // used by whoever held on to the connection.
+            let command = ProcessInspector.info(pid)?.arguments ?? []
+            requester = ProcessInspector.requester(
+                for: pid, token: token, startedByDaemon: { daemon.commands.requester(for: $0) })
+            if requester.canHoldApprovals, !command.isEmpty {
+                details.append(SSHKeys.askedBy(command))
             }
         } else {
             requester = Requester(label: "unknown", isAgent: true, processID: 0, rootProcessID: 0)
@@ -250,6 +256,23 @@ enum SSHKeys {
     /// Makes `record` an SSH key record for the private key in `value`:
     /// checks that the agent can use the key and writes its public half
     /// into the record, so the two cannot disagree.
+    /// How much of the asking program's command line a prompt shows.
+    static let maximumCommandShown = 300
+
+    /// The line of a prompt that says which program asks for a signature.
+    ///
+    /// It says who is asking. What a yes allows is in the lines around
+    /// it, and those are never shortened. So a command line too long for
+    /// a prompt is no reason to refuse the signature: `ssh host` followed
+    /// by a long script is an ordinary thing to run. It is shortened
+    /// here, and the line says by how much.
+    static func askedBy(_ command: [String]) -> String {
+        let line = command.joined(separator: " ").unicodeScalars
+        guard line.count > maximumCommandShown else { return "asked by: \(String(line))" }
+        let shown = String(String.UnicodeScalarView(line.prefix(maximumCommandShown)))
+        return "asked by: \(shown) … (\(line.count - maximumCommandShown) more characters not shown)"
+    }
+
     static func adopt(_ value: Data, into record: inout Record) throws {
         let key: SSHPrivateKey
         do {

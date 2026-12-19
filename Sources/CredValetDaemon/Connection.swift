@@ -11,7 +11,10 @@ final class Connection {
         self.descriptor = descriptor
         self.daemon = daemon
         if let peer = ProcessInspector.peer(of: descriptor) {
-            requester = ProcessInspector.requester(for: peer.pid, startedByDaemon: { daemon.commands.requester(for: $0) })
+            // By the token and not by the number alone: a connection can
+            // wait to be accepted for longer than its process lives.
+            requester = ProcessInspector.requester(
+                for: peer.pid, token: peer.token, startedByDaemon: { daemon.commands.requester(for: $0) })
         } else {
             requester = Requester(label: "unknown", isAgent: true, processID: 0, rootProcessID: 0)
         }

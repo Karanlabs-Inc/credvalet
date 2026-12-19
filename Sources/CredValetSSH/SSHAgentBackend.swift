@@ -10,10 +10,18 @@ public struct SSHAgentPeer: Sendable {
     /// reused after its process exits, so it is no proof of identity.
     public let processIdentifier: pid_t?
 
+    /// The kernel's token for the peer, taken when the connection was
+    /// accepted (`LOCAL_PEERTOKEN`). Unlike the process ID it is not given
+    /// out again: it tells whether the process that connected is the one
+    /// running under that ID now. A connection to the agent can stay open
+    /// long after the program that made it has gone.
+    public let auditToken: audit_token_t?
+
     /// Creates a peer. The server does this for every connection; the
     /// initializer is public so that a backend can be tested without one.
-    public init(processIdentifier: pid_t?) {
+    public init(processIdentifier: pid_t?, auditToken: audit_token_t? = nil) {
         self.processIdentifier = processIdentifier
+        self.auditToken = auditToken
     }
 }
 

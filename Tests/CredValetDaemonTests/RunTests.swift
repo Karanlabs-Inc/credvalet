@@ -334,6 +334,55 @@ final class RunTests: XCTestCase {
         XCTAssertNotEqual(unknown.scope, original.scope)
     }
 
+    /// A process id is a number that is given out again. Whoever asks is
+    /// known by the kernel's token for the process that connected, and is
+    /// nobody once that process has gone: an approval given to whatever
+    /// runs under the number by then is not theirs to use.
+    func testARequesterIsTheProcessThatConnectedNotWhateverHasItsNumber() throws {
+        // The socket knows this process by its token.
+        var ends: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends), 0)
+        defer { ends.forEach { close($0) } }
+        let peer = try XCTUnwrap(ProcessInspector.peer(of: ends[0]))
+        XCTAssertEqual(peer.pid, getpid())
+        XCTAssertEqual(peer.uid, getuid())
+        XCTAssertTrue(ProcessInspector.isRunning(peer.token))
+
+        let original = Requester(label: "some-agent", isAgent: true, processID: 10, rootProcessID: 10, rootStartTime: 5)
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        let pid = child.processIdentifier
+        let token = try XCTUnwrap(ProcessInspector.token(ofProcess: pid))
+        let lookup: (pid_t) -> Requester? = { $0 == pid ? original : nil }
+
+        // While it runs, it is who it is.
+        let running = ProcessInspector.requester(for: pid, token: token, startedByDaemon: lookup)
+        XCTAssertEqual(running.scope, original.scope)
+        XCTAssertTrue(running.canHoldApprovals)
+
+        // A token made for another process says nothing about this one.
+        var other = token
+        other.val.7 &+= 1
+        XCTAssertFalse(ProcessInspector.isRunning(other))
+        let mismatched = ProcessInspector.requester(for: pid, token: other, startedByDaemon: lookup)
+        XCTAssertEqual(mismatched.label, "unknown")
+        XCTAssertFalse(mismatched.canHoldApprovals)
+        XCTAssertEqual(ProcessInspector.requester(for: getpid(), token: token, startedByDaemon: lookup).label, "unknown")
+
+        // Once it has gone, so has its standing, whatever is on record
+        // for its number.
+        child.terminate()
+        child.waitUntilExit()
+        XCTAssertFalse(ProcessInspector.isRunning(token))
+        let gone = ProcessInspector.requester(for: pid, token: token, startedByDaemon: lookup)
+        XCTAssertEqual(gone.label, "unknown")
+        XCTAssertTrue(gone.isAgent)
+        XCTAssertFalse(gone.canHoldApprovals)
+        XCTAssertNotEqual(gone.scope, original.scope)
+    }
+
     func testACommandIsOnRecordBeforeItRuns() throws {
         // The first thing this command does is ask the daemon who it is.
         // The answer must already be "whoever asked for the command".

@@ -279,6 +279,24 @@ final class SSHTests: XCTestCase {
         return reply[4]
     }
 
+    func testALongCommandLineOfTheAskingProgramIsShortenedNotRefused() throws {
+        // `ssh host` with a long script after it. Who asks is a label;
+        // what a yes allows is said in the other lines.
+        let command = ["/usr/bin/ssh", "deploy@web1", String(repeating: "echo step; ", count: 4000)]
+        let line = SSHKeys.askedBy(command)
+        XCTAssertTrue(line.hasPrefix("asked by: /usr/bin/ssh deploy@web1 echo step; "))
+        XCTAssertTrue(line.hasSuffix("more characters not shown)"), line)
+        XCTAssertLessThan(line.unicodeScalars.count, SSHKeys.maximumCommandShown + 80)
+        XCTAssertEqual(try Daemon.promptDetails([line]).count, 1)
+        // A short one is shown whole.
+        XCTAssertEqual(SSHKeys.askedBy(["/usr/bin/git", "commit"]), "asked by: /usr/bin/git commit")
+        // Characters that take no room cannot be used to push the count
+        // past what is shown: the count is of code points.
+        let stacked = SSHKeys.askedBy(["ssh", "a" + String(repeating: "\u{301}", count: 5000)])
+        XCTAssertLessThan(stacked.unicodeScalars.count, SSHKeys.maximumCommandShown + 80)
+        XCTAssertNoThrow(try Daemon.promptDetails([stacked]))
+    }
+
     func testWhatASignatureIsForIsReadFromTheRequest() {
         func string(_ text: String) -> Data {
             var length = UInt32(text.utf8.count).bigEndian
