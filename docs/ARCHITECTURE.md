@@ -400,9 +400,15 @@ two steps, in this order:
    for Codex the lines are shown.
 
 A server whose key could not be stored is left as it is. A key in a header
-or in a server's arguments is reported and not moved, and such a server is
-not rewritten through a command line, where the key would be an argument.
-Everything shown goes through one function that replaces values with `…`.
+or in a server's arguments is reported and not moved, and a server that
+keeps such a key is not rewritten through a command line, where the key
+would be an argument. Everything shown goes through one function that
+replaces values with `…`: those that are moved and those that stay.
+
+A file of the project (`.mcp.json`, the project's `.gemini/settings.json`)
+may have come with a repository. The keys only such a file has are sent as
+`ImportRecords.addOnly`, and the daemon never replaces an existing record
+with one of them, whatever `overwrite` says.
 
 **The paste guard** (`credvalet hook paste-guard`, `PasteGuard`) is run by the
 agent on each message a person sends. `SecretDetector` in `CredValetCore` looks

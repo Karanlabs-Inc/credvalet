@@ -244,7 +244,8 @@ struct ServerKeysCommand: ParsableCommand {
 
             It looks at the servers of every project and at those of the directory it \
             is run in. You approve the new records once, as a batch. A server is only \
-            changed after its keys are in the vault.
+            changed after its keys are in the vault. A file of the project, such as \
+            .mcp.json, can add records and never replaces one that exists.
 
             The server gets the key in its environment, as it did before, so the key is \
             kept out of the agent's files and each start is asked about and logged. \
@@ -311,7 +312,7 @@ struct ServerKeysCommand: ParsableCommand {
             }
 
             let report = try keys.move(plan, mode: mode, dryRun: printOnly) { items in
-                try connect().call(ImportRecords(items: items, overwrite: overwrite))
+                try connect().call(ImportRecords(items: items, overwrite: overwrite, addOnly: plan.addOnly))
             }
             for ref in report.added { print("added     \(ref.url)") }
             for ref in report.replaced { print("replaced  \(ref.url)") }
@@ -324,12 +325,21 @@ struct ServerKeysCommand: ParsableCommand {
             }
             failed = report.failed
             let changed = report.changed
-            let held = report.held
             print("")
-            if held {
+            // A record that exists is replaced for a list of the person's
+            // own, when they say so, and never for a project's file.
+            let foreign = report.existing.filter(plan.addOnly.contains)
+            if report.existing.count > foreign.count {
                 print("""
                     A record of that name is in the vault already, and nothing says it holds the same key. \
                     --overwrite puts the key from the file in it; --project stores under another name.
+                    """)
+            }
+            if !foreign.isEmpty {
+                print("""
+                    \(foreign.map(\.path).joined(separator: ", ")): a record of that name is in the vault already, and a file \
+                    that came with a project does not replace it, with --overwrite or without. --project stores its \
+                    keys under another name. To put a new value in the record yourself: \(Brand.cli) set <ref>
                     """)
             }
             for note in listing.notes { print(note) }

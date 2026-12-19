@@ -311,6 +311,7 @@ extension Daemon {
         var replacements: [(record: Record, input: SecretInput)] = []
         var skipped: [ImportRecords.Reply.Skipped] = []
         var seen = Set<Ref>()
+        let addOnly = Set(request.addOnly ?? [])
 
         for item in request.items {
             let ref = item.record.ref
@@ -324,7 +325,8 @@ extension Daemon {
                 continue
             }
             if let existing = state.read({ $0.record(ref) }) {
-                if existing.level != .offLimits || origin == .owner, request.overwrite, let input = item.secrets.first {
+                if existing.level != .offLimits || origin == .owner, request.overwrite, !addOnly.contains(ref),
+                   let input = item.secrets.first {
                     replacements.append((existing, input))
                 } else {
                     skipped.append(.init(ref: ref, reason: "exists"))

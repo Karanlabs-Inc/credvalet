@@ -312,7 +312,7 @@ new records once, as a batch, and a server is only changed after its keys
 are in the vault. A key is never printed: where a value would show, there
 is `…`.
 
-Four things to know:
+Five things to know:
 
 - **The server still gets its key.** It is handed over in the server's
   environment, as before. What changes is that the key is no longer in a
@@ -320,7 +320,14 @@ Four things to know:
   asked once for each session of the agent.
 - **A key in a header or in a server's arguments stays where it is.** A
   remote server that takes its key in a header has no program for
-  credvalet to start, and such a key is pointed out and left alone.
+  credvalet to start, and such a key is pointed out and left alone. A
+  server of Claude Code that has such a key next to one that could be
+  moved is left alone altogether: its list is changed through Claude's
+  own command, and no key may be on a command line.
+- **A file that came with a project only adds.** `.mcp.json` and a
+  project's `.gemini/settings.json` may have been written by somebody
+  else. A key from there becomes a new record and never replaces one
+  that exists, with `--overwrite` or without.
 - **Codex gets instructions.** credvalet does not write Codex's TOML file:
   it stores the key and shows the lines to change.
 - **The old key may still be around.** Claude Code keeps copies of its

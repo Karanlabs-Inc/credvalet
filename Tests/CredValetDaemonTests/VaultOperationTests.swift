@@ -319,6 +319,34 @@ final class VaultOperationTests: XCTestCase {
         XCTAssertTrue(harness.approver.requests.isEmpty)
     }
 
+    func testAnImportCanSayWhatMayOnlyBeAdded() throws {
+        try harness.add("proj/openai", secret: "sk-FAKE-old-000000000000")
+        try harness.add("proj/stripe", secret: "sk-FAKE-old-111111111111")
+        let before = try harness.call(Describe(ref: try Ref("proj/openai")))
+        let items = try ["openai", "stripe", "sentry"].map { name in
+            Add(record: RecordDraft(ref: try Ref("proj/\(name)")), secrets: [SecretInput(value: Data("sk-FAKE-\(name)-000000000000".utf8))])
+        }
+        harness.approver.forget()
+
+        // Told to replace, except for two of them: one exists and is
+        // left alone, the other is new and comes in.
+        let reply = try harness.call(ImportRecords(items: items, overwrite: true, addOnly: [try Ref("proj/openai"), try Ref("proj/sentry")]))
+        XCTAssertEqual(reply.replaced.map(\.path), ["proj/stripe"])
+        XCTAssertEqual(reply.added.map(\.path), ["proj/sentry"])
+        XCTAssertEqual(reply.skipped.map { "\($0.ref.path) \($0.reason)" }, ["proj/openai exists"])
+        // The person is not asked about the record that stays as it is.
+        XCTAssertEqual(harness.approver.requests.count, 1)
+        XCTAssertEqual(harness.approver.requests[0].records.map(\.path), ["proj/sentry", "proj/stripe"])
+        XCTAssertFalse(harness.approver.requests[0].details.contains { $0.hasPrefix("proj/openai") })
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("proj/openai"))).updatedAt, before.updatedAt)
+
+        // Nothing but a record that may not be replaced: nothing to ask.
+        harness.approver.forget()
+        let again = try harness.call(ImportRecords(items: [items[0]], overwrite: true, addOnly: [try Ref("proj/openai")]))
+        XCTAssertTrue(again.replaced.isEmpty)
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+    }
+
     func testRulesForAllRecords() throws {
         let rule = try AccessRule(parsing: "deny DELETE /v1/**")
         harness.approver.denyAll()

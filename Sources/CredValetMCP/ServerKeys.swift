@@ -31,6 +31,12 @@ import CredValetCore
 /// Not everything can be moved. A key in a header of a remote server is
 /// sent by the agent itself, and a key in a server's arguments is part of
 /// its command line. Those are pointed out and left where they are.
+///
+/// Two things are kept to throughout. A key is never shown and never
+/// passed on a command line: neither one that is being moved nor one that
+/// stays behind in an entry. And a file that came with a project, which
+/// somebody else may have written, can add records to the vault but never
+/// change what a record holds.
 public struct ServerKeys: Sendable {
     /// One MCP server an agent lists.
     public struct Server: Sendable {
@@ -52,6 +58,13 @@ public struct ServerKeys: Sendable {
         var location: Location
         var entry: JSON
         var values: [String: String]
+        /// The secrets that stay in the entry: what `elsewhere` describes.
+        /// Kept so that they are never shown or passed on.
+        var kept: [String] = []
+        /// True if the list is a file of the project the command was
+        /// started in, such as `.mcp.json`. It may have come with a
+        /// repository, written by somebody else.
+        var projectFile = false
 
         /// True if there is a key here that can be moved.
         public var movable: Bool { !variables.isEmpty && hindrance == nil }
@@ -94,6 +107,10 @@ public struct ServerKeys: Sendable {
         /// The records to add. These carry the values.
         public var items: [Add]
         public var moves: [Move]
+        /// The records whose value is only found in a file of the
+        /// project. They may be added, and never replace a record that
+        /// exists: send them as `ImportRecords.addOnly`.
+        public var addOnly: [Ref] = []
     }
 
     /// How rewriting one server went.
@@ -111,9 +128,12 @@ public struct ServerKeys: Sendable {
         public var replaced: [Ref] = []
         public var skipped: [ImportRecords.Reply.Skipped] = []
         public var outcomes: [Outcome] = []
+        /// The records that exist already and kept a server from being
+        /// moved: the names its keys would have got.
+        public var existing: [Ref] = []
         /// True if a server was left alone because the vault already has a
         /// record under the name its key would get.
-        public var held = false
+        public var held: Bool { !existing.isEmpty }
 
         public var changed: Bool { outcomes.contains { $0.status == .changed } }
         public var failed: Bool { outcomes.contains { $0.status == .failed } }
@@ -178,13 +198,13 @@ public struct ServerKeys: Sendable {
                 listing.notes.append("\(locations.shown(file)) could not be read as JSON, so Claude Code's servers were not looked at.")
             }
         }
-        addFile(directory.appendingPathComponent(".mcp.json"), agent: .claude, to: &listing)
+        addFile(directory.appendingPathComponent(".mcp.json"), agent: .claude, project: true, to: &listing)
     }
 
     private func findGemini(_ listing: inout Listing) {
         if let file = locations.serverFile(.gemini) { addFile(file, agent: .gemini, to: &listing) }
         let project = directory.appendingPathComponent(".gemini/settings.json")
-        if project.path != locations.serverFile(.gemini)?.path { addFile(project, agent: .gemini, to: &listing) }
+        if project.path != locations.serverFile(.gemini)?.path { addFile(project, agent: .gemini, project: true, to: &listing) }
     }
 
     private func findCodex(_ listing: inout Listing) {
@@ -204,7 +224,10 @@ public struct ServerKeys: Sendable {
     }
 
     /// The servers of a settings file that holds them under `mcpServers`.
-    private func addFile(_ file: URL, agent: Agent, to listing: inout Listing) {
+    ///
+    /// - Parameter project: true for a file of the project, which may
+    ///   have come with a repository.
+    private func addFile(_ file: URL, agent: Agent, project: Bool = false, to listing: inout Listing) {
         guard let data = FileManager.default.contents(atPath: file.resolvingSymlinksInPath().path) else { return }
         guard let root = try? JSON.parse(data), root.members != nil else {
             // A file with comments in it, perhaps. Say so if it has the
@@ -214,9 +237,11 @@ public struct ServerKeys: Sendable {
             }
             return
         }
-        add(root["mcpServers"], agent: agent, place: shown(file), to: &listing) { _ in
+        var found = servers(in: root["mcpServers"], agent: agent, place: shown(file)) { _ in
             .file(file, key: "mcpServers")
         }
+        for index in found.indices { found[index].projectFile = project }
+        listing.servers += found
     }
 
     /// A file the way a person writes it, by the project if it is in it.
@@ -253,10 +278,12 @@ public struct ServerKeys: Sendable {
         var variables: [String] = []
         var values: [String: String] = [:]
         var elsewhere: [String] = []
+        var kept: [String] = []
         for member in entry["env"]?.members ?? [] {
             guard let value = member.value.string, Self.holdsSecret(name: member.key, value: value) else { continue }
             guard hasCommand, (try? Record.validateEnvironmentName(member.key)) != nil else {
                 elsewhere.append("the variable \(Printable.clean(member.key, limit: 60))")
+                kept.append(value)
                 continue
             }
             variables.append(member.key)
@@ -267,6 +294,7 @@ public struct ServerKeys: Sendable {
             for header in entry[key]?.members ?? [] {
                 guard let value = header.value.string, Self.holdsSecret(name: header.key, value: value) else { continue }
                 elsewhere.append("the header \(Printable.clean(header.key, limit: 60))")
+                kept.append(value)
             }
         }
         // Read as one line, so that `--key` and the word after it are
@@ -280,12 +308,20 @@ public struct ServerKeys: Sendable {
         }
         if let url = entry["url"]?.string, SecretHeuristics.urlCarriesCredentials(url) || !SecretDetector.scan(url, limit: 1).isEmpty {
             elsewhere.append("its URL")
+            kept.append(url)
+        }
+        // Claude Code's list is changed by handing the whole entry to its
+        // command. A key that stays in the entry would be on that command
+        // line, whatever it looks like.
+        if hindrance == nil, case .claude = location, !elsewhere.isEmpty {
+            hindrance = "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line"
         }
 
         guard moved || !variables.isEmpty || !elsewhere.isEmpty else { return nil }
         return Server(
             agent: agent, name: name, place: place, variables: variables.sorted(), elsewhere: elsewhere,
-            moved: moved, hindrance: variables.isEmpty ? nil : hindrance, location: location, entry: entry, values: values)
+            moved: moved, hindrance: variables.isEmpty ? nil : hindrance, location: location, entry: entry, values: values,
+            kept: kept)
     }
 
     private func isOurs(_ command: String?) -> Bool {
@@ -312,11 +348,16 @@ public struct ServerKeys: Sendable {
     /// The same key listed with two agents becomes one record. Two keys
     /// that would get the same name are told apart by their agent.
     ///
+    /// A key that is only found in a file of the project is marked
+    /// (`Plan.addOnly`): it becomes a new record or nothing.
+    ///
     /// - Parameter project: the first part of the new refs.
     public func plan(_ servers: [Server], project: String = "mcp", level: SecurityLevel? = nil) throws -> Plan {
         var items: [Add] = []
         var moves: [Move] = []
         var taken: [Ref: String] = [:]
+        var vouchedFor = Set<Ref>()
+        var fromProject: [Ref] = []
 
         for server in servers where server.movable {
             var bindings: [Binding] = []
@@ -345,10 +386,16 @@ public struct ServerKeys: Sendable {
                     items.append(Add(record: draft, secrets: [SecretInput(value: Data(value.utf8))]))
                 }
                 bindings.append(Binding(variable: variable, ref: ref))
+                // The same key in a list of the person's own is theirs.
+                if server.projectFile {
+                    if !fromProject.contains(ref) { fromProject.append(ref) }
+                } else {
+                    vouchedFor.insert(ref)
+                }
             }
             moves.append(Move(server: server, bindings: bindings))
         }
-        return Plan(items: items, moves: moves)
+        return Plan(items: items, moves: moves, addOnly: fromProject.filter { !vouchedFor.contains($0) })
     }
 
     /// The entry of a server once its keys are in the vault: started
@@ -411,7 +458,9 @@ public struct ServerKeys: Sendable {
     /// record of that name exists and nothing says it holds the same key.
     ///
     /// - Parameter store: sends the records to the daemon, which asks the
-    ///   person once for all of them. Not called for a dry run.
+    ///   person once for all of them. Not called for a dry run. Send
+    ///   `plan.addOnly` along: the daemon then leaves an existing record
+    ///   alone that only a project's file has a value for.
     public func move(
         _ plan: Plan, mode: RunMode = .environment, dryRun: Bool = false,
         store: ([Add]) throws -> ImportRecords.Reply
@@ -430,7 +479,7 @@ public struct ServerKeys: Sendable {
         for move in plan.moves {
             let missing = move.bindings.map(\.ref).filter { !stored.contains($0) }
             guard missing.isEmpty else {
-                if missing.contains(where: { reasons[$0] == "exists" }) { report.held = true }
+                for ref in missing where reasons[ref] == "exists" && !report.existing.contains(ref) { report.existing.append(ref) }
                 let named = missing.map { ref in reasons[ref].map { "\(ref.path) (\(Printable.clean($0, limit: 120)))" } ?? ref.path }
                 report.outcomes.append(Outcome(
                     agent: move.server.agent, server: move.server.name, status: .failed,
@@ -452,7 +501,7 @@ public struct ServerKeys: Sendable {
         func outcome(_ status: AgentSetup.Outcome.Status, _ summary: String, _ details: [String] = []) -> Outcome {
             Outcome(
                 agent: server.agent, server: server.name, status: status, summary: summary,
-                details: details.map { Printable.clean(Self.discreet($0, hiding: server.values.values)) })
+                details: details.map { Printable.clean(Self.discreet($0, hiding: Array(server.values.values) + server.kept)) })
         }
         guard server.movable, server.entry["command"]?.string?.isEmpty == false else {
             return outcome(.manual, "was left as it is: \(server.hindrance ?? "it has no command to start")")
@@ -464,7 +513,8 @@ public struct ServerKeys: Sendable {
             let text = entry.serialized(.compact)
             // What is passed here is on a command line, where every
             // program on the machine can read it.
-            guard SecretDetector.scan(text, limit: 1).isEmpty else {
+            let stays = server.kept.contains { !$0.isEmpty && (text.contains($0) || text.contains(Self.written($0))) }
+            guard !stays, SecretDetector.scan(text, limit: 1).isEmpty else {
                 return outcome(.manual, "was left as it is: its entry still holds what looks like a key, and that may not pass through a command line")
             }
             let remove = [Agent.claude.program, "mcp", "remove", "--scope", scope, server.name]
@@ -542,8 +592,7 @@ public struct ServerKeys: Sendable {
         var result = line
         for value in values where !value.isEmpty {
             result = result.replacingOccurrences(of: value, with: "…")
-            // As the value stands in a file: inside a JSON string.
-            let written = String(JSON.string(value).serialized(.compact).dropFirst().dropLast())
+            let written = Self.written(value)
             if written != value { result = result.replacingOccurrences(of: written, with: "…") }
         }
         var bytes = Array(result.utf8)
@@ -551,6 +600,11 @@ public struct ServerKeys: Sendable {
             bytes.replaceSubrange(finding.range, with: Array("…".utf8))
         }
         return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// A value as it stands in a file: inside a JSON string.
+    private static func written(_ value: String) -> String {
+        String(JSON.string(value).serialized(.compact).dropFirst().dropLast())
     }
 
     private static func lines(of output: String) -> [String] {

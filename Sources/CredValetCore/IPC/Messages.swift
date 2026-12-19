@@ -592,10 +592,17 @@ public struct ImportRecords: Request {
     public var items: [Add]
     /// Replace the secret of records that already exist. Needs approval.
     public var overwrite: Bool
+    /// The items that may only become new records. A record that exists
+    /// under one of these names is left alone, `overwrite` or not. It is
+    /// how a client says that a value comes from somewhere the person did
+    /// not write, such as a file that came with a project: that may add
+    /// to the vault, and never change what a record holds.
+    public var addOnly: [Ref]?
 
-    public init(items: [Add], overwrite: Bool = false) {
+    public init(items: [Add], overwrite: Bool = false, addOnly: [Ref]? = nil) {
         self.items = items
         self.overwrite = overwrite
+        self.addOnly = addOnly
     }
 
     public struct Reply: Codable, Sendable {

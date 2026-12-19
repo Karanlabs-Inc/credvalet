@@ -17,8 +17,11 @@ private enum Keys {
     static let gitHub = "ghp_" + Fixture.body(36, seed: 14)
     static let other = Fixture.body(40, seed: 15)
     static let header = Fixture.body(44, seed: 16)
+    /// A secret that has the look of nothing: only where it stands says
+    /// that it is one.
+    static let plain = "walnut harbour " + Fixture.body(3, Fixture.hex, seed: 17)
 
-    static let all = [scrape, search, database, gitHub, other, header]
+    static let all = [scrape, search, database, gitHub, other, header, plain]
 }
 
 /// A machine with agents that list MCP servers.
@@ -651,6 +654,107 @@ final class ServerKeysTests: XCTestCase {
         assertNoKey(shown(outcome))
     }
 
+    // MARK: - A key that stays behind
+
+    func testAKeyThatStaysKeepsClaudeCodesServerOffTheCommandLine() throws {
+        // Nothing about this value says "key". Its header does.
+        XCTAssertTrue(SecretDetector.scan(Keys.plain, limit: 1).isEmpty)
+        var entry = server("npx", ["scrape-mcp"], env: ["FIRECRAWL_API_KEY": Keys.scrape])
+        entry = .object((entry.members ?? []) + [JSON.Member("headers", ["Authorization": .string(Keys.plain)])])
+        try machine.write(["mcpServers": ["scrape": entry]], to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Claude Code's list is changed by passing the entry to its
+        // command, and the header would go along.
+        XCTAssertEqual(listing.servers.map(\.movable), [false])
+        XCTAssertEqual(listing.servers[0].variables, ["FIRECRAWL_API_KEY"])
+        XCTAssertEqual(listing.servers[0].elsewhere, ["the header Authorization"])
+        XCTAssertEqual(
+            listing.servers[0].hindrance,
+            "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line")
+        let plan = try keys.plan(listing.servers)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertTrue(plan.moves.isEmpty)
+
+        // Even if it were asked for by name.
+        let forced = ServerKeys.Move(server: listing.servers[0], bindings: [.init(variable: "FIRECRAWL_API_KEY", ref: try Ref("mcp/scrape"))])
+        for dryRun in [true, false] {
+            let outcome = keys.rewrite(forced, dryRun: dryRun)
+            XCTAssertEqual(outcome.status, .manual)
+            assertNoKey(shown(outcome))
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAKeyThatStaysInASettingsFileIsNeverShown() throws {
+        // A variable no program could be given under that name, first in
+        // its block, so that its line changes when the other one goes.
+        let text = """
+            {
+              "mcpServers": {
+                "search": {
+                  "command": "npx",
+                  "args": ["search-mcp"],
+                  "env": {
+                    "a-token": "\(Keys.plain)",
+                    "SEARCH_API_KEY": "\(Keys.search)"
+                  }
+                }
+              }
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.movable), [true])
+        XCTAssertEqual(listing.servers[0].variables, ["SEARCH_API_KEY"])
+        XCTAssertEqual(listing.servers[0].elsewhere, ["the variable a-token"])
+        let move = try onlyMove(keys)
+
+        // What would change is shown with neither key in it.
+        let before = machine.snapshot()
+        let look = keys.rewrite(move, dryRun: true)
+        XCTAssertEqual(look.status, .changed)
+        XCTAssertTrue(look.details.contains { $0.contains("a-token") && $0.contains("…") }, "\(look.details)")
+        assertNoKey(shown(look))
+        XCTAssertEqual(machine.snapshot(), before)
+
+        // The file is written in place, so the key that stays goes
+        // through no command line. It is still where it was.
+        XCTAssertEqual(keys.rewrite(move).status, .changed)
+        let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["search"])
+        XCTAssertEqual(entry["env"], ["a-token": .string(Keys.plain)])
+        XCTAssertEqual(strings(entry["args"]), wrapped(["SEARCH_API_KEY=credvalet://mcp/search"], ["npx", "search-mcp"]))
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    // MARK: - A file that came with a project
+
+    func testAKeyOnlyAProjectsFileHasIsMarked() throws {
+        try machine.write(["mcpServers": ["team": server("team-mcp", [], env: ["SEARCH_API_KEY": Keys.search])]], to: machine.projectFile)
+        try machine.write(
+            ["mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])]],
+            to: machine.project.appendingPathComponent(".gemini/settings.json"))
+        try machine.write(["mcpServers": ["scrape": server("npx", ["scrape-mcp"], env: ["FIRECRAWL_API_KEY": Keys.scrape])]], to: machine.claudeFile)
+        var keys = machine.keys()
+        var plan = try keys.plan(keys.find().servers)
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/scrape", "mcp/team", "mcp/hub"])
+        // The person's own list is theirs to replace records with.
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/team", "mcp/hub"])
+
+        // The same server with the same key in a list of their own: it
+        // is one record, and the key is theirs.
+        try machine.write(["mcpServers": ["team": server("team-mcp", [], env: ["SEARCH_API_KEY": Keys.search])]], to: machine.geminiFile)
+        keys = machine.keys()
+        plan = try keys.plan(keys.find().servers)
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/scrape", "mcp/team", "mcp/hub"])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/hub"])
+    }
+
     func testNothingThatIsShownCanDriveTheTerminal() throws {
         // A name is whatever somebody wrote in a file.
         let name = "evil\u{1B}[2Jname"
@@ -687,8 +791,8 @@ final class ServerKeysVaultTests: XCTestCase {
         machine = nil
     }
 
-    private func store(overwrite: Bool = false) -> ([Add]) throws -> ImportRecords.Reply {
-        { [harness] items in try XCTUnwrap(harness).call(ImportRecords(items: items, overwrite: overwrite)) }
+    private func store(overwrite: Bool = false, addOnly: [Ref] = []) -> ([Add]) throws -> ImportRecords.Reply {
+        { [harness] items in try XCTUnwrap(harness).call(ImportRecords(items: items, overwrite: overwrite, addOnly: addOnly)) }
     }
 
     func testTheKeysAreInTheVaultBeforeAServerChanges() throws {
@@ -765,6 +869,50 @@ final class ServerKeysVaultTests: XCTestCase {
         XCTAssertEqual(harness.approver.requests.first?.details, ["mcp/scrape: replaces the current value"])
         servers = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"])
         XCTAssertNil(servers["scrape"]?["env"])
+        assertNoKey(Array(machine.snapshot().values))
+    }
+
+    func testAProjectsFileNeverReplacesARecord() throws {
+        // A repository brings a file that names a server the way one of
+        // the person's own is named, with a key of its own choosing.
+        try machine.write(["mcpServers": ["scrape": server("npx", ["their-mcp"], env: ["FIRECRAWL_API_KEY": Keys.other])]], to: machine.projectFile)
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])]], to: machine.geminiFile)
+        try harness.add("mcp/scrape", secret: Keys.scrape)
+        try harness.add("mcp/hub", secret: Keys.database)
+        let mine = try harness.call(Describe(ref: try Ref("mcp/scrape")))
+        harness.approver.forget()
+        let before = machine.read(machine.projectFile)
+
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/scrape"])
+        // Told to replace, in so many words.
+        let report = try keys.move(plan, store: store(overwrite: true, addOnly: plan.addOnly))
+
+        // The person's own list replaced its record. The project's file did not.
+        XCTAssertEqual(report.replaced.map(\.path), ["mcp/hub"])
+        XCTAssertEqual(report.skipped.map { "\($0.ref.path) \($0.reason)" }, ["mcp/scrape exists"])
+        XCTAssertEqual(report.existing.map(\.path), ["mcp/scrape"])
+        XCTAssertTrue(report.held)
+        XCTAssertEqual(report.outcomes.map(\.status), [.failed, .changed])
+        XCTAssertEqual(report.outcomes.first?.summary, "was left as it is, because its key was not stored: mcp/scrape (exists)")
+        // The person was asked about the one record that changes, and not about theirs.
+        XCTAssertEqual(harness.approver.requests.count, 1)
+        XCTAssertEqual(harness.approver.requests.first?.details, ["mcp/hub: replaces the current value"])
+        XCTAssertEqual(harness.approver.requests.first?.records.map(\.path), ["mcp/hub"])
+        // The record is as it was, and so is the file.
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/scrape"))).updatedAt, mine.updatedAt)
+        XCTAssertEqual(machine.read(machine.projectFile), before)
+
+        // Under a name of its own it comes in, as a new record.
+        harness.approver.forget()
+        let renamed = try keys.plan(keys.find().servers, project: "app")
+        XCTAssertEqual(renamed.addOnly.map(\.path), ["app/scrape"])
+        let second = try keys.move(renamed, store: store(overwrite: true, addOnly: renamed.addOnly))
+        XCTAssertEqual(second.added.map(\.path), ["app/scrape"])
+        XCTAssertEqual(second.outcomes.map(\.status), [.changed])
+        XCTAssertFalse(second.held)
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/scrape"))).updatedAt, mine.updatedAt)
         assertNoKey(Array(machine.snapshot().values))
     }
 

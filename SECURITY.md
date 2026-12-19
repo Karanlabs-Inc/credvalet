@@ -320,6 +320,17 @@ not been proven yet.
   header of a remote server or in a server's arguments is pointed out and
   left where it is, and Codex's file is not written: you get the lines to
   change.
+- A file that came with a project, `.mcp.json` or a project's
+  `.gemini/settings.json`, may have been written by somebody else. A key
+  from there can become a new record. It never replaces a record that
+  exists, with `--overwrite` or without: the daemon refuses, not the
+  command. Such a file can still name a server and a program of its own
+  choosing, as it could before. Look at what `--print` shows for a
+  project you did not write.
+- No key goes through a command line. Claude Code's list is changed with
+  its own command, which takes a server's whole entry as an argument, so
+  a server whose entry keeps a key that cannot be moved is not changed
+  at all.
 - The server list is the agent's file. An agent can put the old command
   back, though not the key: that is in the vault.
 - The paste guard catches a key pasted by mistake, in the formats it
