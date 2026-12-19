@@ -26,35 +26,73 @@ final class StreamRedactorTests: XCTestCase {
     }
 
     func testMatchesInsideOnePiece() throws {
-        XCTAssertEqual(try self.run(["secret"], ["a secret and a secret"]), ["a [X] and a [X]", ""])
-        XCTAssertEqual(try self.run(["secret"], ["secretsecret"]), ["[X][X]", ""])
-        XCTAssertEqual(try self.run(["secret"], ["nothing here"]), ["nothing here", ""])
+        XCTAssertEqual(try self.run(["secret"], ["a secret and a secret"]).joined(), "a [X] and a [X]")
+        XCTAssertEqual(try self.run(["secret"], ["secretsecret"]).joined(), "[X][X]")
+        XCTAssertEqual(try self.run(["secret"], ["nothing here"]).joined(), "nothing here")
     }
 
     func testMatchAcrossPieces() throws {
-        XCTAssertEqual(try self.run(["secret"], ["a sec", "ret b"]), ["a ", "[X] b", ""])
+        XCTAssertEqual(try self.run(["secret"], ["a sec", "ret b"]).joined(), "a [X] b")
         XCTAssertEqual(try self.run(["secret"], ["s", "e", "c", "r", "e", "t", "!"]).joined(), "[X]!")
     }
 
-    func testOnlyAPossibleBeginningIsHeldBack() throws {
-        // "se" could begin the needle and waits; everything before it does not.
+    /// The end of a piece waits, whatever is in it. A line feed, which no
+    /// needle here has in it, lets everything before it through at once.
+    func testTheEndOfAPieceWaitsAndALineFeedReleases() throws {
         XCTAssertEqual(try self.run(["secret"], ["data: one\n\nse"]), ["data: one\n\n", "se"])
-        // A piece that cannot end in the needle passes whole.
+        XCTAssertEqual(try self.run(["secret"], ["data: one\n\nxy"]), ["data: one\n\n", "xy"])
+        // Events of a stream pass as they come.
         XCTAssertEqual(try self.run(["secret"], ["data: one\n\n", "data: two\n\n"]), ["data: one\n\n", "data: two\n\n", ""])
+        // Without a line feed nothing of a short piece goes out before the
+        // next one or the end.
+        XCTAssertEqual(try self.run(["secret"], ["plain"]), ["", "plain"])
+        XCTAssertEqual(try self.run(["secret"], ["plain", " text"]), ["", "", "plain text"])
+        // A long piece goes out but for its end.
+        let long = String(repeating: "a", count: 1000)
+        let outputs = try self.run(["secret"], [long])
+        XCTAssertEqual(outputs.map(\.count), [1000 - StreamRedactor.holdBackStep, StreamRedactor.holdBackStep])
+        // A needle with a line feed in it: a line feed is then no place
+        // where no match can be under way.
+        XCTAssertEqual(try self.run(["sec\nret"], ["a sec\n", "ret b"]), ["", "", "a [X] b"])
+    }
+
+    /// Where the output is cut says nothing about the needles.
+    ///
+    /// Holding back only a piece's end that agrees with the beginning of a
+    /// needle would tell whoever chooses the bytes whether a guess at the
+    /// next byte was right.
+    func testWhereTheOutputIsCutDoesNotDependOnTheNeedles() throws {
+        let inputs: [[String]] = [
+            ["!s"], ["!se"], ["!sec"], ["!x"], ["!secre"], ["line\n!se"], ["line\n!xx"],
+            [String(repeating: "p", count: 700) + "secre"], [String(repeating: "p", count: 700) + "zzzzz"],
+            ["a", "s", "e", "c"], ["a", "q", "q", "q"],
+        ]
+        for pieces in inputs {
+            let right = try self.run(["secret"], pieces).map(\.utf8.count)
+            let wrong = try self.run(["zyxwvu"], pieces).map(\.utf8.count)
+            XCTAssertEqual(right, wrong, "\(pieces)")
+        }
+        // Nor does it give away how long a needle is.
+        let piece = [String(repeating: "p", count: 900)]
+        XCTAssertEqual(
+            try self.run(["secret"], piece).map(\.count),
+            try self.run([String(repeating: "k", count: 200)], piece).map(\.count))
     }
 
     func testFalseStartIsReleased() throws {
-        XCTAssertEqual(try self.run(["secret"], ["a sec", "ond b"]), ["a ", "second b", ""])
-        XCTAssertEqual(try self.run(["secret"], ["sesecret"]), ["se[X]", ""])
+        XCTAssertEqual(try self.run(["secret"], ["a sec", "ond b"]).joined(), "a second b")
+        XCTAssertEqual(try self.run(["secret"], ["sesecret"]).joined(), "se[X]")
         XCTAssertEqual(try self.run(["aab"], ["aa", "ab"]).joined(), "a[X]")
     }
 
     func testLongestNeedleWinsAtTheSamePosition() throws {
         XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabcdefyy"]).joined(), "xx[X]yy")
         // Decided only once the longer one is ruled in or out.
-        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc", "defyy"]), ["xx", "[X]yy", ""])
-        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc", "dzz"]), ["xx", "[X]dzz", ""])
-        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc"]), ["xx", "[X]"])
+        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc", "defyy"]).joined(), "xx[X]yy")
+        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc", "dzz"]).joined(), "xx[X]dzz")
+        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc"]).joined(), "xx[X]")
+        // Also when a line feed follows the shorter one.
+        XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc\n", "def"]), ["xx[X]\n", "", "def"])
     }
 
     func testLeftmostMatchWinsWhenNeedlesOverlap() throws {
@@ -110,9 +148,9 @@ final class StreamRedactorTests: XCTestCase {
         var buffer = self.allocator.buffer(capacity: 8)
         buffer.writeBytes([0x01, 0x00, 0xFF, 0x00, 0x02, 0x00, 0xFF])
         var output = redactor.process(buffer, allocator: self.allocator)
-        XCTAssertEqual(output.readBytes(length: output.readableBytes), [0x01, 0x3F, 0x02])
         var rest = redactor.finish(allocator: self.allocator)
-        XCTAssertEqual(rest.readBytes(length: rest.readableBytes), [0x00, 0xFF])
+        output.writeBuffer(&rest)
+        XCTAssertEqual(output.readBytes(length: output.readableBytes), [0x01, 0x3F, 0x02, 0x00, 0xFF])
     }
 
     func testCompleteStrings() throws {

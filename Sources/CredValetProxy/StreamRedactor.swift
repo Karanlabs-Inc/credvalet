@@ -6,9 +6,16 @@ import NIOCore
 ///
 /// The result is the same as replacing in the whole stream at once, taking
 /// the leftmost match and, among needles that start at the same place, the
-/// longest. Bytes are held back only while they could still turn out to be
-/// the beginning of a needle, so a stream that does not end on such a prefix
-/// passes through without delay.
+/// longest.
+///
+/// How much of a piece is passed on at once does not depend on what the
+/// needles are. The end of every piece is held back until more arrives or
+/// the stream ends, by an amount that is the same whatever the bytes say,
+/// and a line feed lets everything before it through. Holding back only
+/// what agrees with the beginning of a needle would pass more through
+/// sooner, and would tell whoever chooses the bytes and watches where the
+/// output is cut whether their guess at the next byte of a needle was
+/// right: one request a guess, the whole value in a few hundred.
 struct StreamRedactor {
     /// What a redacted value is replaced with.
     static let marker = "[REDACTED]"
@@ -16,10 +23,20 @@ struct StreamRedactor {
     private let needles: [[UInt8]]
     private let marker: [UInt8]
     private let longest: Int
+    /// How many bytes at the end of a piece wait for the next one. At least
+    /// one less than the longest needle, and rounded up so that the cut
+    /// does not give that length away either.
+    private let holdBack: Int
+    /// Some needle has a line feed in it, so a line feed in the stream is
+    /// no place where a match cannot be under way.
+    private let hasNeedleWithLineFeed: Bool
     /// Some needle is not UTF-8.
     private let hasNeedleThatIsNotText: Bool
     /// The end of the input so far that may be the beginning of a needle.
     private var carry: [UInt8] = []
+
+    /// The held-back end of a piece is a multiple of this.
+    static let holdBackStep = 256
 
     /// Returns nil when there is nothing to look for.
     init?(needles: [Data], marker: String = StreamRedactor.marker) {
@@ -32,6 +49,8 @@ struct StreamRedactor {
         self.needles = unique
         self.marker = Array(marker.utf8)
         self.longest = longest
+        self.holdBack = ((longest - 1) / Self.holdBackStep + 1) * Self.holdBackStep
+        self.hasNeedleWithLineFeed = unique.contains { $0.contains(UInt8(ascii: "\n")) }
         // Decoding repairs what is not UTF-8, so only text comes back as
         // the bytes that went in.
         self.hasNeedleThatIsNotText = unique.contains { !String(decoding: $0, as: UTF8.self).utf8.elementsEqual($0) }
@@ -90,35 +109,38 @@ struct StreamRedactor {
     }
 
     /// Copies `bytes` to `output` with matches replaced and returns how many
-    /// bytes were dealt with. Unless `final`, the rest is a possible
+    /// bytes were dealt with. Unless `final`, the rest may hold the
     /// beginning of a needle and has to be offered again with more input.
     private func scan(_ bytes: UnsafeRawBufferPointer, final: Bool, into output: inout ByteBuffer) -> Int {
         let count = bytes.count
         guard count > 0, let base = bytes.baseAddress else { return 0 }
 
-        // Positions from which the input runs out while still agreeing with a
-        // needle. A match can start there once more input arrives.
-        var openPositions: [Int] = []
+        // Before `limit`, whether a needle starts at a position is settled
+        // by the bytes at hand. That is so for everything but the end of
+        // the piece, where a needle may have begun that the next piece
+        // completes, and for everything up to a line feed, which no needle
+        // has in it. Neither depends on what the needles say.
+        var limit = count
         if !final {
-            for position in max(0, count - (self.longest - 1))..<count {
-                let remaining = count - position
-                let open = self.needles.contains { needle in
-                    needle.count > remaining && needle.withUnsafeBytes { memcmp(base + position, $0.baseAddress, remaining) == 0 }
+            limit = max(0, count - self.holdBack)
+            if !self.hasNeedleWithLineFeed {
+                var position = count
+                while position > limit {
+                    if bytes[position - 1] == UInt8(ascii: "\n") {
+                        limit = position
+                        break
+                    }
+                    position -= 1
                 }
-                if open { openPositions.append(position) }
             }
         }
 
         var cursor = 0
-        var openIndex = 0
         // Per needle, its first match at or after the cursor: -1 if not yet
         // searched, `Int.max` if there is none.
         var nextMatch = [Int](repeating: -1, count: self.needles.count)
 
         while true {
-            while openIndex < openPositions.count, openPositions[openIndex] < cursor { openIndex += 1 }
-            let open = openIndex < openPositions.count ? openPositions[openIndex] : count
-
             var matchPosition = Int.max
             var matchLength = 0
             for (index, needle) in self.needles.enumerated() {
@@ -133,11 +155,12 @@ struct StreamRedactor {
                 }
             }
 
-            // A match that starts at or after an open position cannot be
-            // decided yet: more input may reveal an earlier or a longer one.
-            guard matchPosition < open else {
-                output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[cursor..<open]))
-                return open
+            // A match that starts at or after the limit is not decided
+            // yet: more input may reveal a longer one at the same place.
+            guard matchPosition < limit else {
+                let end = max(cursor, limit)
+                output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[cursor..<end]))
+                return end
             }
             output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[cursor..<matchPosition]))
             output.writeBytes(self.marker)
