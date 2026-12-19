@@ -57,10 +57,26 @@ struct SecretSourceOptions: ParsableArguments {
         }
         // No flag: ask here if a person is at a terminal.
         guard Terminal.isTerminal(STDIN_FILENO) else { return nil }
-        guard let typed = Terminal.readHidden(prompt: "\(what) (hidden): "), !typed.isEmpty else {
+        guard let typed = try Terminal.readHidden(prompt: "\(what) (hidden, paste or type, then Enter): "), !typed.isEmpty else {
             throw CredValetError.invalid("no value entered")
         }
-        return SecretInput(field: field, value: Data(typed.utf8))
+        return SecretInput(field: field, value: Data(typed))
+    }
+
+    /// True if the value was typed or pasted at this command's own prompt.
+    var asksHere: Bool {
+        isUnspecified && Terminal.isTerminal(STDIN_FILENO)
+    }
+
+    /// How much was stored, for a person who could not see what they
+    /// typed. A paste that was cut short shows here, and nowhere else.
+    /// The value itself is never part of it.
+    static func size(of value: Data) -> String {
+        guard let text = String(data: value, encoding: .utf8) else { return "\(value.count) bytes" }
+        let characters = text.unicodeScalars.count
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+        let count = "\(characters) character\(characters == 1 ? "" : "s")"
+        return lines > 1 ? "\(count) in \(lines) lines" : count
     }
 }
 
@@ -202,6 +218,9 @@ struct AddCommand: ParsableCommand {
                 envName: envName, level: level, writeOnce: writeOnce ? true : nil,
                 allowEnvironment: noEnvironment ? false : nil, notes: notes)
             let record = try connect().call(Add(record: draft, secrets: secrets))
+            if !generateSSHKey, source.asksHere, let value = secrets.first?.value {
+                warn("Stored a value of \(SecretSourceOptions.size(of: value)).")
+            }
             if output.json { return try Output.json(record) }
             print("Added \(record.ref.url)")
             Output.describe(record)
@@ -238,6 +257,9 @@ struct SetCommand: ParsableCommand {
                     "no value given: use --clipboard or --ask (the value never passes through this command), or --stdin")
             }
             let record = try connect().call(SetSecret(ref: ref, secret: input))
+            if source.asksHere, let value = input.value {
+                warn("Stored a value of \(SecretSourceOptions.size(of: value)).")
+            }
             if output.json { return try Output.json(record) }
             print("Updated \(record.ref.url)")
             if source.clipboard { warn("The clipboard was cleared.") }

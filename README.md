@@ -125,13 +125,16 @@ export CREDVALET_HOME="$(mktemp -d /tmp/credvalet-try-XXXXXX)"
 ```
 
 In a second terminal, with the same `CREDVALET_HOME`, add a key. `credvalet` here is
-`.build/release/credvalet`, or the link you made. You are asked to type the
-value, and it does not appear on the screen. Type anything. Then say yes
-in the first terminal, which asks whether the record may be added:
+`.build/release/credvalet`, or the link you made. You are asked to type or
+paste the value, and it does not appear on the screen. Type anything and
+press Enter. Then say yes in the first terminal, which asks whether the
+record may be added. Since you could not see what you typed, you are told
+how long the stored value is:
 
 ```console
 $ credvalet add demo/httpbin --host https://httpbin.org --auth bearer
-Value for demo/httpbin (hidden):
+Value for demo/httpbin (hidden, paste or type, then Enter):
+Stored a value of 8 characters.
 Added credvalet://demo/httpbin
 ref        credvalet://demo/httpbin
 kind       api-key
