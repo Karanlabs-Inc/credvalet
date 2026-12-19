@@ -46,20 +46,26 @@ extension Daemon {
     // themselves, that prompt is the consent and carries the same details.
 
     func add(_ request: Add, requester: Requester, origin: ChangeOrigin = .client) throws -> RecordInfo {
-        var planned = try plan(request)
+        var planned = try plan(request, origin: origin)
         guard state.read({ $0.record(planned.record.ref) }) == nil else {
             throw CredValetError.exists("a record named \(planned.record.ref) already exists")
         }
         // Values that already exist (clipboard, sent along, generated) are
         // taken before asking, so they are the ones the request was made
         // with. Values a person types come after.
+        if origin == .client {
+            // Before a value is taken from anywhere: a record that cannot
+            // be shown in full is not one to ask about, at a prompt for a
+            // yes or at one for the value.
+            _ = try Self.promptDetails(planned.details + Self.sourceDetails(request.secrets))
+        }
         var cleanups = try fill(&planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester)
         let typed = request.secrets.filter(\.isTyped)
         if typed.isEmpty || typed.count < request.secrets.count {
             try approveChange(
                 requester: requester, operation: "add", action: "add the record \(planned.record.ref)",
                 details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref],
-                origin: origin)
+                origin: origin, ownerReason: Self.ownerReason(adding: planned.record))
         }
         cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester)
         try planned.record.validate()
@@ -79,12 +85,81 @@ extension Daemon {
         var record: Record
         /// What a person is told before this is stored.
         var details: [String]
+        /// True if the requester chose nothing for the record but its
+        /// name, kind and service: where its secret may go and how is
+        /// what the catalog says, or nowhere, and it carries no text of
+        /// the requester's. A long import may sum such records up.
+        var plain: Bool
+    }
+
+    /// What the system's dialog says when a record is added in the app.
+    ///
+    /// The form can be typed into by a program. Where the new secret may
+    /// be sent, and a level that lets agents use it unasked, are named
+    /// here, in the one text a program cannot write over.
+    static func ownerReason(adding record: Record) -> String {
+        var reason = "add the record \(record.ref)"
+        if !record.hosts.isEmpty {
+            let hosts = record.hosts.map(\.description)
+            reason += ", sent to \(hosts.prefix(2).joined(separator: ", "))"
+            if hosts.count > 2 { reason += " and \(hosts.count - 2) more" }
+        }
+        if record.level == .open { reason += ", open to agents" }
+        return reason
+    }
+
+    /// Refuses text a client would later be given back if it has the look
+    /// of a secret.
+    ///
+    /// A plain field, a title, a tag and notes are shown to every agent
+    /// that looks the record up. A password put in one of them by mistake
+    /// (`--field password=…`) would be handed out as readily as a host
+    /// name. The value belongs in a secret field.
+    static func refuseSecretLooking(_ text: String, as what: String) throws {
+        guard let finding = SecretDetector.scan(text, limit: 1).first else { return }
+        throw CredValetError.invalid(
+            "\(what) looks like a secret (\(finding.kind)), and plain text in a record is shown to agents. "
+            + "Store it as a secret field instead: add it with `--secret-field`, or set it with `\(Brand.cli) set`.")
+    }
+
+    /// Field names that say the value is a secret, whatever it looks like.
+    static let secretFieldNames: Set<String> = [
+        "password", "passwd", "pass", "secret", "token", "apikey", "api_key", "api-key",
+        "privatekey", "private_key", "private-key", "passphrase", "credential", "credentials",
+    ]
+
+    static func refuseSecretField(_ name: String, value: String, in kind: RecordKind) throws {
+        // A reference to another record is what a server's `key` field
+        // holds, and is no secret.
+        if SecretPointer.looksLikeReference(value), (try? SecretPointer(value)) != nil { return }
+        if secretFieldNames.contains(name.lowercased()) {
+            throw CredValetError.invalid(
+                "'\(name)' is the name of a secret, and a plain field is shown to agents. "
+                + "Store it as a secret field instead: add it with `--secret-field \(name)`, or set it with `\(Brand.cli) set --field \(name)`.")
+        }
+        // With its name in front, so that a name that says credential
+        // counts against a value that looks generated.
+        guard SecretDetector.scan("\(name)=\(value)", limit: 1).isEmpty else {
+            throw CredValetError.invalid(
+                "the value of the field '\(name)' looks like a secret, and a plain field is shown to agents. "
+                + "Store it as a secret field instead: add it with `--secret-field \(name)`, or set it with `\(Brand.cli) set --field \(name)`.")
+        }
+    }
+
+    /// The text of a record that is not a field: its title, tags and notes.
+    static func refuseSecretLooking(title: String?, tags: [String]?, notes: String?) throws {
+        if let title { try refuseSecretLooking(title, as: "the title") }
+        for tag in tags ?? [] { try refuseSecretLooking(tag, as: "a tag") }
+        if let notes { try refuseSecretLooking(notes, as: "the text of the notes") }
     }
 
     /// Builds a record from a draft, filling in from the service catalog.
-    func plan(_ request: Add) throws -> PlannedRecord {
+    func plan(_ request: Add, origin: ChangeOrigin = .client) throws -> PlannedRecord {
         let draft = request.record
         var details: [String] = []
+        // Set once the requester has chosen something a person has to
+        // read before saying yes.
+        var plain = true
 
         var definition = draft.service.flatMap { ServiceCatalog.lookup($0) }
         if definition == nil, draft.service == nil, draft.hosts == nil, draft.auth == nil {
@@ -112,6 +187,7 @@ extension Daemon {
         if kind == .sshKey {
             details.append("an SSH key: it signs logins and git commits")
             if draft.allowEnvironment == true {
+                plain = false
                 details.append("it may also be handed to programs, which can then read it (asked for by the requester)")
             } else {
                 details.append("it stays in the vault and is not handed to programs")
@@ -122,14 +198,17 @@ extension Daemon {
             }
         } else {
             let chosen = hosts != (recipe?.hostPatterns ?? [])
+            if chosen { plain = false }
             details.append(
                 "its secret may be sent to: \(hosts.map(\.description).joined(separator: ", "))"
                 + (chosen ? " (chosen by the requester, not from the catalog)" : ""))
         }
         if let auth, auth != recipe?.auth {
+            plain = false
             details.append("it is attached as: \(auth.summary) (chosen by the requester)")
         }
         let level = draft.level ?? .standard
+        if level != .standard { plain = false }
         switch level {
         case .open: details.append("level: open (agents may use it without asking)")
         case .strict: details.append("level: strict (ask every time)")
@@ -146,14 +225,31 @@ extension Daemon {
             // for it, it is not something to hand to a program.
             allowEnvironment: draft.allowEnvironment ?? (kind != .sshKey), notes: Self.nonEmpty(draft.notes))
         if !record.rules.isEmpty {
+            plain = false
             details.append("access rules: \(record.rules.map(\.summary).joined(separator: "; "))")
         }
+        if record.writeOnce { details.append("write once: its value is never shown again, in the app either") }
         for (name, value) in (draft.fields ?? [:]).sorted(by: { $0.key < $1.key }) {
             try Field.validateName(name)
+            if origin == .client { try Self.refuseSecretField(name, value: value, in: kind) }
             record.setField(Field(name: name, value: .plain(value)))
+            plain = false
             details.append("field \(name): \(value)")
         }
-        return PlannedRecord(record: record, details: details)
+        // What is written here is read by every agent that looks the
+        // record up later. The person sees it before it is stored, so a
+        // line addressed to those agents does not get in unseen.
+        if origin == .client {
+            try Self.refuseSecretLooking(title: record.title, tags: record.tags, notes: record.notes)
+        }
+        if let title = record.title { details.append("title: \(title)") }
+        if let environment = record.environment { details.append("environment: \(environment)") }
+        if !record.tags.isEmpty { details.append("tags: \(record.tags.joined(separator: ", "))") }
+        if let notes = record.notes { details.append("notes: \(notes)") }
+        if record.title != nil || record.environment != nil || !record.tags.isEmpty || record.notes != nil {
+            plain = false
+        }
+        return PlannedRecord(record: record, details: details, plain: plain)
     }
 
     /// Says where the values come from, for the prompt.
@@ -236,6 +332,7 @@ extension Daemon {
         if !record.hosts.isEmpty {
             details.append("its secret may be sent to: \(record.hosts.map(\.description).joined(separator: ", "))")
         }
+        if origin == .client { _ = try Self.promptDetails(details + Self.sourceDetails([request.secret])) }
         if !request.secret.isTyped {
             // Taken before asking, so it is the value the request was made with.
             let early = try resolve(request.secret, ref: record.ref, field: name, details: [], requester: requester, into: &record)
@@ -302,14 +399,23 @@ extension Daemon {
             }
             if let existing = state.read({ $0.record(ref) }) {
                 if existing.level != .offLimits || origin == .owner, request.overwrite, let input = item.secrets.first {
-                    replacements.append((existing, input))
+                    // A new private key brings a new public half. What is
+                    // not a key at all is turned away here, before anyone
+                    // is asked, and not halfway through storing.
+                    var probe = existing
+                    if existing.kind == .sshKey, (input.field ?? existing.kind.primarySecretName) == SSHKeys.privateField,
+                       let value = input.value, (try? SSHKeys.adopt(value, into: &probe)) == nil {
+                        skipped.append(.init(ref: ref, reason: "the new value is not an SSH private key that can be used"))
+                    } else {
+                        replacements.append((existing, input))
+                    }
                 } else {
                     skipped.append(.init(ref: ref, reason: "exists"))
                 }
                 continue
             }
             do {
-                var record = try plan(item)
+                var record = try plan(item, origin: origin)
                 _ = try fill(&record.record, from: item.secrets, details: [], requester: requester)
                 try record.record.validate()
                 planned.append(record)
@@ -321,9 +427,24 @@ extension Daemon {
             return ImportRecords.Reply(added: [], replaced: [], skipped: skipped)
         }
 
-        // One prompt for the whole batch.
-        var details = planned.map { "\($0.record.ref): \($0.details.joined(separator: "; "))" }
-        details += replacements.map { "\($0.record.ref): replaces the current value" }
+        // One prompt for the whole batch, with what matters most first:
+        // a value that replaces one, then every record the requester
+        // chose something for. Those lines are shown in full or the
+        // import is refused. The rest are new records with nothing chosen
+        // but a name and a value. In a long import they are summed up in
+        // one line, and their names are in the list of records all the
+        // same.
+        func line(_ item: PlannedRecord) -> String { "\(item.record.ref): \(item.details.joined(separator: "; "))" }
+        var details = replacements.map { "\($0.record.ref): replaces the current value" }
+        details += planned.filter { !$0.plain }.map(line)
+        let ordinary = planned.filter(\.plain)
+        if (try? Self.promptDetails(details + ordinary.map(line))) != nil {
+            details += ordinary.map(line)
+        } else if !ordinary.isEmpty {
+            details.append(
+                "\(ordinary.count) new record\(ordinary.count == 1 ? "" : "s") with nothing chosen but a name and a value: "
+                + "each may be sent where the catalog says its service is, or nowhere. They are listed with the records.")
+        }
         let count = planned.count + replacements.count
         try approveChange(
             requester: requester, operation: "import",
@@ -337,6 +458,9 @@ extension Daemon {
                 guard let value = input.value, var current = vault.record(id: record.id) else { continue }
                 let name = input.field ?? current.kind.primarySecretName
                 try Field.validateName(name)
+                if current.kind == .sshKey, name == SSHKeys.privateField {
+                    try SSHKeys.adopt(value, into: &current)
+                }
                 let sealed = try vault.seal(value, recordID: current.id, field: name)
                 current.setField(Field(name: name, value: .secret(sealed)))
                 current.updatedAt = Date()
@@ -357,13 +481,19 @@ extension Daemon {
         let record = try visibleRecord(request.ref, origin: origin)
         let changes = request.changes
         guard !changes.isEmpty else { return RecordInfo(record) }
-        let (updated, summary) = try Self.apply(changes, to: record)
+        let (updated, summary, policy) = try Self.apply(changes, to: record, origin: origin)
         try updated.validate()
         guard !summary.isEmpty else { return RecordInfo(record) }
 
+        // In the app nobody reads a prompt: the person made the change in
+        // a form, and a form can be typed into by a program. The system's
+        // dialog names what the change does to where the secret may go
+        // and who may use it.
+        let action = "change the record \(record.ref)"
         try approveChange(
-            requester: requester, operation: "edit", action: "change the record \(record.ref)",
-            details: summary, records: [record.ref], origin: origin)
+            requester: requester, operation: "edit", action: action,
+            details: summary, records: [record.ref], origin: origin,
+            ownerReason: policy.isEmpty ? action : "\(action): \(policy.joined(separator: ", "))")
 
         let info = try state.write { vault -> RecordInfo in
             guard let current = vault.record(id: record.id) else {
@@ -371,7 +501,7 @@ extension Daemon {
             }
             // Apply to the record as it is now, in case it changed while
             // the person was deciding.
-            var (latest, _) = try Self.apply(changes, to: current)
+            var (latest, _, _) = try Self.apply(changes, to: current, origin: origin)
             try latest.validate()
             latest.updatedAt = Date()
             try vault.update(latest)
@@ -387,26 +517,111 @@ extension Daemon {
     }
 
     /// Applies changes and describes each one for the approval prompt.
-    static func apply(_ changes: RecordChanges, to original: Record) throws -> (Record, [String]) {
+    ///
+    /// What decides where a secret may go and who may use it comes first
+    /// in the description: a rename, the kind, hosts, the recipe, the
+    /// level, rules, and whether the value may be shown or handed out.
+    /// Nothing is left out of a prompt, but the top is what is read.
+    ///
+    /// - Returns: the changed record, one line per change, and the names
+    ///   of the changed things of that first sort.
+    static func apply(
+        _ changes: RecordChanges, to original: Record, origin: ChangeOrigin = .client
+    ) throws -> (Record, [String], [String]) {
         var record = original
-        var summary: [String] = []
+        var first: [String] = []
+        var policy: [String] = []
+        var rest: [String] = []
 
         func describe(_ value: String?) -> String { value ?? "(none)" }
 
         if let ref = changes.ref, ref != record.ref {
-            summary.append("rename to \(ref)")
+            first.append("rename to \(ref)")
+            policy.append("renamed to \(ref)")
             record.ref = ref
         }
         if let kind = changes.kind, kind != record.kind {
-            summary.append("kind: \(record.kind.displayName) → \(kind.displayName)")
+            first.append("kind: \(record.kind.displayName) → \(kind.displayName)")
+            policy.append("kind")
             record.kind = kind
+        }
+        if let hosts = changes.hosts {
+            let patterns = try hosts.map { try HostPattern($0) }
+            if patterns != record.hosts {
+                let before = record.hosts.map(\.description).joined(separator: ", ")
+                let after = patterns.map(\.description).joined(separator: ", ")
+                first.append("hosts: \(before.isEmpty ? "(none)" : before) → \(after.isEmpty ? "(none)" : after)")
+                policy.append(patterns.isEmpty ? "no hosts" : "sent to \(after)")
+                record.hosts = patterns
+            }
+        }
+        if changes.clearAuth == true, record.auth != nil {
+            first.append("remove the auth recipe")
+            policy.append("auth recipe")
+            record.auth = nil
+        }
+        if let auth = changes.auth, auth != record.auth {
+            // The recipe decides where in a request the secret is put, so
+            // the person sees the new one in full.
+            first.append("auth recipe: \(record.auth?.summary ?? "(none)") → \(auth.summary)")
+            if !policy.contains("auth recipe") { policy.append("auth recipe") }
+            record.auth = auth
+        }
+        if let level = changes.level, level != record.level {
+            first.append("level: \(record.level.rawValue) → \(level.rawValue)")
+            policy.append("level \(level.rawValue)")
+            record.level = level
+        }
+        if let rules = changes.rules, rules != record.rules {
+            first.append("rules: \(rules.isEmpty ? "(none)" : rules.map(\.summary).joined(separator: "; "))")
+            policy.append("rules")
+            record.rules = rules
+        }
+        if let writeOnce = changes.writeOnce, writeOnce != record.writeOnce {
+            // The app says of this switch that it cannot be taken back.
+            // If an edit could, the value of a record a person had closed
+            // for good would be one approval away from the screen again.
+            guard writeOnce else {
+                throw CredValetError.invalid(
+                    "\(record.ref) is write once, and that cannot be taken back. "
+                    + "To see a value again, replace it with one you have.")
+            }
+            first.append("write once: \(writeOnce)")
+            policy.append("write once")
+            record.writeOnce = writeOnce
+        }
+        if let allow = changes.allowEnvironment, allow != record.allowEnvironment {
+            first.append("may be handed to programs: \(allow)")
+            policy.append(allow ? "may be handed to programs" : "not handed to programs")
+            record.allowEnvironment = allow
+        }
+
+        for (name, value) in (changes.setFields ?? [:]).sorted(by: { $0.key < $1.key }) {
+            try Field.validateName(name)
+            let field = Field(name: name, value: .plain(value))
+            guard record.field(name) != field else { continue }
+            if origin == .client { try refuseSecretField(name, value: value, in: record.kind) }
+            if record.field(name)?.isSecret == true {
+                first.append("field \(name): secret replaced by a plain value")
+            } else {
+                rest.append("field \(name): \(describe(record.field(name)?.plainValue)) → \(value)")
+            }
+            record.setField(field)
+        }
+        for name in changes.removeFields ?? [] where record.field(name) != nil {
+            rest.append("remove field \(name)")
+            record.removeField(name)
         }
         func text(_ name: String, _ new: String?, _ path: WritableKeyPath<Record, String?>) {
             guard let new else { return }
             let value = nonEmpty(new)
             guard value != record[keyPath: path] else { return }
-            summary.append("\(name): \(describe(record[keyPath: path])) → \(describe(value))")
+            rest.append("\(name): \(describe(record[keyPath: path])) → \(describe(value))")
             record[keyPath: path] = value
+        }
+        if origin == .client {
+            try refuseSecretLooking(
+                title: changes.title.flatMap(nonEmpty), tags: changes.tags, notes: changes.notes.flatMap(nonEmpty))
         }
         text("title", changes.title, \.title)
         text("service", changes.service, \.service)
@@ -414,60 +629,10 @@ extension Daemon {
         text("env name", changes.envName, \.envName)
         text("notes", changes.notes, \.notes)
         if let tags = changes.tags, tags != record.tags {
-            summary.append("tags: \(tags.joined(separator: ", "))")
+            rest.append("tags: \(tags.joined(separator: ", "))")
             record.tags = tags
         }
-        for (name, value) in (changes.setFields ?? [:]).sorted(by: { $0.key < $1.key }) {
-            try Field.validateName(name)
-            let field = Field(name: name, value: .plain(value))
-            guard record.field(name) != field else { continue }
-            if record.field(name)?.isSecret == true {
-                summary.append("field \(name): secret replaced by a plain value")
-            } else {
-                summary.append("field \(name): \(describe(record.field(name)?.plainValue)) → \(value)")
-            }
-            record.setField(field)
-        }
-        for name in changes.removeFields ?? [] where record.field(name) != nil {
-            summary.append("remove field \(name)")
-            record.removeField(name)
-        }
-        if let hosts = changes.hosts {
-            let patterns = try hosts.map { try HostPattern($0) }
-            if patterns != record.hosts {
-                let before = record.hosts.map(\.description).joined(separator: ", ")
-                let after = patterns.map(\.description).joined(separator: ", ")
-                summary.append("hosts: \(before.isEmpty ? "(none)" : before) → \(after.isEmpty ? "(none)" : after)")
-                record.hosts = patterns
-            }
-        }
-        if changes.clearAuth == true, record.auth != nil {
-            summary.append("remove the auth recipe")
-            record.auth = nil
-        }
-        if let auth = changes.auth, auth != record.auth {
-            // The recipe decides where in a request the secret is put, so
-            // the person sees the new one in full.
-            summary.append("auth recipe: \(record.auth?.summary ?? "(none)") → \(auth.summary)")
-            record.auth = auth
-        }
-        if let level = changes.level, level != record.level {
-            summary.append("level: \(record.level.rawValue) → \(level.rawValue)")
-            record.level = level
-        }
-        if let rules = changes.rules, rules != record.rules {
-            summary.append("rules: \(rules.isEmpty ? "(none)" : rules.map(\.summary).joined(separator: "; "))")
-            record.rules = rules
-        }
-        if let writeOnce = changes.writeOnce, writeOnce != record.writeOnce {
-            summary.append("write once: \(writeOnce)")
-            record.writeOnce = writeOnce
-        }
-        if let allow = changes.allowEnvironment, allow != record.allowEnvironment {
-            summary.append("may be handed to programs: \(allow)")
-            record.allowEnvironment = allow
-        }
-        return (record, summary)
+        return (record, first + rest, policy)
     }
 
     func remove(_ request: Remove, requester: Requester, origin: ChangeOrigin = .client) throws -> Empty {
@@ -510,7 +675,7 @@ extension Daemon {
             kind: .session, requester: requester,
             action: "use \(records.count) record\(records.count == 1 ? "" : "s") for \(TerminalApprover.describe(request.duration)) without asking again",
             details: details,
-            records: records.map(\.ref), rememberable: false, duration: request.duration, handsOver: true))
+            records: records.map(\.ref), rememberable: false, duration: request.duration, handsOver: handed))
         if case .denied(let reason) = decision {
             state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "startSession",
@@ -615,10 +780,29 @@ extension Daemon {
         guard !host.isEmpty || record.kind == .sshKey else {
             throw CredValetError.invalid("record \(record.ref) has no 'host' field")
         }
+        // These two become arguments of `ssh`. One that starts with a
+        // dash would be read as an option, and `-oProxyCommand=…` is an
+        // option that runs a program.
+        let user = record.field("user")?.plainValue
+        for (name, value) in [("host", host), ("user", user ?? "")] where !Self.isSafeDestinationPart(value) {
+            throw CredValetError.invalid(
+                "the '\(name)' field of \(record.ref) cannot be used with ssh: "
+                + "it starts with '-' or has a space or a control character in it")
+        }
         return SSHInfo.Reply(
             host: host, port: record.field("port")?.plainValue.flatMap { Int($0) },
-            user: record.field("user")?.plainValue, agentSocket: agent.socketPath,
+            user: user, agentSocket: agent.socketPath,
             publicKey: keyRecord.flatMap { SSHKeys.publicKey(of: $0)?.authorizedKey }, keyRef: keyRecord?.ref)
+    }
+
+    /// Whether a host or user name can be given to `ssh` as it is.
+    static func isSafeDestinationPart(_ text: String) -> Bool {
+        !text.hasPrefix("-") && text.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator: return false
+            default: return true
+            }
+        }
     }
 
     static func nonEmpty(_ text: String?) -> String? {

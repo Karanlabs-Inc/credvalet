@@ -29,6 +29,10 @@ public struct ApprovalRequest: Sendable, Identifiable {
     /// starts, which can then read it and pass it on. Otherwise the daemon
     /// keeps the secret and does the work itself.
     public var handsOver: Bool
+    /// The environment variables a value is handed over in, for a command
+    /// that is about to be started. The daemon fills this in itself: what
+    /// is shown as a warning must not be something a client can word.
+    public var handedNames: [String]
     /// What "allow for a while" would cover, as words that complete "allow
     /// for 4 hours ...": "for any program it starts", "for SSH logins as
     /// 'deploy'". Show this next to that choice.
@@ -37,7 +41,7 @@ public struct ApprovalRequest: Sendable, Identifiable {
     public init(
         id: UUID = UUID(), kind: Kind, requester: Requester, action: String, details: [String] = [],
         records: [Ref], rememberable: Bool, duration: TimeInterval, handsOver: Bool = false,
-        rememberScope: String? = nil
+        handedNames: [String] = [], rememberScope: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -48,8 +52,32 @@ public struct ApprovalRequest: Sendable, Identifiable {
         self.rememberable = rememberable
         self.duration = duration
         self.handsOver = handsOver
+        self.handedNames = handedNames
         self.rememberScope = rememberScope
             ?? (handsOver ? "for any program it starts" : "for requests made through \(Brand.name)")
+    }
+
+    /// What a person has to know before saying yes to a hand-over, or nil
+    /// if this request hands nothing over.
+    ///
+    /// Every approver shows this from here and nowhere else. The details
+    /// of a request quote a working directory and a program path, which a
+    /// client picks, so a warning looked for among them could be put
+    /// there by the one it warns about.
+    public var handOverWarning: String? {
+        guard handsOver else { return nil }
+        guard !handedNames.isEmpty else {
+            return "A program it starts receives the value itself, and can read it and pass it on."
+        }
+        // A name is that of an environment variable. One long enough to
+        // push the end of this sentence out of a window is shortened: the
+        // sentence is what has to be read.
+        func short(_ name: String) -> String {
+            name.unicodeScalars.count <= 48 ? name : String(String.UnicodeScalarView(name.unicodeScalars.prefix(47))) + "…"
+        }
+        var names = handedNames.prefix(6).map(short).joined(separator: ", ")
+        if handedNames.count > 6 { names += " and \(handedNames.count - 6) more" }
+        return "The program receives the value itself, as \(names), and can read it and pass it on."
     }
 }
 
@@ -179,6 +207,11 @@ public struct PresenceBackedApprover: Approver {
         }
         switch request.kind {
         case .use:
+            // Handing a value to a program is the weaker kind of use, and
+            // the dialog is the one text here no program can write over.
+            if request.handsOver {
+                return records.isEmpty ? "approve handing a value to a program" : "approve handing \(records) to a program"
+            }
             return records.isEmpty ? "approve a request" : "approve the use of \(records)"
         case .change:
             return records.isEmpty ? "approve a change to the vault" : "approve a change to \(records)"
@@ -233,6 +266,7 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
 
         var text = "\n\(Brand.name): \(request.requester.summary) wants to \(request.action)\n"
         for line in request.details { text += "    \(line)\n" }
+        if let warning = request.handOverWarning { text += "  WARNING: \(warning)\n" }
         if !request.records.isEmpty {
             text += "  using: \(request.records.map(\.path).joined(separator: ", "))\n"
         }

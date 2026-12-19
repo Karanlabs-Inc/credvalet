@@ -132,10 +132,19 @@ private struct DecisionView: View {
             DevelopmentBanner(options: options)
             RequesterHeader(
                 requester: request.requester,
-                verb: "Wants permission to use a secret",
+                verb: ApprovalWording.headline(for: request),
                 elevated: request.handsOver,
                 icon: request.handsOver ? .shieldAlert : .key
             )
+
+            // Above the part that scrolls. A long command line or a deep
+            // working directory can push anything below it out of sight,
+            // and this is the one line that must be read.
+            if let warning = request.handOverWarning {
+                handOverCallout(warning)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
+            }
 
             ScrollView {
                 details
@@ -164,17 +173,19 @@ private struct DecisionView: View {
                             .padding(.top, 1)
                             .accessibilityHidden(true)
 
-                        Text(verbatim: Shown.line(request.action, limit: 800))
+                        // Whole: the daemon refuses what is too long
+                        // to show, and never sends a line cut short.
+                        Text(verbatim: Shown.line(request.action, limit: 4000))
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .foregroundStyle(Theme.textPrimary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    if !contextDetails.isEmpty {
+                    if !limitedDetails.isEmpty {
                         Hairline()
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(contextDetails.enumerated()), id: \.offset) { item in
+                            ForEach(Array(limitedDetails.enumerated()), id: \.offset) { item in
                                 HStack(alignment: .top, spacing: 10) {
                                     Glyph(item.element.hasPrefix("in /") ? .folder : .infoCircle, size: 15)
                                         .foregroundStyle(Theme.textTertiary)
@@ -192,32 +203,6 @@ private struct DecisionView: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.codeWellBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            }
-
-            // Security callout when the subprocess receives the raw secret
-            if request.handsOver {
-                HStack(alignment: .top, spacing: 10) {
-                    Glyph(.warningTriangle, size: 17, line: 1.5)
-                        .foregroundStyle(Theme.caution)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Secret value handed to program")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.caution)
-                        Text(verbatim: handsOverDetailText)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.cautionSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(Theme.cautionLine, lineWidth: 1)
-                )
             }
 
             // Target records
@@ -254,19 +239,36 @@ private struct DecisionView: View {
         Array(request.details.prefix(ApprovalLayout.maximumDetails))
     }
 
-    /// Separates the daemon's raw-value warning line into the dedicated amber callout
-    /// so it is never shown twice while still preserving every other detail line verbatim.
-    private var contextDetails: [String] {
-        guard request.handsOver else { return limitedDetails }
-        return limitedDetails.filter { !$0.contains("receives the value itself") }
-    }
-
-    private var handsOverDetailText: String {
-        if let line = limitedDetails.first(where: { $0.contains("receives the value itself") }) {
-            let cleaned = Shown.line(line, limit: 500)
-            return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+    /// The warning that a value is handed to a program.
+    ///
+    /// Its words are the daemon's (`ApprovalRequest.handOverWarning`),
+    /// made from the names of the variables and nothing else. They are
+    /// not looked for among the detail lines: those quote a directory
+    /// and a program path, which the one asking picks.
+    private func handOverCallout(_ warning: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Glyph(.warningTriangle, size: 17, line: 1.5)
+                .foregroundStyle(Theme.caution)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Secret value handed to program")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.caution)
+                Text(verbatim: Shown.line(warning, limit: 500))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        return "The program receives the raw value in its environment and can read or forward it."
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cautionSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Theme.cautionLine, lineWidth: 1)
+        )
     }
 
     private var footer: some View {

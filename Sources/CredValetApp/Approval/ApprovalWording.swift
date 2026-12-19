@@ -19,6 +19,20 @@ enum ApprovalWording {
         requester.isAgent ? "Agent" : "Not a known agent"
     }
 
+    /// What the one asking wants, under their name at the top of the
+    /// panel. A change to the vault is not a use of a secret, and is not
+    /// announced as one.
+    static func headline(for request: ApprovalRequest) -> String {
+        switch request.kind {
+        case .use:
+            return request.handsOver
+                ? "Wants a secret handed to a program it starts"
+                : "Wants permission to use a secret"
+        case .change: return "Wants to change what is in your vault"
+        case .session: return "Wants to use secrets for a while without asking"
+        }
+    }
+
     /// The button that says yes to this request and nothing after it.
     ///
     /// A session is the exception: it is a request for a period of time, so
@@ -76,6 +90,12 @@ enum ApprovalWording {
         case .use:
             guard !records.isEmpty else { return "approve a request from \(who)" }
             let period = remember && request.rememberable ? " for \(Formatting.duration(request.duration))" : ""
+            // The weaker kind of use is named for what it is. The panel
+            // can be covered or clicked by a program. This sentence is in
+            // the system's own dialog.
+            if request.handsOver {
+                return "let \(who) hand \(records) to a program it starts\(period)"
+            }
             return "let \(who) use \(records)\(period)"
         case .change:
             return records.isEmpty

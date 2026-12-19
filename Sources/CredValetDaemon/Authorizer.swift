@@ -28,7 +28,8 @@ extension Daemon {
     @discardableResult
     func authorize(
         _ uses: [IntendedUse], requester: Requester, operation: String,
-        action: String, details: [String] = [], target: String?, levelSatisfied: Bool = false
+        action: String, details: [String] = [], handedNames: [String] = [], target: String?,
+        levelSatisfied: Bool = false
     ) throws -> AuditEntry.Outcome {
         let settings = state.read { $0.contents.settings }
         let refs = uses.map(\.record.ref.path)
@@ -76,7 +77,7 @@ extension Daemon {
                 kind: .use, requester: requester, action: action, details: details,
                 records: toAsk.map(\.use.record.ref), rememberable: rememberable,
                 duration: settings.grantDuration, handsOver: toAsk.contains { $0.use.use.handsOver },
-                rememberScope: purpose.map { "for \($0)" }))
+                handedNames: handedNames, rememberScope: purpose.map { "for \($0)" }))
             switch decision {
             case .approved(let remember):
                 outcome = .approved
@@ -117,9 +118,13 @@ extension Daemon {
     /// confirms that they are there, and the system's dialog names the
     /// change. Without that, the app would be a way to give a record a
     /// new host or a lower level that the socket does not offer.
+    ///
+    /// - Parameter ownerReason: what the system's dialog says is being
+    ///   confirmed for a change made in the app, if `action` alone leaves
+    ///   out something the person should see there.
     func approveChange(
         requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref],
-        origin: ChangeOrigin = .client
+        origin: ChangeOrigin = .client, ownerReason: String? = nil
     ) throws {
         func refused(_ reason: String) {
             state.record(AuditEntry(
@@ -128,6 +133,11 @@ extension Daemon {
         }
         switch origin {
         case .client:
+            // A change is asked about in full or not at all. A prompt
+            // with lines left out is how a new host gets a yes that was
+            // meant for something else.
+            _ = try Self.promptAction(action)
+            _ = try Self.promptDetails(details)
             let decision = ask(ApprovalRequest(
                 kind: .change, requester: requester, action: action, details: details,
                 records: records, rememberable: false, duration: 0))
@@ -137,7 +147,7 @@ extension Daemon {
             }
         case .owner:
             do {
-                try confirmPresence(reason: action)
+                try confirmPresence(reason: ownerReason ?? action)
             } catch {
                 refused("presence not confirmed")
                 throw error

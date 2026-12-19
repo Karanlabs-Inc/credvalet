@@ -217,24 +217,83 @@ public final class Daemon: @unchecked Sendable {
     /// The most lines of detail a prompt carries.
     static let maximumPromptDetails = 30
 
-    /// Details as a prompt shows them: cleaned, and cut to a readable
-    /// number of lines with a note about what was left out.
-    static func promptDetails(_ details: [String]) -> [String] {
-        var lines = details.prefix(maximumPromptDetails).map { Printable.clean($0, limit: 400) }
-        if details.count > maximumPromptDetails {
-            lines.append("… and \(details.count - maximumPromptDetails) more")
+    /// The longest line of detail. A longer one goes on in the next line.
+    static let maximumPromptLine = 400
+
+    /// The longest first line of a prompt: a command line, a request, the
+    /// name of a change.
+    static let maximumPromptAction = 2000
+
+    /// Text a client had a hand in, as a prompt shows it: nothing in it
+    /// can redraw the prompt or make an empty stretch that hides the rest.
+    static func promptText(_ text: String) -> String {
+        Printable.clean(text, showingBlanks: true)
+    }
+
+    /// Details as a prompt shows them: cleaned, and whole.
+    ///
+    /// A prompt that left lines out, or cut one short, would have a person
+    /// say yes to what they were not shown: a new host for a key behind
+    /// thirty harmless lines. So a line that is too long goes on in the
+    /// next one, and what does not fit is not asked about at all.
+    ///
+    /// - Throws: `CredValetError.invalid` if the details do not fit.
+    static func promptDetails(_ details: [String]) throws -> [String] {
+        var lines: [String] = []
+        for detail in details {
+            // Measured in code points, the unit every window and terminal
+            // that shows the line limits it in. One visible character can
+            // be made of thousands of them, and a line counted in visible
+            // characters would be cut again where it is shown.
+            var rest = Substring.UnicodeScalarView(promptText(detail).unicodeScalars)
+            var first = true
+            repeat {
+                let room = first ? maximumPromptLine : maximumPromptLine - 2
+                lines.append((first ? "" : "… ") + String(String.UnicodeScalarView(rest.prefix(room))))
+                rest = rest.dropFirst(room)
+                first = false
+                // No point in going on, and no unbounded work for a
+                // client that sends a megabyte.
+            } while !rest.isEmpty && lines.count <= maximumPromptDetails
+            guard lines.count <= maximumPromptDetails else { break }
+        }
+        guard lines.count <= maximumPromptDetails else {
+            throw CredValetError.invalid(
+                "there is more here than one approval prompt can show in full "
+                + "(it has room for \(maximumPromptDetails) lines). Ask for it in smaller steps.")
         }
         return lines
+    }
+
+    /// The first line of a prompt as it is shown: cleaned, and whole.
+    ///
+    /// - Throws: `CredValetError.invalid` if it is too long to show.
+    static func promptAction(_ action: String) throws -> String {
+        let text = promptText(action)
+        let length = text.unicodeScalars.count
+        guard length <= maximumPromptAction else {
+            throw CredValetError.invalid(
+                "this is too long to show in full in an approval prompt "
+                + "(\(length) characters, and \(maximumPromptAction) fit)")
+        }
+        return text
     }
 
     /// Asks the approver, from a plain thread.
     func ask(_ request: ApprovalRequest) -> ApprovalDecision {
         // The action and details quote what a client sent: a command line,
-        // a URL, field values. They must not be able to redraw the prompt.
+        // a URL, field values. They must not be able to redraw the prompt,
+        // and none of it may go missing on the way to the person. Callers
+        // refuse what cannot be shown before they get here, with words
+        // that fit the case. This is what holds if one of them does not.
         var request = request
-        request.action = Printable.clean(request.action, limit: 600)
-        request.details = Self.promptDetails(request.details)
-        request.rememberScope = Printable.clean(request.rememberScope, limit: 200)
+        do {
+            request.action = try Self.promptAction(request.action)
+            request.details = try Self.promptDetails(request.details)
+        } catch {
+            return .denied(reason: "it could not be shown in full in an approval prompt")
+        }
+        request.rememberScope = Printable.clean(request.rememberScope, limit: 200, showingBlanks: true)
         let approver = configuration.approver
         let result = Mailbox<ApprovalDecision>()
         Task.detached { result.put(await approver.decide(request)) }
@@ -243,8 +302,10 @@ public final class Daemon: @unchecked Sendable {
 
     func promptForSecret(_ prompt: SecretPrompt) -> Data? {
         var prompt = prompt
-        prompt.field = Printable.clean(prompt.field, limit: 100)
-        prompt.details = Self.promptDetails(prompt.details)
+        prompt.field = Printable.clean(prompt.field, limit: 100, showingBlanks: true)
+        // A value typed here is a yes to what the details say.
+        guard let details = try? Self.promptDetails(prompt.details) else { return nil }
+        prompt.details = details
         let approver = configuration.approver
         let result = Mailbox<Data?>()
         Task.detached { result.put(await approver.promptForSecret(prompt)) }

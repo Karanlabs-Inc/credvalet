@@ -49,10 +49,12 @@ final class OwnerAccessTests: XCTestCase {
         XCTAssertTrue(owner.verifyAudit().intact)
 
         // A window is no proof that a person is at it. Each change waited
-        // for the person to confirm, and the question named the change.
+        // for the person to confirm, and the question named the change:
+        // where the secret may go and who may use it are in the one text
+        // a program cannot write over.
         XCTAssertEqual(harness.presence.reasons, [
-            "add the record demo/anthropic",
-            "change the record demo/anthropic",
+            "add the record demo/anthropic, sent to api.anthropic.com",
+            "change the record demo/anthropic: level strict",
             "set 'second' of demo/anthropic",
             "add the rule 'deny DELETE /** on *' for all records",
             "remove the rule 'deny DELETE /** on *'",

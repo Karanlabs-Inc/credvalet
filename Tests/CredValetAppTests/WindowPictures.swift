@@ -50,11 +50,9 @@ final class WindowPictures: XCTestCase {
         let asking = Task {
             await center.decide(ApprovalRequest(
                 kind: .use, requester: requester, action: "run `npm run deploy`",
-                details: [
-                    "in /Users/sam/Projects/shop",
-                    "the program receives the value itself, as STRIPE_SECRET_KEY, and can read it and pass it on",
-                ],
-                records: [try Ref("myapp/stripe")], rememberable: true, duration: 4 * 3600, handsOver: true))
+                details: ["in /Users/sam/Projects/shop"],
+                records: [try Ref("myapp/stripe")], rememberable: true, duration: 4 * 3600, handsOver: true,
+                handedNames: ["STRIPE_SECRET_KEY"]))
         }
         await eventually("the request reaches the panel") { center.current != nil }
         try await draw(

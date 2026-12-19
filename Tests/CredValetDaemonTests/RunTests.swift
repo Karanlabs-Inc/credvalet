@@ -117,7 +117,14 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(request.action, "run `/bin/sh -c true`")
         XCTAssertTrue(request.handsOver)
         XCTAssertTrue(request.details.contains("in /private/tmp"), "\(request.details)")
-        XCTAssertTrue(request.details.contains { $0.contains("receives the value itself, as DEMO_KEY") }, "\(request.details)")
+        // The warning is the daemon's own, made from the names of the
+        // variables. It is not a line among the details, which quote a
+        // directory and a path that the client chose.
+        XCTAssertEqual(request.handedNames, ["DEMO_KEY"])
+        XCTAssertEqual(
+            request.handOverWarning,
+            "The program receives the value itself, as DEMO_KEY, and can read it and pass it on.")
+        XCTAssertFalse(request.details.contains { $0.contains("receives the value itself") }, "\(request.details)")
         XCTAssertTrue(request.details.contains { $0.contains("DYLD_INSERT_LIBRARIES") }, "\(request.details)")
     }
 

@@ -24,6 +24,9 @@ final class RunBroker {
     /// `TIOCSWINSZ` from `<sys/ttycom.h>`.
     private static let setWindowSize: UInt = 0x8008_7467
 
+    /// The most values one command is given. Each is a line in the prompt.
+    static let maximumBindings = 64
+
     /// Signals a client may forward to its command.
     private static let forwardable: Set<Int32> = [
         SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGTSTP, SIGCONT, SIGWINCH,
@@ -79,6 +82,9 @@ final class RunBroker {
             var viaProxy: Bool
         }
         var resolved: [Resolved] = []
+        guard request.bindings.count <= Self.maximumBindings else {
+            throw CredValetError.invalid("a command can be given at most \(Self.maximumBindings) values from the vault")
+        }
         for binding in request.bindings {
             try Record.validateEnvironmentName(binding.name)
             let record = try daemon.visibleRecord(binding.pointer.ref)
@@ -94,7 +100,17 @@ final class RunBroker {
                 viaProxy: proxyCapable && request.mode != .environment))
         }
 
+        // The person is shown the whole command line or is not asked. One
+        // that ends in "…" would have them say yes to a part they did not
+        // see, with the value in its hands.
         let commandLine = Self.display(request.arguments)
+        let shownLength = Daemon.promptText("run `\(commandLine)`").unicodeScalars.count
+        guard shownLength <= Daemon.maximumPromptAction else {
+            throw CredValetError.invalid(
+                "the command line is too long to show in full in an approval prompt "
+                + "(\(shownLength) characters, and \(Daemon.maximumPromptAction) fit). "
+                + "Put it in a script and run that.")
+        }
         var seen = Set<UUID>()
         var uses: [IntendedUse] = []
         for item in resolved {
@@ -111,13 +127,10 @@ final class RunBroker {
             if programPath != program { details.append("program: \(programPath)") }
             details.append("in \(request.directory)")
             // Say what a yes means. A command line is no promise of what a
-            // program does: once it holds a value, it can pass it on.
+            // program does: once it holds a value, it can pass it on. That
+            // warning travels as names and not as a line among these,
+            // which quote a path and a directory the client chose.
             let handed = resolved.filter { !$0.viaProxy }.map(\.binding.name)
-            if !handed.isEmpty {
-                details.append(
-                    "the program receives the value itself, as \(handed.joined(separator: ", ")), "
-                    + "and can read it and pass it on")
-            }
             let placeholders = resolved.filter(\.viaProxy).map(\.binding.name)
             if !placeholders.isEmpty {
                 details.append(
@@ -130,7 +143,7 @@ final class RunBroker {
             }
             try daemon.authorize(
                 uses, requester: requester, operation: "run",
-                action: "run `\(commandLine)`", details: details, target: commandLine)
+                action: "run `\(commandLine)`", details: details, handedNames: handed, target: commandLine)
         }
 
         // A person may have taken a while to answer.
@@ -497,10 +510,11 @@ final class RunBroker {
             return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }.joined(separator: " ")
         // Control characters could redraw the prompt a person is reading.
-        let cleaned = String(text.unicodeScalars.map { scalar -> Character in
+        // It is not cut short here either: `run` refuses a command line
+        // that cannot be shown whole.
+        return String(text.unicodeScalars.map { scalar -> Character in
             (scalar.value < 0x20 || scalar.value == 0x7f || (0x80...0x9f).contains(scalar.value)) ? "?" : Character(scalar)
         })
-        return cleaned.count > 600 ? String(cleaned.prefix(600)) + "…" : cleaned
     }
 }
 
