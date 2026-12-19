@@ -374,9 +374,10 @@ final class SetupTests: XCTestCase {
 
     func testAnAgentsCommandIsNotRunWhenItsFileCannotBeKept() throws {
         try machine.write("{}\n", to: ".gemini/settings.json")
-        // Something that is not a folder stands where the copies go.
-        try FileManager.default.createDirectory(at: machine.backups.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data().write(to: machine.backups)
+        // Something that is not a folder stands where the folders of copies go.
+        let parent = machine.backups.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: parent)
 
         let report = machine.setup().apply(agents: [.gemini], parts: [.mcp])
         let outcome = try outcome(report, .gemini, .mcp)
@@ -384,6 +385,55 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(outcome.summary.hasPrefix("~/.gemini/settings.json could not be copied before `gemini mcp add"), outcome.summary)
         XCTAssertEqual(machine.changes, [], "the command would have changed a file that was not kept")
         XCTAssertEqual(machine.read(".gemini/settings.json"), "{}\n")
+    }
+
+    func testCopiesOfOneRunAreNeverWrittenOverByAnother() throws {
+        // Every run of this machine is given the same folder name, as two
+        // runs in one second are.
+        let mine = "{\n  \"ui\": {\"theme\": \"GitHub\"}\n}\n"
+        try machine.write(mine, to: ".gemini/settings.json")
+        func copy(in folder: URL) -> String? {
+            try? String(contentsOf: folder.appendingPathComponent("gemini-settings.json"), encoding: .utf8)
+        }
+        func folder(_ number: Int) -> URL {
+            machine.backups.deletingLastPathComponent().appendingPathComponent("stamp-\(number)", isDirectory: true)
+        }
+
+        let first = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(first.backups?.path, machine.backups.path)
+        XCTAssertEqual(copy(in: machine.backups), mine)
+        let installed = try XCTUnwrap(machine.read(".gemini/settings.json"))
+        XCTAssertNotEqual(installed, mine)
+
+        // The second run kept its copy in the same folder, under the same
+        // name: the file as the person had it was gone.
+        let second = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard], remove: true)
+        XCTAssertEqual(second.backups?.path, folder(2).path)
+        XCTAssertEqual(copy(in: machine.backups), mine)
+        XCTAssertEqual(copy(in: folder(2)), installed)
+        XCTAssertEqual(machine.read(".gemini/settings.json"), mine)
+
+        // Whatever stands where the next folder would go is left as it is:
+        // a file, and a link to a folder somewhere else.
+        try Data("not a folder".utf8).write(to: folder(3))
+        let elsewhere = machine.file("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder(4), withDestinationURL: elsewhere)
+        let third = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(try outcome(third, .gemini, .pasteGuard).status, .changed)
+        XCTAssertEqual(third.backups?.path, folder(5).path)
+        XCTAssertEqual(copy(in: folder(5)), mine)
+        XCTAssertEqual(try String(contentsOf: folder(3), encoding: .utf8), "not a folder")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), [])
+        XCTAssertEqual(copy(in: machine.backups), mine)
+        XCTAssertEqual(copy(in: folder(2)), installed)
+
+        // Each folder is the person's alone, and so is each copy.
+        for folder in [machine.backups, folder(2), folder(5)] {
+            XCTAssertEqual(machine.mode(folder), 0o700, folder.path)
+            XCTAssertEqual(machine.mode(folder.appendingPathComponent("gemini-settings.json")), 0o600, folder.path)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["gemini-settings.json"])
+        }
     }
 
     func testASecondRunChangesNothing() throws {

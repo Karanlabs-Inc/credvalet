@@ -38,7 +38,8 @@ public struct AgentSetup: Sendable {
         /// The credvalet command the agents are told to run, as a full path.
         public var command: String
         /// A directory for copies of the files as they were. Made when
-        /// the first copy is.
+        /// the first copy is, and for one run only: if something of this
+        /// name is there already, a number is added to the name.
         public var backups: URL
         /// The full path of a program, if it is installed.
         public var locate: @Sendable (String) -> String?
@@ -150,6 +151,8 @@ public struct AgentSetup: Sendable {
         /// it was before the first change, and a file made in this run is
         /// not kept at all.
         var copied: Set<String> = []
+        /// The folder this run keeps its copies in, once it has made it.
+        var backups: URL?
     }
 
     // MARK: - The MCP server
@@ -484,20 +487,74 @@ public struct AgentSetup: Sendable {
     private func keep(_ file: URL, named name: String, run: inout Run) throws {
         guard !run.copied.contains(file.path) else { return }
         if FileManager.default.fileExists(atPath: file.path) {
-            try copy(file, named: name)
-            run.report.backups = environment.backups
+            let folder = try run.backups ?? makeBackupFolder()
+            run.backups = folder
+            run.report.backups = folder
+            try copy(file, named: name, into: folder)
         }
         run.copied.insert(file.path)
     }
 
-    private func copy(_ file: URL, named name: String) throws {
-        let manager = FileManager.default
-        try manager.createDirectory(at: environment.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let destination = environment.backups.appendingPathComponent(name)
-        if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
-        try manager.copyItem(at: file, to: destination)
-        // A settings file can hold tokens of its own.
-        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    /// How many names are tried for a folder or a copy before giving up.
+    private static let nameAttempts = 1000
+
+    private static func failure(_ code: Int32, at url: URL) -> Error {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: url.path])
+    }
+
+    /// Makes the folder for this run's copies, which no other run has.
+    ///
+    /// The folder is named for the second the run began in. Two runs in
+    /// one second, a script that sets up and removes for one, used to
+    /// share a folder, and the second wrote its copies over the first's:
+    /// the files as the person had them were gone. So the folder is made
+    /// in one step that fails if anything of that name exists, a folder,
+    /// a file or a link, and the next name is tried then.
+    private func makeBackupFolder() throws -> URL {
+        let wanted = environment.backups
+        let parent = wanted.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for attempt in 1...Self.nameAttempts {
+            let folder = attempt == 1
+                ? wanted : parent.appendingPathComponent("\(wanted.lastPathComponent)-\(attempt)", isDirectory: true)
+            if mkdir(folder.path, 0o700) == 0 {
+                // Whatever the process's mask for new files says: a
+                // settings file can hold tokens of its own.
+                guard chmod(folder.path, 0o700) == 0 else { throw Self.failure(errno, at: folder) }
+                return folder
+            }
+            guard errno == EEXIST else { throw Self.failure(errno, at: folder) }
+        }
+        throw Self.failure(EEXIST, at: wanted)
+    }
+
+    /// Copies a file into this run's folder. A copy that is there is
+    /// never written over and never removed: a second file of the same
+    /// name gets a number.
+    private func copy(_ file: URL, named name: String, into folder: URL) throws {
+        let data = try Data(contentsOf: file)
+        for attempt in 1...Self.nameAttempts {
+            let destination = folder.appendingPathComponent(attempt == 1 ? name : "\(name)-\(attempt)")
+            // Made here or not at all, and never through a link.
+            let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard descriptor >= 0 else {
+                if errno == EEXIST { continue }
+                throw Self.failure(errno, at: destination)
+            }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            do {
+                guard fchmod(descriptor, 0o600) == 0 else { throw Self.failure(errno, at: destination) }
+                try handle.write(contentsOf: data)
+                try handle.close()
+            } catch {
+                // Half a copy is worse than none. This one was made a moment ago, by this call.
+                try? handle.close()
+                unlink(destination.path)
+                throw error
+            }
+            return
+        }
+        throw Self.failure(EEXIST, at: folder.appendingPathComponent(name))
     }
 
     /// Writes a file so that at every moment it is either the old one or
