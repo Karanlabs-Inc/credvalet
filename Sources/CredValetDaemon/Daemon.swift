@@ -81,7 +81,7 @@ public final class Daemon: @unchecked Sendable {
         // A look that asks nobody, before the read that may: it says
         // whether macOS is about to bring up its password dialog.
         let keys = configuration.keyProvider
-        let personIsAsked = Vault.exists(at: paths.vaultFile) && keys.readingAsksPerson
+        let personIsAsked = Self.startAsksForPassword(paths: paths, keyProvider: keys)
         if personIsAsked { configuration.log(Self.keyPromptExplanation) }
 
         masterKey = try keys.loadOrCreate(vaultExists: Vault.exists(at: paths.vaultFile))
@@ -137,6 +137,17 @@ public final class Daemon: @unchecked Sendable {
     /// long enough that reading the file and asking the keychain is not
     /// noticed.
     public static let storageCheckInterval: TimeInterval = 30
+
+    /// True if starting a daemon on this vault now would have macOS ask
+    /// the person for their login password: there is a vault, and its
+    /// key is stored where this program is not given it without asking.
+    /// Found out without asking anybody.
+    ///
+    /// The app asks this before it starts its daemon, so that it can say
+    /// why the dialog is coming before it comes.
+    public static func startAsksForPassword(paths: CredValetPaths, keyProvider: any MasterKeyProvider) -> Bool {
+        Vault.exists(at: paths.vaultFile) && keyProvider.readingAsksPerson
+    }
 
     /// What a person should know before macOS asks them for their login
     /// password at a start: why it asks, and when not to answer.

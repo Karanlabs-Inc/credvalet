@@ -551,6 +551,24 @@ final class KeychainDaemonTests: XCTestCase {
         XCTAssertTrue(daemon.owner.outsideChanges().isEmpty)
     }
 
+    func testWhetherAStartWillAskCanBeFoundOutWithoutAsking() throws {
+        // No vault yet: a first start asks for nothing.
+        XCTAssertFalse(Daemon.startAsksForPassword(paths: paths, keyProvider: provider))
+
+        _ = try makeVault()
+        XCTAssertFalse(Daemon.startAsksForPassword(paths: paths, keyProvider: provider))
+
+        // The app looks before it starts its daemon, to say why the
+        // dialog is coming.
+        keychain.rebuilt(provider)
+        XCTAssertTrue(Daemon.startAsksForPassword(paths: paths, keyProvider: provider))
+        XCTAssertEqual(keychain.dialogs, 0, "finding out is not asking")
+
+        // A key in a file is read without anybody being asked.
+        XCTAssertFalse(
+            Daemon.startAsksForPassword(paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile)))
+    }
+
     func testAfterAlwaysAllowTheItemIsNotTouched() throws {
         _ = try makeVault()
         keychain.rebuilt(provider)
