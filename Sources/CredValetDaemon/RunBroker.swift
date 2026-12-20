@@ -119,9 +119,17 @@ final class RunBroker {
             let use: SecretUse = item.viaProxy ? .proxy : .environment
             if seen.insert(item.record.id).inserted || use == .environment {
                 uses.removeAll { $0.record.id == item.record.id && use == .environment }
-                uses.append(IntendedUse(record: item.record, use: use, request: nil))
+                var intended = IntendedUse(record: item.record, use: use, request: nil)
+                // A placeholder may be filled in on the way to a program
+                // on this machine. Whoever listens there now is named in
+                // the prompt, so that a yes to the command is a yes to
+                // them. Where nobody listens yet, or it is not clear who
+                // does, the person is asked when a request goes there.
+                if use == .proxy { intended.listening = daemon.listeners(of: item.record, requester: requester) }
+                uses.append(intended)
             }
         }
+        var approvedListeners: [(record: UUID, destination: LocalDestination)] = []
         if !uses.isEmpty {
             var details: [String] = []
             if programPath != program { details.append("program: \(programPath)") }
@@ -141,9 +149,10 @@ final class RunBroker {
             if !loaders.isEmpty {
                 details.append("note: the environment sets \(loaders.joined(separator: ", ")), which can load other code into the program")
             }
-            try daemon.authorize(
-                uses, requester: requester, operation: "run",
-                action: "run `\(commandLine)`", details: details, handedNames: handed, target: commandLine)
+            approvedListeners = try daemon.authorization(
+                for: uses, requester: requester, operation: "run",
+                action: "run `\(commandLine)`", details: details, handedNames: handed, target: commandLine
+            ).listeners
         }
 
         // A person may have taken a while to answer.
@@ -180,6 +189,7 @@ final class RunBroker {
         var proxySession: ProxySession?
         if !proxied.isEmpty, let proxy = daemon.proxy {
             let session = try proxy.openSession(bindings: proxied, requester: requester, command: commandLine)
+            for item in approvedListeners { session.approve(record: item.record, destination: item.destination) }
             for (name, value) in session.environment { environment[name] = value }
             // The secret never reaches the child, but the upstream service
             // might echo it. The proxy redacts that itself.
