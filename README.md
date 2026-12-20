@@ -340,7 +340,8 @@ Five things to know:
   first, so a server of the project that is called what one of yours is
   called gets the longer name, `mcp/search-claude`, and yours the plain
   one. The listing and the record's notes say which file the value is
-  from.
+  from. A project's file that is a link to somewhere outside the project
+  is not read and not written: you are told where it leads.
 - **Codex gets instructions.** credvalet does not write Codex's TOML file:
   it stores the key and shows the lines to change.
 - **The old key may still be around.** Claude Code keeps copies of its

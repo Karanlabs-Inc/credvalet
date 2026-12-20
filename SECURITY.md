@@ -416,6 +416,13 @@ not been proven yet.
   project's file. Such a file can still name a server and a program of
   its own choosing, as it could before. Look at what `--print` shows for
   a project you did not write.
+- A project's file is read and changed only inside the project. A
+  repository can hold `.mcp.json`, or the `.gemini` folder, as a link to
+  a file of yours somewhere else. Such a file is not read as the
+  project's and not written through the link: the command says where the
+  link leads and leaves it. A link that stays inside the project is
+  followed, and so is a link of one of your own files, such as a
+  `~/.gemini/settings.json` kept with your dotfiles.
 - No key goes through a command line. Claude Code's list is changed with
   its own command, which takes a server's whole entry as an argument, so
   a server whose entry keeps a key that cannot be moved is not changed

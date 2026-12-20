@@ -241,7 +241,19 @@ public struct ServerKeys: Sendable {
     /// - Parameter project: true for a file of the project, which may
     ///   have come with a repository.
     private func addFile(_ file: URL, agent: Agent, project: Bool = false, to listing: inout Listing) {
-        guard let data = FileManager.default.contents(atPath: file.resolvingSymlinksInPath().path) else { return }
+        var target = file.resolvingSymlinksInPath()
+        if project {
+            // Nothing there, or a link to nothing: no file to speak of.
+            guard let real = Self.real(file) else { return }
+            guard isInProject(real) else {
+                listing.notes.append(
+                    "\(shown(file)) leads out of this project through a link, to \(Printable.clean(shownReal(real), limit: 200)), "
+                    + "so its servers were not looked at: a file of the project is read and changed only inside the project.")
+                return
+            }
+            target = real
+        }
+        guard let data = FileManager.default.contents(atPath: target.path) else { return }
         guard let root = try? JSON.parse(data), root.members != nil else {
             // A file with comments in it, perhaps. Say so if it has the
             // look of holding servers at all.
@@ -257,6 +269,38 @@ public struct ServerKeys: Sendable {
             for index in found.indices { found[index].projectFile = locations.shown(file) }
         }
         listing.servers += found
+    }
+
+    /// A path with every link on the way followed, as the system has it.
+    /// Nil if it leads nowhere.
+    private static func real(_ file: URL) -> URL? {
+        guard let resolved = realpath(file.path, nil) else { return nil }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved))
+    }
+
+    /// Whether a file, with its links followed, is inside the directory
+    /// the command was started in.
+    ///
+    /// A file of the project is read as the project's and changed where
+    /// it is. A repository can hold `.mcp.json` as a link, though, and a
+    /// link can point at anything: at `~/.cursor/mcp.json`, say, which
+    /// has the same shape. Followed, the person's own file would be
+    /// listed as `.mcp.json`, its keys treated as the project's, and the
+    /// file itself rewritten, far from the project. A link that stays
+    /// inside the project is the project's own business. A file of the
+    /// person's own is theirs to link wherever they keep it.
+    private func isInProject(_ real: URL) -> Bool {
+        guard let root = Self.real(directory) else { return false }
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        return real.path.hasPrefix(prefix)
+    }
+
+    /// A path that has its links followed, the way a person writes it.
+    private func shownReal(_ real: URL) -> String {
+        guard let home = Self.real(environment.home) else { return real.path }
+        let prefix = home.path.hasSuffix("/") ? home.path : home.path + "/"
+        return real.path.hasPrefix(prefix) ? "~/" + real.path.dropFirst(prefix.count) : real.path
     }
 
     /// A file the way a person writes it, by the project if it is in it.
@@ -594,7 +638,16 @@ public struct ServerKeys: Sendable {
             return outcome(.changed, "is now started through \(Brand.cli)")
 
         case .file(let file, let key):
-            let target = file.resolvingSymlinksInPath()
+            var target = file.resolvingSymlinksInPath()
+            if server.projectFile != nil {
+                // Asked again, here where it is written: the link may be
+                // newer than the look that found the server.
+                guard let real = Self.real(file) else { return outcome(.failed, "\(shown(file)) can no longer be read") }
+                guard isInProject(real) else {
+                    return outcome(.failed, "\(shown(file)) leads out of this project through a link, and was left alone")
+                }
+                target = real
+            }
             guard let data = FileManager.default.contents(atPath: target.path), let text = String(data: data, encoding: .utf8) else {
                 return outcome(.failed, "\(shown(file)) can no longer be read")
             }

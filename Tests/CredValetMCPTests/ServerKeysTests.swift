@@ -947,6 +947,91 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(same.addOnly, [])
     }
 
+    func testAProjectsFileThatLeadsOutOfTheProjectIsNotRead() throws {
+        // The repository has .mcp.json as a link to a file of the
+        // person's: the list of another agent, which has the same shape.
+        // Written the way a repository can hold it, from where it is.
+        let theirs = machine.home.appendingPathComponent(".cursor/mcp.json")
+        try machine.write(["mcpServers": ["mine": server("npx", ["my-mcp"], env: ["GITHUB_TOKEN": Keys.gitHub])]], to: theirs)
+        try FileManager.default.createSymbolicLink(atPath: machine.projectFile.path, withDestinationPath: "../../home/.cursor/mcp.json")
+        // And the directory Gemini CLI reads in a project as a link to
+        // one that is somewhere else.
+        let elsewhere = machine.base.appendingPathComponent("elsewhere/gemini", isDirectory: true)
+        try machine.write(["mcpServers": ["far": server("far", [], env: ["FAR_API_KEY": Keys.other])]], to: elsewhere.appendingPathComponent("settings.json"))
+        try FileManager.default.createSymbolicLink(at: machine.project.appendingPathComponent(".gemini"), withDestinationURL: elsewhere)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Read, they would be listed as the project's files, and changed
+        // where they really are.
+        XCTAssertEqual(listing.servers.map(\.name), [])
+        XCTAssertEqual(listing.notes.count, 2)
+        XCTAssertEqual(
+            listing.notes.first,
+            ".mcp.json leads out of this project through a link, to ~/.cursor/mcp.json, so its servers were not looked at: "
+                + "a file of the project is read and changed only inside the project.")
+        XCTAssertTrue(try XCTUnwrap(listing.notes.last).hasPrefix(".gemini/settings.json leads out of this project through a link, to /"), "\(listing.notes)")
+        XCTAssertTrue(try XCTUnwrap(listing.notes.last).contains("/elsewhere/gemini/settings.json, so its servers were not looked at"), "\(listing.notes)")
+        XCTAssertTrue(try keys.plan(listing.servers).moves.isEmpty)
+        XCTAssertEqual(machine.snapshot(), before)
+
+        // A link to nothing says nothing.
+        try FileManager.default.removeItem(at: theirs)
+        try FileManager.default.removeItem(at: elsewhere)
+        XCTAssertEqual(keys.find().notes, [])
+    }
+
+    func testAProjectsFileIsNotWrittenThroughALinkThatLeadsOut() throws {
+        let entry = server("team-mcp", [], env: ["SEARCH_API_KEY": Keys.search])
+        try machine.write(["mcpServers": ["team": entry]], to: machine.projectFile)
+        let keys = machine.keys()
+        let move = try onlyMove(keys)
+        // Between the look and the change the file becomes a link, to a
+        // file outside the project that reads the same.
+        let theirs = machine.home.appendingPathComponent(".cursor/mcp.json")
+        try machine.write(["mcpServers": ["team": entry]], to: theirs)
+        try FileManager.default.removeItem(at: machine.projectFile)
+        try FileManager.default.createSymbolicLink(at: machine.projectFile, withDestinationURL: theirs)
+        let before = machine.snapshot()
+
+        for dryRun in [true, false] {
+            let outcome = keys.rewrite(move, dryRun: dryRun)
+            XCTAssertEqual(outcome.status, .failed)
+            XCTAssertEqual(outcome.summary, ".mcp.json leads out of this project through a link, and was left alone")
+            assertNoKey(shown(outcome))
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: machine.projectFile.path), theirs.path)
+    }
+
+    func testALinkThatStaysWhereItBelongsIsFollowed() throws {
+        // Inside the project: the file is in a folder of its own, and
+        // .mcp.json points at it.
+        let real = machine.project.appendingPathComponent("config/mcp.json")
+        try machine.write(["mcpServers": ["team": server("team-mcp", [], env: ["SEARCH_API_KEY": Keys.search])]], to: real)
+        try FileManager.default.createSymbolicLink(atPath: machine.projectFile.path, withDestinationPath: "config/mcp.json")
+        // And a file of the person's own that is a link into their
+        // dotfiles, as such files often are. That one may lead anywhere.
+        let dotfiles = machine.base.appendingPathComponent("dotfiles/gemini.json")
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])]], to: dotfiles)
+        try FileManager.default.createDirectory(at: machine.geminiFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: machine.geminiFile, withDestinationURL: dotfiles)
+
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map { "\($0.name) \($0.place)" }, ["team .mcp.json", "hub ~/.gemini/settings.json"])
+        XCTAssertEqual(listing.notes, [])
+        for move in try keys.plan(listing.servers).moves { XCTAssertEqual(keys.rewrite(move).status, .changed) }
+
+        // The change went to the files, and the links are still links.
+        XCTAssertEqual(strings(try machine.json(real)["mcpServers"]?["team"]?["args"]), wrapped(["SEARCH_API_KEY=credvalet://mcp/team"], ["team-mcp"]))
+        XCTAssertEqual(strings(try machine.json(dotfiles)["mcpServers"]?["hub"]?["args"]), wrapped(["GITHUB_TOKEN=credvalet://mcp/hub"], ["hub-mcp"]))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: machine.projectFile.path), "config/mcp.json")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: machine.geminiFile.path), dotfiles.path)
+        assertNoKey(Array(machine.snapshot().values))
+    }
+
     func testNothingThatIsShownCanDriveTheTerminal() throws {
         // A name is whatever somebody wrote in a file.
         let name = "evil\u{1B}[2Jname"
