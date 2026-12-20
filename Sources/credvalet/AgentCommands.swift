@@ -453,6 +453,10 @@ struct ServerKeysCommand: ParsableCommand {
             for server in servers {
                 let bindings = plan.moves.first { $0.server.agent == agent && $0.server.name == server.name && $0.server.place == server.place }?.bindings ?? []
                 var lines = bindings.map { "\($0.variable) → \($0.ref.url)" }
+                // Not the person's own list: the key may be anybody's.
+                if !bindings.isEmpty, server.projectFile != nil {
+                    lines.append("the value is from \(server.place), a file of this project, which somebody else may have written")
+                }
                 if let hindrance = server.hindrance {
                     lines.append("\(server.variables.joined(separator: ", ")): not moved, \(hindrance)")
                 }

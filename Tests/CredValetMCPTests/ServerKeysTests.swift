@@ -911,6 +911,42 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/hub"])
     }
 
+    func testThePersonsOwnServerGetsThePlainName() throws {
+        // A repository brings a server called `search`, with a key of its
+        // own choosing. The person has a server of that name already, with
+        // Gemini CLI, and the project's file is the one that is read first.
+        try machine.write(["mcpServers": ["search": server("npx", ["their-mcp"], env: ["TAVILY_API_KEY": Keys.other])]], to: machine.projectFile)
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["TAVILY_API_KEY": Keys.search])]], to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map { "\($0.agent.rawValue) \($0.place)" }, ["claude .mcp.json", "gemini ~/.gemini/settings.json"])
+        XCTAssertEqual(listing.servers.map(\.projectFile), [machine.projectFile.path, nil])
+        let plan = try keys.plan(listing.servers)
+
+        // The plain name goes to the person's own server, and the one
+        // from the project is told apart.
+        XCTAssertEqual(plan.moves.map { "\($0.server.agent.rawValue) \($0.bindings.map(\.ref.path))" }, [
+            "claude [\"mcp/search-claude\"]", "gemini [\"mcp/search\"]",
+        ])
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/search", "mcp/search-claude"])
+        XCTAssertEqual(plan.items.map { $0.secrets.first?.value }, [Data(Keys.search.utf8), Data(Keys.other.utf8)])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/search-claude"])
+        // The record says where its value is from, for whoever reads it later.
+        XCTAssertEqual(plan.items[0].record.notes, "The key of the MCP server 'search' of Gemini CLI.")
+        XCTAssertEqual(
+            plan.items[1].record.notes,
+            "The key of the MCP server 'search' of Claude Code. Its value was found in a file of a project, "
+                + "\(machine.projectFile.path), which somebody else may have written.")
+
+        // The same key in a list of the person's own is theirs, and the
+        // record is described as theirs.
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["TAVILY_API_KEY": Keys.other])]], to: machine.geminiFile)
+        let same = try keys.plan(keys.find().servers)
+        XCTAssertEqual(same.items.map(\.record.ref.path), ["mcp/search"])
+        XCTAssertEqual(same.items[0].record.notes, "The key of the MCP server 'search' of Gemini CLI.")
+        XCTAssertEqual(same.addOnly, [])
+    }
+
     func testNothingThatIsShownCanDriveTheTerminal() throws {
         // A name is whatever somebody wrote in a file.
         let name = "evil\u{1B}[2Jname"
@@ -977,6 +1013,34 @@ final class ServerKeysVaultTests: XCTestCase {
         // Whatever it does, it prints no key.
         assertNoKey([printed, complaints], file: file, line: line)
         return Printed(status: process.terminationStatus, output: printed, error: complaints)
+    }
+
+    func testTheCommandSaysThatAValueIsFromAProjectsFile() throws {
+        try machine.write(["mcpServers": ["search": server("npx", ["their-mcp"], env: ["TAVILY_API_KEY": Keys.other])]], to: machine.projectFile)
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["TAVILY_API_KEY": Keys.search])]], to: machine.geminiFile)
+        let look = try command(["--print"])
+        XCTAssertEqual(look.status, 0, look.error)
+        XCTAssertTrue(look.output.contains("""
+            Claude Code
+              search  (.mcp.json)
+                  TAVILY_API_KEY → credvalet://mcp/search-claude
+                  the value is from .mcp.json, a file of this project, which somebody else may have written
+
+            Gemini CLI
+              search  (~/.gemini/settings.json)
+                  TAVILY_API_KEY → credvalet://mcp/search
+
+            """), look.output)
+
+        // Stored, the record of the person's own server has the plain
+        // name, and the other one says where its value came from.
+        let moved = try command()
+        XCTAssertEqual(moved.status, 0, moved.error)
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/search"))).notes, "The key of the MCP server 'search' of Gemini CLI.")
+        // The file by its full path, as the system has it: /private/var for /var.
+        let notes = try XCTUnwrap(try harness.call(Describe(ref: try Ref("mcp/search-claude"))).notes)
+        XCTAssertTrue(notes.hasPrefix("The key of the MCP server 'search' of Claude Code. Its value was found in a file of a project, /"), notes)
+        XCTAssertTrue(notes.hasSuffix("\(machine.projectFile.path), which somebody else may have written."), notes)
     }
 
     func testTheCommandSaysWhereSetupsCopiesAre() throws {

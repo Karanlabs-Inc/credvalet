@@ -336,7 +336,11 @@ Five things to know:
 - **A file that came with a project only adds.** `.mcp.json` and a
   project's `.gemini/settings.json` may have been written by somebody
   else. A key from there becomes a new record and never replaces one
-  that exists, with `--overwrite` or without.
+  that exists, with `--overwrite` or without. Your own servers are named
+  first, so a server of the project that is called what one of yours is
+  called gets the longer name, `mcp/search-claude`, and yours the plain
+  one. The listing and the record's notes say which file the value is
+  from.
 - **Codex gets instructions.** credvalet does not write Codex's TOML file:
   it stores the key and shows the lines to change.
 - **The old key may still be around.** Claude Code keeps copies of its

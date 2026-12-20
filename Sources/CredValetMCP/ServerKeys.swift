@@ -61,10 +61,11 @@ public struct ServerKeys: Sendable {
         /// The secrets that stay in the entry: what `elsewhere` describes.
         /// Kept so that they are never shown or passed on.
         var kept: [String] = []
-        /// True if the list is a file of the project the command was
-        /// started in, such as `.mcp.json`. It may have come with a
-        /// repository, written by somebody else.
-        var projectFile = false
+        /// The file the server was found in, if that is a file of the
+        /// project the command was started in, such as `.mcp.json`: its
+        /// full path, for a person to read. Such a file may have come
+        /// with a repository, written by somebody else.
+        public internal(set) var projectFile: String?
 
         /// True if there is a key here that can be moved.
         public var movable: Bool { !variables.isEmpty && hindrance == nil }
@@ -252,7 +253,9 @@ public struct ServerKeys: Sendable {
         var found = servers(in: root["mcpServers"], agent: agent, place: shown(file)) { _ in
             .file(file, key: "mcpServers")
         }
-        for index in found.indices { found[index].projectFile = project }
+        if project {
+            for index in found.indices { found[index].projectFile = locations.shown(file) }
+        }
         listing.servers += found
     }
 
@@ -381,19 +384,29 @@ public struct ServerKeys: Sendable {
     /// The same key listed with two agents becomes one record. Two keys
     /// that would get the same name are told apart by their agent.
     ///
+    /// The servers of the person's own lists are named first, whatever
+    /// order they were found in. A file of the project is read before
+    /// some of those lists, and a repository can call its server what a
+    /// server of the person's is called. Named in the order they were
+    /// found, its key would get the plain name, `mcp/search`, and the
+    /// person's own key the one with something added to it.
+    ///
     /// A key that is only found in a file of the project is marked
-    /// (`Plan.addOnly`): it becomes a new record or nothing.
+    /// (`Plan.addOnly`): it becomes a new record or nothing. Its record
+    /// says which file the value was found in.
     ///
     /// - Parameter project: the first part of the new refs.
     public func plan(_ servers: [Server], project: String = "mcp", level: SecurityLevel? = nil) throws -> Plan {
         var items: [Add] = []
-        var moves: [Move] = []
         var taken: [Ref: String] = [:]
         var vouchedFor = Set<Ref>()
         var fromProject: [Ref] = []
+        var bindings: [Int: [Binding]] = [:]
 
-        for server in servers where server.movable {
-            var bindings: [Binding] = []
+        let movable = servers.indices.filter { servers[$0].movable }
+        let own = movable.filter { servers[$0].projectFile == nil }
+        for index in own + movable.filter({ servers[$0].projectFile != nil }) {
+            let server = servers[index]
             for variable in server.variables {
                 guard let value = server.values[variable] else { continue }
                 let definition = ServiceCatalog.definition(forEnvironmentName: variable)
@@ -412,22 +425,26 @@ public struct ServerKeys: Sendable {
                 if taken[ref] == nil {
                     taken[ref] = value
                     let isURL = SecretHeuristics.urlCarriesCredentials(value)
+                    var notes = "The key of the MCP server '\(Printable.clean(server.name, limit: 80))' of \(server.agent.displayName)."
+                    if let file = server.projectFile {
+                        notes += " Its value was found in a file of a project, \(Printable.clean(file, limit: 300)), which somebody else may have written."
+                    }
                     let draft = RecordDraft(
                         ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey), service: definition?.id,
-                        tags: ["mcp"], envName: variable, level: level,
-                        notes: "The key of the MCP server '\(Printable.clean(server.name, limit: 80))' of \(server.agent.displayName).")
+                        tags: ["mcp"], envName: variable, level: level, notes: notes)
                     items.append(Add(record: draft, secrets: [SecretInput(value: Data(value.utf8))]))
                 }
-                bindings.append(Binding(variable: variable, ref: ref))
+                bindings[index, default: []].append(Binding(variable: variable, ref: ref))
                 // The same key in a list of the person's own is theirs.
-                if server.projectFile {
+                if server.projectFile != nil {
                     if !fromProject.contains(ref) { fromProject.append(ref) }
                 } else {
                     vouchedFor.insert(ref)
                 }
             }
-            moves.append(Move(server: server, bindings: bindings))
         }
+        // The servers are changed in the order they were listed in.
+        let moves = movable.map { Move(server: servers[$0], bindings: bindings[$0] ?? []) }
         return Plan(items: items, moves: moves, addOnly: fromProject.filter { !vouchedFor.contains($0) })
     }
 

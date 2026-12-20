@@ -409,9 +409,13 @@ not been proven yet.
   `.gemini/settings.json`, may have been written by somebody else. A key
   from there can become a new record. It never replaces a record that
   exists, with `--overwrite` or without: the daemon refuses, not the
-  command. Such a file can still name a server and a program of its own
-  choosing, as it could before. Look at what `--print` shows for a
-  project you did not write.
+  command. Nor does it take the name a record of yours would get: the
+  servers of your own lists are named first, and a server of the project
+  with the same name is told apart (`mcp/search-claude`). What is listed,
+  and the notes of the record, say that the value was found in the
+  project's file. Such a file can still name a server and a program of
+  its own choosing, as it could before. Look at what `--print` shows for
+  a project you did not write.
 - No key goes through a command line. Claude Code's list is changed with
   its own command, which takes a server's whole entry as an argument, so
   a server whose entry keeps a key that cannot be moved is not changed
