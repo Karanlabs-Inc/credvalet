@@ -41,8 +41,9 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
-        let timeout = self.runtime.configuration.clientIdleTimeout
-        guard timeout > 0 else { return }
+        let configuration = self.runtime.configuration
+        let limits = [configuration.firstRequestTimeout, configuration.clientIdleTimeout].filter { $0 > 0 }
+        guard let timeout = limits.min() else { return }
         self.firstRequestTimer = context.eventLoop.assumeIsolated().scheduleTask(in: TimeAmount(seconds: timeout)) {
             [weak self] in
             guard let self, case .waiting = self.state else { return }

@@ -395,6 +395,17 @@ final class VaultOperationTests: XCTestCase {
         XCTAssertEqual(tampered.firstBadLine, 2)
     }
 
+    /// A program the system starts may have 256 descriptors open. That
+    /// is less than the connections the daemon agrees to hold.
+    func testTheDaemonGivesItselfRoomForItsConnections() throws {
+        var limit = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_NOFILE, &limit), 0)
+        XCTAssertGreaterThanOrEqual(limit.rlim_cur, min(limit.rlim_max, Daemon.wantedDescriptors))
+        // Two for each client of the proxy, one for each of the socket,
+        // and what the daemon keeps open for itself.
+        XCTAssertGreaterThan(Daemon.wantedDescriptors, rlim_t(2 * 256 + 128 + 64))
+    }
+
     func testOnlyOneDaemonServesAVault() throws {
         let second = try Daemon(configuration: DaemonConfiguration(
             paths: harness.paths, keyProvider: FileKeyProvider(file: harness.paths.keyFile),

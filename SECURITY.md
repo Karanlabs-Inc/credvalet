@@ -359,10 +359,13 @@ not been proven yet.
 - The audit log holds no secrets. It does hold record names, hosts, paths
   and command lines, and any program running as you can read the file.
 - A program running as you can get in the daemon's way. It can keep
-  prompts waiting, hold connections to the proxy open, or stop the
-  daemon, which the system then starts again. None of this gives a secret
-  away. Rate limits count requests made at the same moment correctly, and
-  descriptors sent to the daemon's sockets are closed.
+  prompts waiting, take the proxy's places for connections for as long as
+  it keeps making new ones, or stop the daemon, which the system then
+  starts again. None of this gives a secret away, and none of it leaves
+  the daemon unable to write its log: the proxy holds a limited number of
+  connections and closes one that sends no request within half a minute,
+  descriptors sent to the daemon's sockets are closed, and requests made
+  at the same moment do not all fit under a rate limit.
 - A name that is closed to agents is still a name. An agent that tries to
   add a record under it is told that one exists.
 

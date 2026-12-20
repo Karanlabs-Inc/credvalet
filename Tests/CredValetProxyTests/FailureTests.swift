@@ -130,6 +130,42 @@ final class FailureTests: ProxyTestCase {
         XCTAssertTrue(eventually { self.origin.closedConnections == 1 }, "the origin connection goes with the client")
     }
 
+    /// Any program on the machine can connect to the port. Connections
+    /// that say nothing must not be able to use up what the process may
+    /// have open.
+    func testConnectionsBeyondTheLimitAreClosedAndSilentOnesDoNotStay() async throws {
+        try await self.restartProxy {
+            $0.maximumClientConnections = 3
+            $0.firstRequestTimeout = 0.5
+        }
+        let plain = try TestOrigin(group: self.group, tls: nil)
+        defer { plain.stop() }
+        let authority = "localhost:\(plain.port)"
+        let request = "GET http://\(authority)/hello HTTP/1.1\r\nHost: \(authority)\r\nConnection: close\r\n\r\n"
+
+        // Three that say nothing take every place.
+        var silent: [RawClient]? = try (0..<3).map { _ in try RawClient(port: self.proxyPort, readTimeout: 10) }
+        // Connecting is answered by the system, so the fourth gets in
+        // that far, and is closed without an answer.
+        XCTAssertTrue(eventually {
+            guard let extra = try? RawClient(port: self.proxyPort, readTimeout: 2) else { return false }
+            extra.send(request)
+            return extra.readToEnd().isEmpty
+        })
+
+        // The silent ones are closed when their time is up, and there is
+        // room again.
+        let started = Date()
+        for client in silent ?? [] { XCTAssertEqual(client.readToEnd(), "") }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        silent = nil
+        XCTAssertTrue(eventually {
+            guard let client = try? RawClient(port: self.proxyPort, readTimeout: 5) else { return false }
+            client.send(request)
+            return client.readToEnd().hasSuffix("hello from the origin\n")
+        })
+    }
+
     func testAnIdleClientConnectionIsClosed() async throws {
         try await self.restartProxy { $0.clientIdleTimeout = 0.3 }
         let plain = try TestOrigin(group: self.group, tls: nil)

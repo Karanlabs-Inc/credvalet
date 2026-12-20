@@ -36,6 +36,20 @@ public struct ProxyConfiguration: Sendable {
     /// may take to decide: a decision can wait for a person.
     public var clientIdleTimeout: TimeInterval = 300
 
+    /// Seconds a new connection has to send its first request. Any program
+    /// on the machine can connect to the proxy's port, and a connection
+    /// that says nothing costs a descriptor all the same, so this is much
+    /// shorter than the wait between two requests. The shorter of the two
+    /// applies. Zero or less leaves it to ``clientIdleTimeout``.
+    public var firstRequestTimeout: TimeInterval = 30
+
+    /// The most client connections held at once. One that arrives beyond
+    /// that is closed at once. The proxy lives in a process that also
+    /// keeps a vault and a log, and those must not run out of descriptors
+    /// because somebody opened connections here. Zero or less turns the
+    /// limit off.
+    public var maximumClientConnections: Int = 256
+
     /// What a value is replaced with where the policy asked for it to be
     /// taken out of a response. A host that takes values out of other
     /// output as well sets its own marker here, so that whoever reads the
@@ -80,4 +94,8 @@ public enum ProxyError: Error, Sendable, Equatable {
     /// An entry of ``ProxyConfiguration/additionalTrustRootsPEM`` holds no
     /// certificate.
     case invalidTrustRoot
+    /// A connection arrived while
+    /// ``ProxyConfiguration/maximumClientConnections`` were open. It is
+    /// closed, and nobody is told.
+    case tooManyConnections
 }

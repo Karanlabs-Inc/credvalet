@@ -115,7 +115,29 @@ public final class Daemon: @unchecked Sendable {
     }
 
     /// Starts serving. Fails if another daemon already serves this vault.
+    /// What the daemon wants to be able to have open at once.
+    static let wantedDescriptors: rlim_t = 4096
+
+    /// Raises the number of descriptors this process may have open, as
+    /// far as the system lets it.
+    ///
+    /// A program the system starts may have 256 by default. The daemon
+    /// holds a vault, a log, two sockets and a proxy, and each client of
+    /// the proxy takes two. With 256, a few hundred idle connections to
+    /// the proxy's port, which any program on the machine can open, would
+    /// leave nothing for the log, and a use that cannot be recorded is
+    /// refused. The limits on connections stand below this.
+    static func raiseDescriptorLimit() {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
+        let wanted = min(limit.rlim_max, wantedDescriptors)
+        guard limit.rlim_cur < wanted else { return }
+        limit.rlim_cur = wanted
+        _ = setrlimit(RLIMIT_NOFILE, &limit)
+    }
+
     public func start() throws {
+        Self.raiseDescriptorLimit()
         lifecycle.lock()
         defer { lifecycle.unlock() }
         guard server == nil else { return }

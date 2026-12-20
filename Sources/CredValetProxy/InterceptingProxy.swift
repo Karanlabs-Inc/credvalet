@@ -4,6 +4,30 @@ import NIOHTTP1
 import NIOPosix
 import NIOSSL
 
+/// Counts the client connections that are open, up to a limit.
+final class ConnectionCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var open = 0
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    /// Takes a place. False if every place is taken.
+    func enter() -> Bool {
+        self.lock.withLock {
+            guard self.limit <= 0 || self.open < self.limit else { return false }
+            self.open += 1
+            return true
+        }
+    }
+
+    func leave() {
+        self.lock.withLock { self.open -= 1 }
+    }
+}
+
 /// A forward proxy for the commands started by `credvalet run`.
 ///
 /// It listens on the loopback interface. A `CONNECT` is tunnelled, intercepted
@@ -70,13 +94,21 @@ public final class InterceptingProxy: @unchecked Sendable {
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: min(4, max(1, System.coreCount)))
+        let connections = ConnectionCount(limit: self.configuration.maximumClientConnections)
         do {
             let server = try await ServerBootstrap(group: group)
                 .serverChannelOption(.backlog, value: 256)
                 .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
                 .childChannelOption(.tcpOption(.tcp_nodelay), value: 1)
                 .childChannelInitializer { channel in
-                    channel.eventLoop.makeCompletedFuture {
+                    // One more than the limit is closed here, before it
+                    // gets a pipeline: an initializer that fails closes
+                    // its channel.
+                    guard connections.enter() else {
+                        return channel.eventLoop.makeFailedFuture(ProxyError.tooManyConnections)
+                    }
+                    channel.closeFuture.whenComplete { _ in connections.leave() }
+                    return channel.eventLoop.makeCompletedFuture {
                         let decoder = ByteToMessageHandler(
                             HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes),
                             maximumBufferSize: Self.maximumRequestBufferSize
