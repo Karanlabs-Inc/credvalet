@@ -46,6 +46,12 @@ public struct Redactor: Sendable {
     /// a second secret may begin in them and end in the next chunk.
     private var covered = 0
 
+    /// How many stretches of the stream have been replaced by the marker
+    /// so far. Taking a value out says nothing to whoever has to know
+    /// that it was there: a service that sends a secret back is worth
+    /// writing down, and this is how the caller finds out.
+    public private(set) var replacements = 0
+
     public init(secrets: [Data]) {
         var seen = Set<[UInt8]>()
         var patterns: [[UInt8]] = []
@@ -95,17 +101,32 @@ public struct Redactor: Sendable {
 
     /// Redacts a complete buffer in one go.
     public func redacting(_ data: Data) -> Data {
-        var copy = self
-        copy.pending = []
-        copy.covered = 0
-        var output = copy.process(data)
-        output.append(copy.finish())
-        return output
+        var replaced = 0
+        return redacting(data, replaced: &replaced)
     }
 
     /// Redacts a complete string.
     public func redacting(_ text: String) -> String {
         String(decoding: redacting(Data(text.utf8)), as: UTF8.self)
+    }
+
+    /// Redacts a complete buffer in one go, and adds the number of
+    /// stretches that were replaced in it to `replaced`.
+    public func redacting(_ data: Data, replaced: inout Int) -> Data {
+        var copy = self
+        copy.pending = []
+        copy.covered = 0
+        copy.replacements = 0
+        var output = copy.process(data)
+        output.append(copy.finish())
+        replaced += copy.replacements
+        return output
+    }
+
+    /// Redacts a complete string, and adds the number of stretches that
+    /// were replaced in it to `replaced`.
+    public func redacting(_ text: String, replaced: inout Int) -> String {
+        String(decoding: redacting(Data(text.utf8), replaced: &replaced), as: UTF8.self)
     }
 
     /// Writes out what can be decided and keeps the rest.
@@ -163,6 +184,7 @@ public struct Redactor: Sendable {
                     if index >= matchedUntil {
                         output.append(contentsOf: bytes[matchedUntil..<index])
                         output.append(contentsOf: Self.marker)
+                        replacements += 1
                     }
                     matchedUntil = max(matchedUntil, index + matched)
                 }
