@@ -8,7 +8,7 @@ Keep your API keys, tokens, SSH keys, and server details in one encrypted vault 
 
 > **Status: early (v0.1, macOS, built from source).** Nobody outside the project has audited it yet, and there is no signed/notarized release yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
 
-<img src="docs/images/approval-panel.png" width="540" alt="CredValet asks: claude-code wants to run npm run deploy with the record myapp/stripe. The buttons are Deny, Allow once and Allow for 4 hours.">
+<img src="docs/images/records.png" width="760" alt="The Records page: records listed under their projects, and the details of myapp/stripe with its hosts, its level and buttons to reveal, copy and replace the value.">
 
 ## How it works
 
@@ -86,9 +86,9 @@ credvalet sits between traditional password managers and the new wave of AI-agen
 CredValet lives in your macOS menu bar with System, Light, and Dark modes, a `⌃⌥⌘K` Quick Search palette (`⏎` copies secret for 30s, `⇧⏎` copies `credvalet://` ref, `⌘⏎` opens record), one-click **Revoke All**, and Touch ID confirmation for every vault change.
 
 <p>
-  <img src="docs/images/records.png" width="540" alt="The Records page: records listed under their projects, and the details of myapp/stripe with its hosts, its level and buttons to reveal, copy and replace the value.">
+  <img src="docs/images/approval-panel.png" width="420" alt="CredValet asks: claude-code wants to run npm run deploy with the record myapp/stripe. The buttons are Deny, Allow once and Allow for 4 hours.">
   &nbsp;
-  <img src="docs/images/quick-access.png" width="285" alt="The panel under the menu bar: a search field, active approval banner with Revoke All, Recently Used, and All Records.">
+  <img src="docs/images/quick-access.png" width="292" alt="The panel under the menu bar: a search field, active approval banner with Revoke All, Recently Used, and All Records.">
 </p>
 
 ## Install
