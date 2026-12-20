@@ -552,4 +552,65 @@ final class AddRecordFormTests: XCTestCase {
             XCTAssertTrue(vault.owner.records().isEmpty)
         }
     }
+
+    // MARK: A value that could be guessed
+
+    func testAShortValueThatWillBeSentInRequestsGetsANote() {
+        // "myapp/stripe" fills in Stripe's hosts: the key goes out in requests.
+        var form = form("myapp/stripe", value: "hunter2")
+        XCTAssertEqual(form.guessableNote, GuessableValue.note)
+        // The note is advice. The form is as ready to be saved as before.
+        XCTAssertNil(problem(form))
+
+        form.value = TestVault.madeUpSecret()
+        XCTAssertNil(form.guessableNote)
+
+        form.value = ""
+        XCTAssertNil(form.guessableNote, "nothing typed yet is nothing to remark on")
+    }
+
+    func testAValueThatIsNotSentAnywhereGetsNoNote() {
+        // No hosts: the value is only handed to programs, which hold it.
+        var form = form("myapp/thing", value: "hunter2")
+        XCTAssertEqual(form.hosts, "")
+        XCTAssertNil(form.guessableNote)
+
+        form.edit(\.hosts, to: "api.example.com")
+        XCTAssertEqual(form.guessableNote, GuessableValue.note)
+
+        // A kind that is never sent in a request, whatever the hosts field holds.
+        form.choose(kind: .recoveryCodes)
+        XCTAssertNil(form.guessableNote)
+    }
+
+    func testAValueTheFormNeverSeesGetsNoNote() {
+        var form = form("myapp/stripe", value: "hunter2")
+        form.choose(source: .clipboard)
+        XCTAssertNil(form.guessableNote)
+    }
+
+    func testReplacingAValueSaysTheSame() throws {
+        let sent = RecordInfo(Record(
+            ref: try Ref("myapp/stripe"), kind: .apiKey, hosts: [try HostPattern("api.stripe.com")]))
+        XCTAssertEqual(GuessableNote.text(typed: "hunter2", replacingIn: sent), GuessableValue.note)
+        XCTAssertEqual(GuessableNote.text(typed: " hunter2 \n", replacingIn: sent), GuessableValue.note)
+        XCTAssertNil(GuessableNote.text(typed: TestVault.madeUpSecret(), replacingIn: sent))
+        XCTAssertNil(GuessableNote.text(typed: "", replacingIn: sent))
+
+        let kept = RecordInfo(Record(ref: try Ref("myapp/thing"), kind: .apiKey))
+        XCTAssertNil(GuessableNote.text(typed: "hunter2", replacingIn: kept))
+    }
+
+    func testAValueTypedAtARequestersPromptIsLookedAtInThePanel() throws {
+        let requester = Requester(label: "claude-code", isAgent: true, processID: 7, rootProcessID: 7)
+        let sent = SecretPrompt(
+            requester: requester, ref: try Ref("myapp/stripe"), field: "key",
+            details: ["its secret may be sent to: api.stripe.com"], sentInRequests: true)
+        XCTAssertEqual(GuessableNote.text(typed: "hunter2", for: sent), GuessableValue.note)
+        XCTAssertNil(GuessableNote.text(typed: TestVault.madeUpSecret(), for: sent))
+        XCTAssertNil(GuessableNote.text(typed: "", for: sent))
+
+        let kept = SecretPrompt(requester: requester, ref: try Ref("myapp/thing"), field: "key", details: [])
+        XCTAssertNil(GuessableNote.text(typed: "hunter2", for: kept))
+    }
 }

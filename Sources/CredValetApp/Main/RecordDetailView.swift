@@ -791,6 +791,8 @@ struct ReplaceSecretSheet: View {
                         .font(.system(size: 13, design: .monospaced))
                         .onSubmit(save)
                 }
+                // A note, and no more: saving goes on as before.
+                ProblemText(message: GuessableNote.text(typed: text, replacingIn: record))
 
                 if datesTheRecord {
                     VStack(alignment: .leading, spacing: 5) {

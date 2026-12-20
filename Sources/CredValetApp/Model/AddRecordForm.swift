@@ -149,6 +149,16 @@ struct AddRecordForm: Equatable {
         valueSource != .generateSSHKey && kind.isSentInRequests
     }
 
+    /// What the form says about the value being typed, if it could be
+    /// found by trying and the record sends it in requests. Nothing for a
+    /// value taken from the clipboard: the form never sees that one.
+    var guessableNote: String? {
+        guard valueSource == .typed else { return nil }
+        return GuessableNote.text(
+            typed: value,
+            sentInRequests: isSentInRequests && !hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     /// What the empty field for hosts shows. For a service where every
     /// customer has a host of their own, the shape of that host: the
     /// catalog cannot fill it in, and a key without it is not sent
