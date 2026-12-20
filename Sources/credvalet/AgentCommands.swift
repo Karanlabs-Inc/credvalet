@@ -313,8 +313,10 @@ struct ServerKeysCommand: ParsableCommand {
             It is not kept from the server itself. A key in a header of a remote \
             server, or in a server's arguments, cannot be moved this way and is pointed out.
 
-            The old key may still be in copies the agent keeps of its own file and in \
-            the history of a project's repository. Replace a key that others could have read.
+            The old key may still be in copies the agent keeps of its own file, in the \
+            copies `\(Brand.cli) setup` made of a file before it changed it, and in the \
+            history of a project's repository. The copies are named and not deleted. \
+            Replace a key that others could have read.
             """)
 
     @Argument(help: "The agents to look at: \(ServerKeys.agents.map(\.label).joined(separator: ", ")). All of them, if none is named.")
@@ -423,6 +425,20 @@ struct ServerKeysCommand: ParsableCommand {
                     \(keys.display(copies[0].deletingLastPathComponent())) may still hold the old keys. Delete them once the servers work.
                     """)
             }
+            // credvalet's own copies, from `setup`. They are named and
+            // left where they are: the person's way back.
+            for kept in report.copies {
+                let several = kept.copies.count > 1
+                print("""
+                    `\(Brand.cli) setup` copied \(Printable.clean(kept.file, limit: 200)) before it changed it, and \
+                    \(several ? "these copies still hold" : "this copy still holds") a key that was moved:
+                    """)
+                for copy in kept.copies { print("    " + Printable.clean(keys.display(copy), limit: 400)) }
+                print("""
+                    \(several ? "They are plain files" : "It is a plain file"), kept so that you can go back. \
+                    Delete \(several ? "them" : "it") once the servers work.
+                    """)
+            }
             print("A key that was in a file others could read, or in a repository's history, is worth replacing.")
         }
         if failed { throw ExitCode(1) }
@@ -437,6 +453,10 @@ struct ServerKeysCommand: ParsableCommand {
             for server in servers {
                 let bindings = plan.moves.first { $0.server.agent == agent && $0.server.name == server.name && $0.server.place == server.place }?.bindings ?? []
                 var lines = bindings.map { "\($0.variable) → \($0.ref.url)" }
+                // Not the person's own list: the key may be anybody's.
+                if !bindings.isEmpty, server.projectFile != nil {
+                    lines.append("the value is from \(server.place), a file of this project, which somebody else may have written")
+                }
                 if let hindrance = server.hindrance {
                     lines.append("\(server.variables.joined(separator: ", ")): not moved, \(hindrance)")
                 }

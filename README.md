@@ -329,16 +329,27 @@ Five things to know:
   credvalet to start, and such a key is pointed out and left alone. A
   server of Claude Code that has such a key next to one that could be
   moved is left alone altogether: its list is changed through Claude's
-  own command, and no key may be on a command line.
-- **A file that came with a project only adds.** `.mcp.json` and a
-  project's `.gemini/settings.json` may have been written by somebody
-  else. A key from there becomes a new record and never replaces one
-  that exists, with `--overwrite` or without.
+  own command, and no key may be on a command line. A server with a
+  variable that is already written as a `credvalet://` reference is left
+  alone too, and the reference is shown: started through `credvalet run`
+  it would become a binding, to a record the file chose.
+- **A file that came with a project only adds.** `.mcp.json`, a
+  project's `.gemini/settings.json` and a project's `.codex/config.toml`
+  may have been written by somebody else. A key from there becomes a
+  new record and never replaces one that exists, with `--overwrite` or
+  without. Your own servers are named first, so a server of the project
+  that is called what one of yours is called gets the longer name,
+  `mcp/search-claude`, and yours the plain one. The listing and the
+  record's notes say which file the value is from. A project's file
+  that is a link to somewhere outside the project is not read and not
+  written: you are told where it leads.
 - **Codex gets instructions.** credvalet does not write Codex's TOML file:
   it stores the key and shows the lines to change.
 - **The old key may still be around.** Claude Code keeps copies of its
-  file, and a project's `.mcp.json` has a history in its repository.
-  Replace a key that others could have read.
+  file, `credvalet setup` copied each file before it changed it, and a
+  project's `.mcp.json` has a history in its repository. The command
+  names the copies of its own that still hold a key it moved, and deletes
+  none. Replace a key that others could have read.
 
 ## The app
 

@@ -36,6 +36,32 @@ enum JSON: Equatable, Sendable {
         return members.first(where: { $0.key == key })?.value
     }
 
+    /// How many members have this name, if the value is an object.
+    ///
+    /// JSON lets a name stand twice in one object and does not say which
+    /// of the two counts. The subscript takes the first, and most
+    /// programs take the last. Whoever is about to act on a member, or
+    /// to change it, asks here first whether there is only one.
+    func count(of key: String) -> Int {
+        (members ?? []).reduce(0) { $0 + ($1.key == key ? 1 : 0) }
+    }
+
+    /// The first name that more than one member of an object has, in
+    /// this value or in anything inside it. Nil if every name is there
+    /// once.
+    var repeatedName: String? {
+        switch self {
+        case .null, .bool, .number, .string:
+            return nil
+        case .array(let values):
+            return values.lazy.compactMap(\.repeatedName).first
+        case .object(let members):
+            var seen = Set<String>()
+            for member in members where !seen.insert(member.key).inserted { return member.key }
+            return members.lazy.compactMap(\.value.repeatedName).first
+        }
+    }
+
     var string: String? {
         if case .string(let value) = self { return value }
         return nil
@@ -249,8 +275,15 @@ struct JSONNode: Equatable {
         return nil
     }
 
+    /// The first member with this name. See `count(of:)`.
     func entry(_ key: String) -> Entry? {
         entries?.first(where: { $0.key == key })
+    }
+
+    /// How many members have this name, if the value is an object. More
+    /// than one, and `entry` is not the one every program reads.
+    func count(of key: String) -> Int {
+        (entries ?? []).reduce(0) { $0 + ($1.key == key ? 1 : 0) }
     }
 }
 

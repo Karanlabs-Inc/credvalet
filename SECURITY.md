@@ -398,26 +398,69 @@ not been proven yet.
   so does its copy.
 - `credvalet mcp-keys` takes a key out of the file an agent lists its MCP
   servers in. It does not take it out of the past: Claude Code keeps
-  copies of its file, a project's `.mcp.json` has a history in its
-  repository, and a key that sat in plain text may have been read already.
-  Replace such a key. The command says where copies may be, and does not
-  delete them.
+  copies of its file, `credvalet setup` kept a copy of each file it
+  changed (Gemini CLI's settings among them, which is where its servers'
+  keys are), a project's `.mcp.json` has a history in its repository, and
+  a key that sat in plain text may have been read already. Replace such a
+  key. The command says where copies may be: for Claude Code their
+  folder, and for credvalet's own each copy in `backups` that still holds
+  a key it moved. It does not delete them.
 - It finds a key by the name of its variable and by the formats it knows.
   A key with a plain name and an unknown shape is not found. A key in a
   header of a remote server or in a server's arguments is pointed out and
   left where it is, and Codex's file is not written: you get the lines to
   change.
-- A file that came with a project, `.mcp.json` or a project's
-  `.gemini/settings.json`, may have been written by somebody else. A key
-  from there can become a new record. It never replaces a record that
-  exists, with `--overwrite` or without: the daemon refuses, not the
-  command. Such a file can still name a server and a program of its own
-  choosing, as it could before. Look at what `--print` shows for a
-  project you did not write.
+- JSON lets a name stand twice in one object and does not say which of
+  the two counts: most programs read the last, credvalet's reader the
+  first. A file in which `mcpServers` is there twice is not looked at,
+  and a server whose name is there twice is pointed out and not changed,
+  when the file is read and again when it is written. So is a server
+  with a name twice inside its entry: two `env` blocks, or one variable
+  twice. Otherwise a key could be moved out of an entry the agent never
+  reads, with the server reported as changed, or the key the server was
+  really given could be taken out of the file and kept nowhere.
+- A variable of a server that is written as a `credvalet://` reference is
+  text for as long as the agent starts the server itself. `credvalet run`
+  reads every such variable as a binding. So a server that has one is not
+  moved: the command names the variable and the reference and leaves the
+  entry as it is. Otherwise a file, one that came with a repository for
+  instance, could have a record of yours handed to its server by putting
+  the record's name next to a made-up key.
+- A file that came with a project, `.mcp.json`, a project's
+  `.gemini/settings.json` or a project's `.codex/config.toml`, may have
+  been written by somebody else. A key from there can become a new
+  record. It never replaces a record that exists, with `--overwrite` or
+  without: the daemon refuses, not the command. Nor does it take the
+  name a record of yours would get: the
+  servers of your own lists are named first, and a server of the project
+  with the same name is told apart (`mcp/search-claude`). What is listed,
+  and the notes of the record, say that the value was found in the
+  project's file. Such a file can still name a server and a program of
+  its own choosing, as it could before. Look at what `--print` shows for
+  a project you did not write.
+- Codex's list (`codex mcp list --json`) is the sum of your own
+  `config.toml` and, in a project you told Codex to trust, of every
+  `.codex/config.toml` from the project's root down, and it does not say
+  which server is from where. So credvalet asks Codex twice: where the
+  command was started, and from `/`, where only your own file counts. A
+  server that is not in the second list, or is not the same there, is
+  treated as the project's. If the second list cannot be read, Codex's
+  servers are not looked at.
+- A project's file is read and changed only inside the project. A
+  repository can hold `.mcp.json`, or the `.gemini` folder, as a link to
+  a file of yours somewhere else. Such a file is not read as the
+  project's and not written through the link: the command says where the
+  link leads and leaves it. A link that stays inside the project is
+  followed, and so is a link of one of your own files, such as a
+  `~/.gemini/settings.json` kept with your dotfiles.
 - No key goes through a command line. Claude Code's list is changed with
   its own command, which takes a server's whole entry as an argument, so
   a server whose entry keeps a key that cannot be moved is not changed
-  at all.
+  at all. A second copy of a key that is being moved counts as one: the
+  value of each variable is looked for in the rest of the entry, in
+  whatever shape, and the entry is searched for it once more before it
+  is handed to the command. In a settings file, which is changed in
+  place, such a copy is pointed out and stays.
 - The server list is the agent's file. An agent can put the old command
   back, though not the key: that is in the vault.
 - The paste guard catches a key pasted by mistake, in the formats it

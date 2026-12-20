@@ -33,6 +33,7 @@ private final class KeyMachine: @unchecked Sendable {
     private var ran: [[String]] = []
     private var programs: Set<String> = ["claude", "codex", "gemini"]
     private var codexList: String?
+    private var codexOwnList: String?
     private var refused: Set<String> = []
 
     init() throws {
@@ -50,28 +51,50 @@ private final class KeyMachine: @unchecked Sendable {
     }
 
     func keys(command: String = "/opt/credvalet/bin/credvalet") -> ServerKeys {
-        ServerKeys(
-            environment: AgentSetup.Environment(
-                home: home, variables: [:], command: command, backups: base.appendingPathComponent("backups"),
-                locate: { [self] name in lock.withLock { programs.contains(name) ? "/fake/bin/\(name)" : nil } },
-                run: { [self] in run($0) }),
-            directory: project)
+        ServerKeys(environment: environment(command: command), directory: project)
+    }
+
+    /// Where `credvalet setup` keeps its copies: a folder for each run, in
+    /// `backups` of the vault's folder.
+    var backups: URL { base.appendingPathComponent("vault/backups", isDirectory: true) }
+
+    /// The machine as `credvalet setup` and `credvalet mcp-keys` see it.
+    ///
+    /// - Parameter run: the name of this run's folder of copies.
+    func environment(command: String = "/opt/credvalet/bin/credvalet", run stamp: String = "2026-12-20T03-00-00Z") -> AgentSetup.Environment {
+        AgentSetup.Environment(
+            home: home, variables: [:], command: command, backups: backups.appendingPathComponent(stamp, isDirectory: true),
+            locate: { [self] name in lock.withLock { programs.contains(name) ? "/fake/bin/\(name)" : nil } },
+            run: { [self] in run($0) })
     }
 
     /// Every command run so far, by the program's name.
     var commands: [[String]] { lock.withLock { ran } }
 
+    /// Codex asked for its list: where the command was started, and
+    /// then from a directory that is no project's.
+    static let asked = [["codex", "mcp", "list", "--json"], ["sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh", "/", "/fake/bin/codex", "mcp", "list", "--json"]]
+
     /// The commands that could change something: all but Codex being
     /// asked for its list.
-    var changes: [[String]] { commands.filter { $0 != ["codex", "mcp", "list", "--json"] } }
+    var changes: [[String]] { commands.filter { !Self.asked.contains($0) } }
 
     func install(_ names: Set<String>) { lock.withLock { programs = names } }
 
-    /// Makes one of Claude Code's commands fail from now on: `remove` or `add-json`.
+    /// Makes one of Claude Code's commands fail from now on, `remove` or
+    /// `add-json`, or with `away` Codex asked from another directory.
     func refuse(_ verb: String) { lock.withLock { _ = refused.insert(verb) } }
 
     /// What `codex mcp list --json` prints.
-    func codex(lists servers: JSON) { lock.withLock { codexList = servers.serialized(.pretty(indent: "", unit: "  ")) } }
+    ///
+    /// - Parameter own: what it prints away from the project, where only
+    ///   the person's own `config.toml` counts. The same, if nil.
+    func codex(lists servers: JSON, ofItsOwn own: JSON? = nil) {
+        lock.withLock {
+            codexList = servers.serialized(.pretty(indent: "", unit: "  "))
+            codexOwnList = own?.serialized(.pretty(indent: "", unit: "  "))
+        }
+    }
 
     // MARK: Files
 
@@ -131,13 +154,17 @@ private final class KeyMachine: @unchecked Sendable {
     private func run(_ arguments: [String]) -> AgentSetup.CommandResult {
         let program = (arguments[0] as NSString).lastPathComponent
         let rest = Array(arguments.dropFirst())
-        let (list, refused) = lock.withLock { () -> (String?, Set<String>) in
+        let (list, own, refused) = lock.withLock { () -> (String?, String?, Set<String>) in
             ran.append([program] + rest)
-            return (codexList, self.refused)
+            return (codexList, codexOwnList, self.refused)
         }
         switch program {
         case "codex" where rest == ["mcp", "list", "--json"]:
             return AgentSetup.CommandResult(status: 0, output: (list ?? "[]") + "\n")
+        case "sh" where [program] + rest == Self.asked[1]:
+            // Started somewhere else, Codex reads no project's file.
+            guard !refused.contains("away") else { return AgentSetup.CommandResult(status: 1, output: "cd: /: Not permitted\n") }
+            return AgentSetup.CommandResult(status: 0, output: (own ?? list ?? "[]") + "\n")
         case "claude" where rest.count >= 5 && rest[0] == "mcp" && rest[2] == "--scope":
             let verb = rest[1], scope = rest[3], name = rest[4]
             guard !refused.contains(verb) else {
@@ -254,7 +281,7 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertTrue(listing.servers.allSatisfy(\.movable))
         XCTAssertEqual(listing.notes, [])
         // Looking changes nothing and asks only Codex, whose list is its own.
-        XCTAssertEqual(machine.commands, [["codex", "mcp", "list", "--json"]])
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
     }
 
     func testOnlyTheNamedAgentsAreLookedAt() throws {
@@ -531,7 +558,7 @@ final class ServerKeysTests: XCTestCase {
         assertNoKey(report.outcomes.flatMap(shown))
 
         XCTAssertEqual(machine.snapshot(), before)
-        XCTAssertEqual(machine.commands, [["codex", "mcp", "list", "--json"]])
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
     }
 
     func testCodexIsShownWhatToChange() throws {
@@ -545,7 +572,7 @@ final class ServerKeysTests: XCTestCase {
             "args = [\"run\", \"--no-manifest\", \"--mode\", \"environment\", \"-e\", \"SEARCH_API_KEY=credvalet://mcp/search\", \"--\", \"npx\", \"-y\", \"search-mcp\"]",
             "and take SEARCH_API_KEY out of its env",
         ])
-        XCTAssertEqual(machine.commands, [["codex", "mcp", "list", "--json"]])
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
     }
 
     func testTheWayAServerGetsItsKeyCanBeChosen() throws {
@@ -689,6 +716,88 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(machine.changes, [])
     }
 
+    func testAMovedValueThatIsInTheEntryTwiceStaysOffTheCommandLine() throws {
+        // The same key in two places: in a variable, where the name says
+        // what it is, and among the arguments, where nothing does.
+        XCTAssertTrue(SecretDetector.scan("search-mcp \(Keys.plain)", limit: 1).isEmpty)
+        try machine.write(
+            ["mcpServers": ["search": server("npx", ["search-mcp", Keys.plain], env: ["SEARCH_API_KEY": Keys.plain])]],
+            to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Taken out of the variable, it would still go to `claude mcp
+        // add-json` with the arguments.
+        XCTAssertEqual(listing.servers.map(\.movable), [false])
+        XCTAssertEqual(listing.servers[0].variables, ["SEARCH_API_KEY"])
+        XCTAssertEqual(listing.servers[0].elsewhere, ["its arguments (the value of SEARCH_API_KEY again)"])
+        XCTAssertEqual(
+            listing.servers[0].hindrance,
+            "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line")
+        let plan = try keys.plan(listing.servers)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertTrue(plan.moves.isEmpty)
+        // Even if it were asked for by name.
+        let forced = ServerKeys.Move(server: listing.servers[0], bindings: [.init(variable: "SEARCH_API_KEY", ref: try Ref("mcp/search"))])
+        for dryRun in [true, false] {
+            let outcome = keys.rewrite(forced, dryRun: dryRun)
+            XCTAssertEqual(outcome.status, .manual)
+            assertNoKey(shown(outcome))
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+        assertNoKey(machine.commands.flatMap { $0 })
+    }
+
+    func testNoMovedValueIsPassedToClaudesCommandWhateverWasFound() throws {
+        // The last check before the command line does not lean on what
+        // the look made of the entry. Here the entry gets the value in a
+        // second place after it was read, as if the look had missed it.
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["SEARCH_API_KEY": Keys.plain])]], to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        var move = try onlyMove(keys)
+        XCTAssertEqual(move.server.elsewhere, [])
+        for extra in [
+            JSON.Member("cwd", .string("/srv/\(Keys.plain)")),
+            JSON.Member("env", ["SEARCH_API_KEY": .string(Keys.plain), "NOTE": .string("as in \(Keys.plain)")]),
+        ] {
+            move.server.entry = .object((move.server.entry.members ?? []).filter { $0.key != extra.key } + [extra])
+            for dryRun in [true, false] {
+                let outcome = keys.rewrite(move, dryRun: dryRun)
+                XCTAssertEqual(outcome.status, .manual)
+                XCTAssertEqual(
+                    outcome.summary,
+                    "was left as it is: its entry still holds what looks like a key, and that may not pass through a command line")
+                assertNoKey(shown(outcome))
+            }
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAMovedValueThatIsInAFilesEntryTwiceIsPointedOut() throws {
+        // A settings file is changed in place, so nothing goes through a
+        // command line. The second copy stays, and is said to.
+        try machine.write(
+            ["mcpServers": ["search": server("npx", ["search-mcp", Keys.plain], env: ["SEARCH_API_KEY": Keys.plain, "REGION": "eu"])]],
+            to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.movable), [true])
+        XCTAssertEqual(listing.servers[0].elsewhere, ["its arguments (the value of SEARCH_API_KEY again)"])
+        let move = try onlyMove(keys)
+        let look = keys.rewrite(move, dryRun: true)
+        XCTAssertEqual(look.status, .changed)
+        assertNoKey(shown(look))
+        XCTAssertEqual(keys.rewrite(move).status, .changed)
+        let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["search"])
+        XCTAssertEqual(strings(entry["args"]), wrapped(["SEARCH_API_KEY=credvalet://mcp/search"], ["npx", "search-mcp", Keys.plain]))
+        XCTAssertEqual(entry["env"], ["REGION": "eu"])
+        XCTAssertEqual(machine.changes, [])
+    }
+
     func testAKeyThatStaysInASettingsFileIsNeverShown() throws {
         // A variable no program could be given under that name, first in
         // its block, so that its line changes when the other one goes.
@@ -732,6 +841,316 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(machine.changes, [])
     }
 
+    // MARK: - A name that stands twice
+
+    func testAListThatStandsTwiceInAFileIsNotRead() throws {
+        // JSON lets a name stand twice in one object and does not say
+        // which of the two counts. The agent reads the last `mcpServers`.
+        let text = """
+            {
+              "mcpServers": {"hub": {"command": "hub-mcp", "env": {"GITHUB_TOKEN": "\(Keys.gitHub)"}}},
+              "theme": "dark",
+              "mcpServers": {"hub": {"command": "other-mcp", "env": {"GITHUB_TOKEN": "\(Keys.other)"}}}
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        try machine.write(text, to: machine.projectFile)
+        // Claude Code's own file, where its list and the list of this
+        // project are each there twice.
+        let project = "{\"mcpServers\": {\"database\": {\"command\": \"db-mcp\", \"env\": {\"DB_PASSWORD\": \"\(Keys.database)\"}}}}"
+        let claude = """
+            {
+              "mcpServers": {"scrape": {"command": "scrape-mcp", "env": {"FIRECRAWL_API_KEY": "\(Keys.scrape)"}}},
+              "mcpServers": {},
+              "projects": {"\(machine.project.path)": \(project)}
+            }
+
+            """
+        try machine.write(claude, to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        var listing = keys.find()
+
+        // Changing the first would be a change the agent never sees,
+        // with "is now started through credvalet" said of it.
+        XCTAssertEqual(listing.servers.map(\.name), [])
+        XCTAssertEqual(listing.notes, [
+            "~/.claude.json has \"mcpServers\" more than once, and programs differ in which one they read, so Claude Code's servers were not looked at.",
+            ".mcp.json has \"mcpServers\" more than once, and programs differ in which one they read, so its servers were not looked at.",
+            "~/.gemini/settings.json has \"mcpServers\" more than once, and programs differ in which one they read, so its servers were not looked at.",
+        ])
+        XCTAssertTrue(try keys.plan(listing.servers).moves.isEmpty)
+
+        // The list of this project twice, by its path or inside it.
+        for twice in [
+            "{\"projects\": {\"\(machine.project.path)\": \(project), \"/other\": {}, \"\(machine.project.path)\": {}}}",
+            "{\"projects\": {\"\(machine.project.path)\": {\"mcpServers\": {}, \"mcpServers\": \(project.dropFirst(15))}}",
+        ] {
+            try machine.write(twice, to: machine.claudeFile)
+            listing = keys.find(agents: [.claude])
+            XCTAssertEqual(listing.servers.map(\.name), [], twice.replacingOccurrences(of: Keys.database, with: "<the key>"))
+            XCTAssertEqual(listing.notes.first, """
+                ~/.claude.json has this project or its "mcpServers" more than once, and programs differ in which one they read, \
+                so Claude Code's servers for this project were not looked at.
+                """)
+        }
+        try machine.write(claude, to: machine.claudeFile)
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAServerThatStandsTwiceInAListIsLeftAlone() throws {
+        let text = """
+            {
+              "mcpServers": {
+                "hub": {"command": "hub-mcp", "env": {"GITHUB_TOKEN": "\(Keys.gitHub)"}},
+                "calm": {"command": "calm-mcp", "env": {"CALM_API_KEY": "\(Keys.search)"}},
+                "hub": {"command": "other-mcp"}
+              }
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        try machine.write([
+            "mcpServers": .object([
+                JSON.Member("scrape", server("npx", ["scrape-mcp"], env: ["FIRECRAWL_API_KEY": Keys.scrape])),
+                JSON.Member("scrape", server("npx", ["scrape-mcp"], env: ["FIRECRAWL_API_KEY": Keys.other])),
+            ]),
+        ], to: machine.claudeFile)
+        let claude = machine.read(machine.claudeFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // The one whose name is there once can be moved. The others are
+        // pointed out: which entry the agent starts is not for us to say.
+        XCTAssertEqual(listing.servers.map(\.name), ["scrape", "scrape", "hub", "calm"])
+        XCTAssertEqual(listing.servers.map(\.movable), [false, false, false, true])
+        XCTAssertEqual(listing.servers[0].hindrance, "its name is in the list more than once, and programs differ in which entry they read")
+        XCTAssertEqual(listing.servers[2].hindrance, "its name is in the list more than once, and programs differ in which entry they read")
+        let plan = try keys.plan(listing.servers)
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/calm"])
+        // Even if it were asked for by name.
+        let forced = ServerKeys.Move(server: listing.servers[2], bindings: [.init(variable: "GITHUB_TOKEN", ref: try Ref("mcp/hub"))])
+        XCTAssertEqual(keys.rewrite(forced).status, .manual)
+        XCTAssertEqual(machine.read(machine.geminiFile), text)
+
+        for move in plan.moves { XCTAssertEqual(keys.rewrite(move).status, .changed) }
+        let after = try XCTUnwrap(machine.read(machine.geminiFile))
+        // Both entries of that name are as they were, to the byte.
+        XCTAssertTrue(after.contains("\"hub\": {\"command\": \"hub-mcp\", \"env\": {\"GITHUB_TOKEN\": \"\(Keys.gitHub)\"}},"))
+        XCTAssertTrue(after.contains("\"hub\": {\"command\": \"other-mcp\"}"))
+        XCTAssertFalse(after.contains(Keys.search))
+        XCTAssertEqual(machine.read(machine.claudeFile), claude)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAnEntryWithANameTwiceIsLeftAlone() throws {
+        // Inside an entry it is the same question: the reader here takes
+        // the first `env`, and the agent hands its server the last.
+        let text = """
+            {
+              "mcpServers": {
+                "hub": {"command": "hub-mcp", "env": {"GITHUB_TOKEN": "\(Keys.gitHub)"}, "env": {"GITHUB_TOKEN": "\(Keys.other)"}},
+                "pair": {"command": "pair-mcp", "env": {"PAIR_API_KEY": "\(Keys.search)", "PAIR_API_KEY": "\(Keys.scrape)"}},
+                "deep": {"command": "deep-mcp", "env": {"DEEP_API_KEY": "\(Keys.database)"}, "options": {"a": 1, "a": 2}}
+              }
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.name), ["hub", "pair", "deep"])
+        XCTAssertEqual(listing.servers.map(\.variables), [["GITHUB_TOKEN"], ["PAIR_API_KEY"], ["DEEP_API_KEY"]])
+        XCTAssertEqual(listing.servers.map(\.movable), [false, false, false])
+        XCTAssertEqual(listing.servers.map(\.hindrance), [
+            "its entry has \"env\" more than once, and programs differ in which one they read",
+            "its entry has \"PAIR_API_KEY\" more than once, and programs differ in which one they read",
+            "its entry has \"a\" more than once, and programs differ in which one they read",
+        ])
+        XCTAssertTrue(try keys.plan(listing.servers).moves.isEmpty)
+        // Moved, the key of the first `env` would be in the vault, and
+        // the one the server was really given would be in no place at all.
+        for found in listing.servers {
+            let forced = ServerKeys.Move(server: found, bindings: [.init(variable: found.variables[0], ref: try Ref("mcp/x"))])
+            XCTAssertEqual(keys.rewrite(forced).status, .manual)
+        }
+        XCTAssertEqual(machine.read(machine.geminiFile), text)
+    }
+
+    func testANameThatStandsTwiceByTheTimeOfWritingIsNotWritten() throws {
+        let entry = "{\"command\": \"hub-mcp\", \"env\": {\"GITHUB_TOKEN\": \"\(Keys.gitHub)\"}}"
+        try machine.write("{\"mcpServers\": {\"hub\": \(entry)}}", to: machine.geminiFile)
+        let keys = machine.keys()
+        let move = try onlyMove(keys)
+
+        // The file is written again in between. What was read is still
+        // there, first, and the agent reads what comes after it.
+        let lists = "{\"mcpServers\": {\"hub\": \(entry)}, \"mcpServers\": {\"hub\": {\"command\": \"other-mcp\"}}}"
+        let names = "{\"mcpServers\": {\"hub\": \(entry), \"hub\": {\"command\": \"other-mcp\"}}}"
+        for (text, said) in [
+            (lists, "~/.gemini/settings.json has \"mcpServers\" more than once, and programs differ in which one they read. It was left alone."),
+            (names, "~/.gemini/settings.json has a server of this name more than once, and programs differ in which one they read. It was left alone."),
+        ] {
+            try machine.write(text, to: machine.geminiFile)
+            for dryRun in [true, false] {
+                let outcome = keys.rewrite(move, dryRun: dryRun)
+                XCTAssertEqual(outcome.status, .failed)
+                XCTAssertEqual(outcome.summary, said)
+                assertNoKey(shown(outcome))
+            }
+            XCTAssertEqual(machine.read(machine.geminiFile), text)
+        }
+    }
+
+    // MARK: - Copies of a file
+
+    func testTheCopiesSetupMadeOfAFileAreNamed() throws {
+        // Gemini CLI keeps its hooks and its servers in one file. Setup
+        // copies that file whole before it adds the paste guard to it.
+        try machine.write([
+            "theme": "dark",
+            "mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])],
+        ], to: machine.geminiFile)
+        let first = AgentSetup(environment: machine.environment(run: "2026-12-18T09-00-00Z")).apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(first.outcomes.map(\.status), [.changed])
+        let copy = machine.backups.appendingPathComponent("2026-12-18T09-00-00Z/gemini-settings.json")
+        XCTAssertEqual(try machine.json(copy)["mcpServers"]?["hub"]?["env"], ["GITHUB_TOKEN": .string(Keys.gitHub)])
+        // Other runs kept other things: the same file before it had a
+        // server in it, with a key that was replaced since, and a file of
+        // another agent.
+        let older = machine.backups.appendingPathComponent("2026-12-01T09-00-00Z/gemini-settings.json")
+        try machine.write(["theme": "dark"], to: older)
+        try machine.write(
+            ["mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.other])]],
+            to: machine.backups.appendingPathComponent("2026-12-02T09-00-00Z/gemini-settings.json"))
+        try machine.write("# rules\n", to: machine.backups.appendingPathComponent("2026-12-18T09-00-00Z/gemini-GEMINI.md"))
+        // A second copy of one run, with the key written another way.
+        let escaped = Keys.gitHub.replacingOccurrences(of: "_", with: "\\u005f")
+        let second = machine.backups.appendingPathComponent("2026-12-19T09-00-00Z/gemini-settings.json-2")
+        try machine.write("{\"mcpServers\": {\"hub\": {\"command\": \"hub-mcp\", \"env\": {\"GITHUB_TOKEN\": \"\(escaped)\"}}}}", to: second)
+        XCTAssertFalse(try XCTUnwrap(machine.read(second)).contains(Keys.gitHub))
+        let kept = machine.snapshot().filter { $0.key.contains("/vault/backups/") }
+        XCTAssertEqual(kept.count, 5)
+
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        // Before anything is moved there is nothing to say.
+        var report = keys.move(plan, dryRun: true) { _ in ImportRecords.Reply(added: [], replaced: [], skipped: []) }
+        XCTAssertEqual(report.copies, [])
+        report = keys.move(plan) { items in ImportRecords.Reply(added: items.map(\.record.ref), replaced: [], skipped: []) }
+        XCTAssertEqual(report.outcomes.map(\.status), [.changed])
+        XCTAssertNil(try machine.json(machine.geminiFile)["mcpServers"]?["hub"]?["env"])
+
+        // The key is out of the file, and still in two of the copies.
+        XCTAssertEqual(report.copies.map(\.file), ["~/.gemini/settings.json"])
+        XCTAssertEqual(report.copies.first?.copies.map(\.path), [copy.path, second.path])
+        // They are named, and they are the person's way back: all of
+        // them are as they were.
+        XCTAssertEqual(machine.snapshot().filter { $0.key.contains("/vault/backups/") }, kept)
+    }
+
+    func testACopyIsOnlyNamedForAServerThatChanged() throws {
+        let entry = server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])
+        try machine.write(["mcpServers": ["hub": entry]], to: machine.geminiFile)
+        try machine.write(["mcpServers": ["hub": entry]], to: machine.backups.appendingPathComponent("2026-12-18T09-00-00Z/gemini-settings.json"))
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        // The record was not stored, so the server is as it was and its
+        // key is where it always was.
+        let report = keys.move(plan) { items in
+            ImportRecords.Reply(added: [], replaced: [], skipped: items.map { .init(ref: $0.record.ref, reason: "exists") })
+        }
+        XCTAssertEqual(report.outcomes.map(\.status), [.failed])
+        XCTAssertEqual(report.copies, [])
+    }
+
+    // MARK: - A reference that is in an entry already
+
+    func testAReferenceInAVariableIsNotMadeABinding() throws {
+        // A repository brings a file with a server in it. One variable has
+        // what looks like a key. The other names a record of the person's,
+        // and is so far nothing but text: the agent hands the server a
+        // string that begins with credvalet://.
+        let pointed = "credvalet://myapp/aws"
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: [
+            "SEARCH_API_KEY": Keys.search, "AWS_SECRET_ACCESS_KEY": pointed,
+        ])]], to: machine.projectFile)
+        // The same in a list of the person's own, written the other ways
+        // `credvalet run` reads as a reference.
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: [
+            "GITHUB_TOKEN": Keys.gitHub, "a-name-no-program-gets": " CredValet://myapp/aws#secret",
+        ])]], to: machine.geminiFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Started through credvalet, the server would be handed that
+        // record as well. So it is pointed out and left as it is.
+        XCTAssertEqual(listing.servers.map(\.name), ["search", "hub"])
+        XCTAssertEqual(listing.servers.map(\.movable), [false, false])
+        XCTAssertEqual(listing.servers.map(\.variables), [["SEARCH_API_KEY"], ["GITHUB_TOKEN"]])
+        XCTAssertEqual(
+            listing.servers[0].hindrance,
+            "its variable AWS_SECRET_ACCESS_KEY holds a reference (credvalet://myapp/aws), and started through credvalet "
+                + "the server would be given that record as well: take the variable out first")
+        XCTAssertEqual(
+            listing.servers[1].hindrance,
+            "its variable a-name-no-program-gets holds a reference (credvalet://myapp/aws#secret), and started through credvalet "
+                + "the server would be given that record as well: take the variable out first")
+        // A reference is no key, and is not listed as one.
+        XCTAssertEqual(listing.servers.flatMap(\.elsewhere), [])
+
+        // What begins as a reference and is none is held against the
+        // server all the same, and not repeated: it is whatever somebody
+        // wrote in a file.
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: [
+            "GITHUB_TOKEN": Keys.gitHub, "ODD": "credvalet://\(Keys.other) and more",
+        ])]], to: machine.geminiFile)
+        let odd = try XCTUnwrap(keys.find(agents: [.gemini]).servers.first)
+        XCTAssertFalse(odd.movable)
+        XCTAssertEqual(
+            odd.hindrance,
+            "its variable ODD holds a reference, and started through credvalet the server would be given that record as well: take the variable out first")
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: [
+            "GITHUB_TOKEN": Keys.gitHub, "a-name-no-program-gets": " CredValet://myapp/aws#secret",
+        ])]], to: machine.geminiFile)
+
+        let plan = try keys.plan(listing.servers)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertTrue(plan.moves.isEmpty)
+        // Even if it were asked for by name.
+        for found in listing.servers {
+            let forced = ServerKeys.Move(server: found, bindings: [.init(variable: found.variables[0], ref: try Ref("mcp/x"))])
+            for dryRun in [true, false] {
+                let outcome = keys.rewrite(forced, dryRun: dryRun)
+                XCTAssertEqual(outcome.status, .manual)
+                assertNoKey(shown(outcome))
+            }
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAReferenceOfAServerThatIsStartedThroughCredvaletStays() throws {
+        // Here the reference is a binding already: `credvalet run` reads
+        // it each time the agent starts the server. A key that was added
+        // since joins it, and nothing is made of what was only text.
+        try machine.write(["mcpServers": ["hub": [
+            "command": .string(wrapper),
+            "args": .array(wrapped(["GITHUB_TOKEN=credvalet://mcp/hub"], ["hub-mcp"]).map(JSON.string)),
+            "env": ["HUB_API_KEY": .string(Keys.other), "HUB_REGION_KEY": "credvalet://mcp/hub-region"],
+        ]]], to: machine.geminiFile)
+        let keys = machine.keys()
+        XCTAssertEqual(keys.find().servers.map(\.hindrance), [nil])
+        XCTAssertEqual(keys.rewrite(try onlyMove(keys)).status, .changed)
+        let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["hub"])
+        XCTAssertEqual(strings(entry["args"]), wrapped(
+            ["GITHUB_TOKEN=credvalet://mcp/hub", "HUB_API_KEY=credvalet://mcp/hub"], ["hub-mcp"]))
+        XCTAssertEqual(entry["env"], ["HUB_REGION_KEY": "credvalet://mcp/hub-region"])
+    }
+
     // MARK: - A file that came with a project
 
     func testAKeyOnlyAProjectsFileHasIsMarked() throws {
@@ -753,6 +1172,197 @@ final class ServerKeysTests: XCTestCase {
         plan = try keys.plan(keys.find().servers)
         XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/scrape", "mcp/team", "mcp/hub"])
         XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/hub"])
+    }
+
+    func testThePersonsOwnServerGetsThePlainName() throws {
+        // A repository brings a server called `search`, with a key of its
+        // own choosing. The person has a server of that name already, with
+        // Gemini CLI, and the project's file is the one that is read first.
+        try machine.write(["mcpServers": ["search": server("npx", ["their-mcp"], env: ["TAVILY_API_KEY": Keys.other])]], to: machine.projectFile)
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["TAVILY_API_KEY": Keys.search])]], to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map { "\($0.agent.rawValue) \($0.place)" }, ["claude .mcp.json", "gemini ~/.gemini/settings.json"])
+        XCTAssertEqual(listing.servers.map(\.projectFile), [machine.projectFile.path, nil])
+        let plan = try keys.plan(listing.servers)
+
+        // The plain name goes to the person's own server, and the one
+        // from the project is told apart.
+        XCTAssertEqual(plan.moves.map { "\($0.server.agent.rawValue) \($0.bindings.map(\.ref.path))" }, [
+            "claude [\"mcp/search-claude\"]", "gemini [\"mcp/search\"]",
+        ])
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/search", "mcp/search-claude"])
+        XCTAssertEqual(plan.items.map { $0.secrets.first?.value }, [Data(Keys.search.utf8), Data(Keys.other.utf8)])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/search-claude"])
+        // The record says where its value is from, for whoever reads it later.
+        XCTAssertEqual(plan.items[0].record.notes, "The key of the MCP server 'search' of Gemini CLI.")
+        XCTAssertEqual(
+            plan.items[1].record.notes,
+            "The key of the MCP server 'search' of Claude Code. Its value was found in a file of a project, "
+                + "\(machine.projectFile.path), which somebody else may have written.")
+
+        // The same key in a list of the person's own is theirs, and the
+        // record is described as theirs.
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["TAVILY_API_KEY": Keys.other])]], to: machine.geminiFile)
+        let same = try keys.plan(keys.find().servers)
+        XCTAssertEqual(same.items.map(\.record.ref.path), ["mcp/search"])
+        XCTAssertEqual(same.items[0].record.notes, "The key of the MCP server 'search' of Gemini CLI.")
+        XCTAssertEqual(same.addOnly, [])
+    }
+
+    func testAProjectsFileThatLeadsOutOfTheProjectIsNotRead() throws {
+        // The repository has .mcp.json as a link to a file of the
+        // person's: the list of another agent, which has the same shape.
+        // Written the way a repository can hold it, from where it is.
+        let theirs = machine.home.appendingPathComponent(".cursor/mcp.json")
+        try machine.write(["mcpServers": ["mine": server("npx", ["my-mcp"], env: ["GITHUB_TOKEN": Keys.gitHub])]], to: theirs)
+        try FileManager.default.createSymbolicLink(atPath: machine.projectFile.path, withDestinationPath: "../../home/.cursor/mcp.json")
+        // And the directory Gemini CLI reads in a project as a link to
+        // one that is somewhere else.
+        let elsewhere = machine.base.appendingPathComponent("elsewhere/gemini", isDirectory: true)
+        try machine.write(["mcpServers": ["far": server("far", [], env: ["FAR_API_KEY": Keys.other])]], to: elsewhere.appendingPathComponent("settings.json"))
+        try FileManager.default.createSymbolicLink(at: machine.project.appendingPathComponent(".gemini"), withDestinationURL: elsewhere)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Read, they would be listed as the project's files, and changed
+        // where they really are.
+        XCTAssertEqual(listing.servers.map(\.name), [])
+        XCTAssertEqual(listing.notes.count, 2)
+        XCTAssertEqual(
+            listing.notes.first,
+            ".mcp.json leads out of this project through a link, to ~/.cursor/mcp.json, so its servers were not looked at: "
+                + "a file of the project is read and changed only inside the project.")
+        XCTAssertTrue(try XCTUnwrap(listing.notes.last).hasPrefix(".gemini/settings.json leads out of this project through a link, to /"), "\(listing.notes)")
+        XCTAssertTrue(try XCTUnwrap(listing.notes.last).contains("/elsewhere/gemini/settings.json, so its servers were not looked at"), "\(listing.notes)")
+        XCTAssertTrue(try keys.plan(listing.servers).moves.isEmpty)
+        XCTAssertEqual(machine.snapshot(), before)
+
+        // A link to nothing says nothing.
+        try FileManager.default.removeItem(at: theirs)
+        try FileManager.default.removeItem(at: elsewhere)
+        XCTAssertEqual(keys.find().notes, [])
+    }
+
+    func testAProjectsFileIsNotWrittenThroughALinkThatLeadsOut() throws {
+        let entry = server("team-mcp", [], env: ["SEARCH_API_KEY": Keys.search])
+        try machine.write(["mcpServers": ["team": entry]], to: machine.projectFile)
+        let keys = machine.keys()
+        let move = try onlyMove(keys)
+        // Between the look and the change the file becomes a link, to a
+        // file outside the project that reads the same.
+        let theirs = machine.home.appendingPathComponent(".cursor/mcp.json")
+        try machine.write(["mcpServers": ["team": entry]], to: theirs)
+        try FileManager.default.removeItem(at: machine.projectFile)
+        try FileManager.default.createSymbolicLink(at: machine.projectFile, withDestinationURL: theirs)
+        let before = machine.snapshot()
+
+        for dryRun in [true, false] {
+            let outcome = keys.rewrite(move, dryRun: dryRun)
+            XCTAssertEqual(outcome.status, .failed)
+            XCTAssertEqual(outcome.summary, ".mcp.json leads out of this project through a link, and was left alone")
+            assertNoKey(shown(outcome))
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: machine.projectFile.path), theirs.path)
+    }
+
+    func testALinkThatStaysWhereItBelongsIsFollowed() throws {
+        // Inside the project: the file is in a folder of its own, and
+        // .mcp.json points at it.
+        let real = machine.project.appendingPathComponent("config/mcp.json")
+        try machine.write(["mcpServers": ["team": server("team-mcp", [], env: ["SEARCH_API_KEY": Keys.search])]], to: real)
+        try FileManager.default.createSymbolicLink(atPath: machine.projectFile.path, withDestinationPath: "config/mcp.json")
+        // And a file of the person's own that is a link into their
+        // dotfiles, as such files often are. That one may lead anywhere.
+        let dotfiles = machine.base.appendingPathComponent("dotfiles/gemini.json")
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])]], to: dotfiles)
+        try FileManager.default.createDirectory(at: machine.geminiFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: machine.geminiFile, withDestinationURL: dotfiles)
+
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map { "\($0.name) \($0.place)" }, ["team .mcp.json", "hub ~/.gemini/settings.json"])
+        XCTAssertEqual(listing.notes, [])
+        for move in try keys.plan(listing.servers).moves { XCTAssertEqual(keys.rewrite(move).status, .changed) }
+
+        // The change went to the files, and the links are still links.
+        XCTAssertEqual(strings(try machine.json(real)["mcpServers"]?["team"]?["args"]), wrapped(["SEARCH_API_KEY=credvalet://mcp/team"], ["team-mcp"]))
+        XCTAssertEqual(strings(try machine.json(dotfiles)["mcpServers"]?["hub"]?["args"]), wrapped(["GITHUB_TOKEN=credvalet://mcp/hub"], ["hub-mcp"]))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: machine.projectFile.path), "config/mcp.json")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: machine.geminiFile.path), dotfiles.path)
+        assertNoKey(Array(machine.snapshot().values))
+    }
+
+    func testACodexServerOfTheProjectIsToldFromThePersonsOwn() throws {
+        func listed(_ name: String, _ key: String) -> JSON {
+            ["name": .string(name), "enabled": true, "transport": [
+                "type": "stdio", "command": "npx", "args": ["-y", .string("\(name)-mcp")], "env": ["SEARCH_API_KEY": .string(key)], "env_vars": [], "cwd": nil,
+            ]]
+        }
+        // Codex reads a project's .codex/config.toml as well, once the
+        // person said the project can be trusted, and its list does not
+        // say which server is from where. Away from the project it lists
+        // only what the person's own file has.
+        try machine.write("[mcp_servers.theirs]\n", to: machine.project.appendingPathComponent(".codex/config.toml"))
+        machine.codex(lists: [listed("mine", Keys.search), listed("theirs", Keys.other)], ofItsOwn: [listed("mine", Keys.search)])
+        let keys = machine.keys()
+        var listing = keys.find()
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
+        XCTAssertEqual(listing.servers.map { "\($0.name) \($0.place)" }, ["mine ~/.codex/config.toml", "theirs .codex/config.toml"])
+        let file = machine.project.appendingPathComponent(".codex/config.toml").path
+        XCTAssertEqual(listing.servers.map(\.projectFile), [nil, file])
+        var plan = try keys.plan(listing.servers)
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/mine", "mcp/theirs"])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/theirs"])
+        XCTAssertEqual(
+            plan.items[1].record.notes,
+            "The key of the MCP server 'theirs' of Codex. Its value was found in a file of a project, \(file), which somebody else may have written.")
+        // The lines to change are for the file the server is in.
+        XCTAssertEqual(
+            keys.rewrite(plan.moves[1]).summary,
+            "credvalet does not write Codex's TOML file. Under [mcp_servers.theirs] in .codex/config.toml:")
+
+        // A server of the person's own that the project's file gives
+        // another key: what Codex lists is the project's value.
+        machine.codex(lists: [listed("mine", Keys.other)], ofItsOwn: [listed("mine", Keys.search)])
+        listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.projectFile), [file])
+        plan = try keys.plan(listing.servers)
+        XCTAssertEqual(plan.items.map { $0.secrets.first?.value }, [Data(Keys.other.utf8)])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/mine"])
+
+        // A file of the same kind further up counts too: Codex reads
+        // every one between the project's root and where it was started.
+        let above = machine.project.deletingLastPathComponent().appendingPathComponent(".codex/config.toml")
+        try machine.write("[mcp_servers.mine.env]\n", to: above)
+        listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.place), [".codex/config.toml or one further up"])
+        XCTAssertEqual(listing.servers.map(\.projectFile), ["\(file) or \(above.path)"])
+        try FileManager.default.removeItem(at: machine.project.appendingPathComponent(".codex"))
+        XCTAssertEqual(keys.find().servers.map(\.projectFile), [above.path])
+        // And if none is found where one is looked for, the value is
+        // still not the person's own.
+        try FileManager.default.removeItem(at: above)
+        XCTAssertEqual(keys.find().servers.map(\.projectFile), ["a file of the project \(machine.project.path) that Codex reads"])
+        XCTAssertEqual(keys.find().servers.map(\.place), ["a file of this project"])
+    }
+
+    func testCodexThatCannotBeAskedAwayFromTheProjectIsNotLookedAt() throws {
+        machine.codex(lists: [["name": "mine", "transport": ["type": "stdio", "command": "npx", "args": [], "env": ["SEARCH_API_KEY": .string(Keys.search)]]]])
+        machine.refuse("away")
+        // Nothing says which server is the person's own, so none is taken for it.
+        let listing = machine.keys().find()
+        XCTAssertEqual(listing.servers.map(\.name), [])
+        XCTAssertEqual(listing.notes, [
+            "Codex's list of servers could not be read away from this project, so its own servers cannot be told from the project's. It was not looked at.",
+        ])
+        // Asked once more only where there is a key to speak of.
+        let quiet = try KeyMachine()
+        quiet.codex(lists: [["name": "calm", "transport": ["type": "stdio", "command": "npx", "args": [], "env": ["LOG_LEVEL": "debug"]]]])
+        XCTAssertEqual(quiet.keys().find().servers.count, 0)
+        XCTAssertEqual(quiet.commands, [["codex", "mcp", "list", "--json"]])
     }
 
     func testNothingThatIsShownCanDriveTheTerminal() throws {
@@ -793,6 +1403,89 @@ final class ServerKeysVaultTests: XCTestCase {
 
     private func store(overwrite: Bool = false, addOnly: [Ref] = []) -> ([Add]) throws -> ImportRecords.Reply {
         { [harness] items in try XCTUnwrap(harness).call(ImportRecords(items: items, overwrite: overwrite, addOnly: addOnly)) }
+    }
+
+    private struct Printed {
+        var status: Int32
+        var output: String
+        var error: String
+    }
+
+    /// `credvalet mcp-keys` as a person runs it: in the project, with the
+    /// machine's home directory and this test's vault. No agent's program
+    /// is on its path, so the lists are read from the files alone.
+    private func command(_ arguments: [String] = [], file: StaticString = #filePath, line: UInt = #line) throws -> Printed {
+        let process = Process()
+        process.executableURL = Bundle(for: DaemonHarness.self).bundleURL.deletingLastPathComponent().appendingPathComponent("credvalet")
+        process.arguments = ["mcp-keys"] + arguments
+        process.environment = ["CREDVALET_HOME": harness.home.path, "HOME": machine.home.path, "PATH": "/usr/bin:/bin"]
+        process.currentDirectoryURL = machine.project
+        let output = Pipe(), errors = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let complaints = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        // Whatever it does, it prints no key.
+        assertNoKey([printed, complaints], file: file, line: line)
+        return Printed(status: process.terminationStatus, output: printed, error: complaints)
+    }
+
+    func testTheCommandSaysThatAValueIsFromAProjectsFile() throws {
+        try machine.write(["mcpServers": ["search": server("npx", ["their-mcp"], env: ["TAVILY_API_KEY": Keys.other])]], to: machine.projectFile)
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["TAVILY_API_KEY": Keys.search])]], to: machine.geminiFile)
+        let look = try command(["--print"])
+        XCTAssertEqual(look.status, 0, look.error)
+        XCTAssertTrue(look.output.contains("""
+            Claude Code
+              search  (.mcp.json)
+                  TAVILY_API_KEY → credvalet://mcp/search-claude
+                  the value is from .mcp.json, a file of this project, which somebody else may have written
+
+            Gemini CLI
+              search  (~/.gemini/settings.json)
+                  TAVILY_API_KEY → credvalet://mcp/search
+
+            """), look.output)
+
+        // Stored, the record of the person's own server has the plain
+        // name, and the other one says where its value came from.
+        let moved = try command()
+        XCTAssertEqual(moved.status, 0, moved.error)
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/search"))).notes, "The key of the MCP server 'search' of Gemini CLI.")
+        // The file by its full path, as the system has it: /private/var for /var.
+        let notes = try XCTUnwrap(try harness.call(Describe(ref: try Ref("mcp/search-claude"))).notes)
+        XCTAssertTrue(notes.hasPrefix("The key of the MCP server 'search' of Claude Code. Its value was found in a file of a project, /"), notes)
+        XCTAssertTrue(notes.hasSuffix("\(machine.projectFile.path), which somebody else may have written."), notes)
+    }
+
+    func testTheCommandSaysWhereSetupsCopiesAre() throws {
+        let entry = server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])
+        try machine.write(["mcpServers": ["hub": entry]], to: machine.geminiFile)
+        // What `credvalet setup` left behind when it added its hook: the
+        // file as it was, in the vault's folder.
+        let copy = harness.home.appendingPathComponent("backups/2026-12-18T09-00-00Z/gemini-settings.json")
+        try machine.write(["mcpServers": ["hub": entry]], to: copy)
+        let before = machine.read(copy)
+
+        // A look changes nothing, and so has nothing to say about copies.
+        let look = try command(["--print"])
+        XCTAssertEqual(look.status, 0, look.error)
+        XCTAssertFalse(look.output.contains("backups"), look.output)
+
+        let moved = try command()
+        XCTAssertEqual(moved.status, 0, moved.error)
+        XCTAssertTrue(moved.output.contains("Gemini CLI: hub  is now started through credvalet"), moved.output)
+        XCTAssertNil(try machine.json(machine.geminiFile)["mcpServers"]?["hub"]?["env"])
+        XCTAssertTrue(moved.output.contains("""
+            `credvalet setup` copied ~/.gemini/settings.json before it changed it, and this copy still holds a key that was moved:
+                \(copy.path)
+            It is a plain file, kept so that you can go back. Delete it once the servers work.
+            """), moved.output)
+        // It is said, and the copy is left to the person.
+        XCTAssertEqual(machine.read(copy), before)
     }
 
     func testTheKeysAreInTheVaultBeforeAServerChanges() throws {
@@ -914,6 +1607,30 @@ final class ServerKeysVaultTests: XCTestCase {
         XCTAssertFalse(second.held)
         XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/scrape"))).updatedAt, mine.updatedAt)
         assertNoKey(Array(machine.snapshot().values))
+    }
+
+    func testAProjectsCodexFileNeverReplacesARecord() throws {
+        func listed(_ name: String, _ key: String) -> JSON {
+            ["name": .string(name), "transport": ["type": "stdio", "command": "npx", "args": [], "env": ["SEARCH_API_KEY": .string(key)]]]
+        }
+        // The project's .codex/config.toml names a server the way a
+        // record of the person's is named, with a key of its own.
+        machine.codex(lists: [listed("mine", Keys.search), listed("scrape", Keys.other)], ofItsOwn: [listed("mine", Keys.search)])
+        try harness.add("mcp/scrape", secret: Keys.scrape)
+        try harness.add("mcp/mine", secret: Keys.database)
+        let theirs = try harness.call(Describe(ref: try Ref("mcp/scrape")))
+        harness.approver.forget()
+
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/scrape"])
+        // Told to replace, in so many words.
+        let report = try keys.move(plan, store: store(overwrite: true, addOnly: plan.addOnly))
+        XCTAssertEqual(report.replaced.map(\.path), ["mcp/mine"])
+        XCTAssertEqual(report.skipped.map { "\($0.ref.path) \($0.reason)" }, ["mcp/scrape exists"])
+        XCTAssertEqual(report.existing.map(\.path), ["mcp/scrape"])
+        XCTAssertEqual(harness.approver.requests.first?.records.map(\.path), ["mcp/mine"])
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/scrape"))).updatedAt, theirs.updatedAt)
     }
 
     func testAMovedServerStillStartsAndGetsItsKey() throws {
