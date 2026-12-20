@@ -152,6 +152,245 @@ final class RedactorTests: XCTestCase {
         let binary = Data((0...255).map { UInt8($0) })
         XCTAssertEqual(Redactor(secrets: [Data(secret.utf8)]).redacting(binary), binary)
     }
+
+    // MARK: Encodings as common tools write them
+
+    /// A made-up password with the characters the encoders disagree about.
+    private let awkward = "Zk9+/xQ~p!w*rd" + "(1)=?>>ab"
+    /// The same kind of thing with a space in it.
+    private let spaced = "p@ss word/with+chars&more=1~*'()!"
+
+    func testPercentEncodingAsEachEncoderWritesIt() {
+        // What each of these printed for the two values above.
+        let encoded: [(encoder: String, value: String, text: String)] = [
+            ("RFC 3986, curl", awkward, "Zk9%2B%2FxQ~p%21w%2Ard%281%29%3D%3F%3E%3Eab"),
+            ("JavaScript encodeURIComponent", awkward, "Zk9%2B%2FxQ~p!w*rd(1)%3D%3F%3E%3Eab"),
+            ("Python urllib.parse.quote", awkward, "Zk9%2B/xQ~p%21w%2Ard%281%29%3D%3F%3E%3Eab"),
+            ("Python quote_plus, Go QueryEscape", awkward, "Zk9%2B%2FxQ~p%21w%2Ard%281%29%3D%3F%3E%3Eab"),
+            ("Java URLEncoder, URLSearchParams", awkward, "Zk9%2B%2FxQ%7Ep%21w*rd%281%29%3D%3F%3E%3Eab"),
+            ("JavaScript encodeURIComponent", spaced, "p%40ss%20word%2Fwith%2Bchars%26more%3D1~*'()!"),
+            ("Python urllib.parse.quote", spaced, "p%40ss%20word/with%2Bchars%26more%3D1~%2A%27%28%29%21"),
+            ("Python quote_plus, Go QueryEscape", spaced, "p%40ss+word%2Fwith%2Bchars%26more%3D1~%2A%27%28%29%21"),
+            ("Java URLEncoder, URLSearchParams", spaced, "p%40ss+word%2Fwith%2Bchars%26more%3D1%7E*%27%28%29%21"),
+            ("PHP urlencode", spaced, "p%40ss+word%2Fwith%2Bchars%26more%3D1%7E%2A%27%28%29%21"),
+            (".NET UrlEncode", spaced, "p%40ss+word%2Fwith%2Bchars%26more%3D1%7E*%27()!"),
+        ]
+        for (encoder, value, text) in encoded {
+            XCTAssertEqual(redact("GET /?q=\(text)&page=2", secrets: [value]), "GET /?q=\(marker)&page=2", encoder)
+            // With the hex digits of the escapes in lower case.
+            let lower = Redactor.lowercasingEscapes(text)
+            XCTAssertNotEqual(lower, text)
+            XCTAssertEqual(redact("GET /?q=\(lower)&page=2", secrets: [value]), "GET /?q=\(marker)&page=2", "\(encoder), lower case")
+        }
+    }
+
+    func testAValueNoEncoderChangesHasNoPercentForms() {
+        // Letters, digits, "-", "." and "_" stay as they are everywhere,
+        // so there is nothing more to search for.
+        let forms = Redactor.forms(of: Data("plain-TOKEN_123.abc".utf8)).map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertFalse(forms.contains { $0.contains("%") }, "\(forms)")
+        // "~" is the one sign some escape and some do not.
+        let tilde = Redactor.forms(of: Data("plain~TOKEN_123".utf8)).map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertEqual(tilde.filter { $0.contains("%") }.sorted(), ["plain%7ETOKEN_123", "plain%7eTOKEN_123"])
+    }
+
+    func testBase64WithoutPaddingLeavesNoTail() {
+        // 23 bytes: the encoding ends in a group of three characters and
+        // one "=". Encoders for URLs and tokens leave the "=" off, and the
+        // three characters used to stay behind after the marker.
+        let data = Data(awkward.utf8)
+        let padded = data.base64EncodedString()
+        XCTAssertTrue(padded.hasSuffix("YWI="))
+        let unpadded = String(padded.dropLast())
+        XCTAssertEqual(redact("b64: \(padded) end", secrets: [awkward]), "b64: \(marker) end")
+        XCTAssertEqual(redact("b64: \(unpadded) end", secrets: [awkward]), "b64: \(marker) end")
+        XCTAssertEqual(redact("b64: \(unpadded)", secrets: [awkward]), "b64: \(marker)")
+        // The URL-safe alphabet, without and with padding. The "=" says
+        // nothing and may stay.
+        let urlSafe = data.base64URLString
+        XCTAssertNotEqual(urlSafe, unpadded)
+        XCTAssertEqual(redact("b64: \(urlSafe) end", secrets: [awkward]), "b64: \(marker) end")
+        XCTAssertEqual(redact("b64: \(urlSafe)= end", secrets: [awkward]), "b64: \(marker)= end")
+        // Every length modulo three.
+        for length in 20...25 {
+            let value = String(awkward.prefix(20)) + String("XYZ12".prefix(length - 20))
+            let encoded = Data(value.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+            XCTAssertEqual(redact("[\(encoded)]", secrets: [value]), "[\(marker)]", "\(length) bytes")
+        }
+    }
+
+    func testBase64InsideALongerValueLeavesNoTail() {
+        // The secret is the last thing in a Basic credential. What comes
+        // after the marker must be padding at most.
+        for user in ["a", "ab", "abc", "abcd", "abcde"] {
+            for value in [secret, awkward] {
+                let credential = Data("\(user):\(value)".utf8).base64EncodedString()
+                for text in [credential, credential.replacingOccurrences(of: "=", with: "")] {
+                    let output = redact("Authorization: Basic \(text)", secrets: [value])
+                    let tail = output.components(separatedBy: marker).last ?? output
+                    XCTAssertTrue(output.contains(marker), "user '\(user)'")
+                    XCTAssertTrue(tail.allSatisfy { $0 == "=" }, "user '\(user)' leaves '\(tail)' behind")
+                }
+            }
+        }
+    }
+
+    func testHexWithColonsOrSpaces() {
+        let data = Data(awkward.utf8)
+        let bytes = data.map { String(format: "%02x", $0) }
+        XCTAssertEqual(bytes.prefix(3).joined(separator: ":"), "5a:6b:39")
+        for separator in ["", ":", " "] {
+            let lower = bytes.joined(separator: separator)
+            XCTAssertEqual(redact("dump <\(lower)>", secrets: [awkward]), "dump <\(marker)>", "'\(separator)'")
+            XCTAssertEqual(redact("dump <\(lower.uppercased())>", secrets: [awkward]), "dump <\(marker)>", "'\(separator)' upper")
+        }
+        // Another separator is not one of the forms.
+        let dashed = bytes.joined(separator: "-")
+        XCTAssertEqual(redact(dashed, secrets: [awkward]), dashed)
+    }
+
+    func testTheNumberOfFormsStaysSmall() {
+        // A value of letters, digits, "-" and "_": itself, Base64 and hex.
+        var generator = SystemRandomNumberGenerator()
+        let plain = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        let any = plain + Array(" !\"#$%&'()*+,./:;<=>?@[\\]^`{|}~é")
+        for length in 6...80 {
+            for _ in 0..<20 {
+                let token = String((0..<length).map { _ in plain[Int(generator.next() % UInt64(plain.count))] })
+                let forms = Redactor.forms(of: Data(token.utf8))
+                XCTAssertLessThanOrEqual(forms.count, 18, token)
+                XCTAssertEqual(Set(forms).count, forms.count, "a form twice")
+                XCTAssertEqual(forms.first, Data(token.utf8))
+                XCTAssertTrue(forms.allSatisfy { $0.count >= Redactor.minimumSecretLength })
+
+                let password = String((0..<length).map { _ in any[Int(generator.next() % UInt64(any.count))] })
+                let more = Redactor.forms(of: Data(password.utf8))
+                XCTAssertLessThanOrEqual(more.count, 33, password)
+                XCTAssertEqual(Set(more).count, more.count, "a form twice")
+            }
+        }
+    }
+
+    // MARK: Secrets that overlap
+
+    func testOverlappingSecretsLeaveNothingBehind() {
+        // The end of one value is the beginning of the other. The marker
+        // used to stand for the first only, and the rest of the second
+        // came through.
+        let first = "alpha-0123456789-SHARED"
+        let second = "SHARED-9876543210-omega"
+        let joined = "alpha-0123456789-SHARED-9876543210-omega"
+        XCTAssertEqual(redact("x \(joined) y", secrets: [first, second]), "x \(marker) y")
+        XCTAssertEqual(redact("x \(joined) y", secrets: [second, first]), "x \(marker) y")
+        // A chain of three.
+        let third = "omega+ABCDEFGHIJ"
+        XCTAssertEqual(redact("x \(joined)+ABCDEFGHIJ y", secrets: [first, second, third]), "x \(marker) y")
+        // One value inside another, at its start, in its middle, at its end.
+        XCTAssertEqual(redact("x \(first) y", secrets: [first, "alpha-0123"]), "x \(marker) y")
+        XCTAssertEqual(redact("x \(first) y", secrets: [first, "0123456789"]), "x \(marker) y")
+        XCTAssertEqual(redact("x \(first) y", secrets: ["0123456789", first]), "x \(marker) y")
+        XCTAssertEqual(redact("x \(first) y", secrets: [first, "-SHARED"]), "x \(marker) y")
+        // One that starts inside another and ends after it.
+        XCTAssertEqual(redact("x alpha-0123456789-SHARED!!! y", secrets: ["alpha-0123456789", "789-SHARED!!!"]), "x \(marker) y")
+        // A value that overlaps itself.
+        XCTAssertEqual(redact("x abcabcabcabc y", secrets: ["abcabc"]), "x \(marker) y")
+        // Two values side by side are two matches.
+        XCTAssertEqual(redact("\(first)\(third)", secrets: [first, third]), "\(marker)\(marker)")
+        // An encoded form and the value itself, one running into the other.
+        let hex = Data(first.utf8).hexString
+        XCTAssertEqual(redact("\(hex)\(first)|", secrets: [first]), "\(marker)\(marker)|")
+    }
+
+    private func inChunks(of size: Int, _ text: String, secrets: [String]) -> String {
+        var redactor = Redactor(secrets: secrets.map { Data($0.utf8) })
+        var output = Data()
+        let bytes = Array(text.utf8)
+        var index = 0
+        while index < bytes.count {
+            let end = min(index + size, bytes.count)
+            output.append(redactor.process(Data(bytes[index..<end])))
+            index = end
+        }
+        output.append(redactor.finish())
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    func testOverlappingSecretsAcrossChunkBoundaries() {
+        let first = "alpha-0123456789-SHARED"
+        let second = "SHARED-9876543210-omega"
+        let text = "x alpha-0123456789-SHARED-9876543210-omega y"
+        for size in 1...40 {
+            XCTAssertEqual(inChunks(of: size, text, secrets: [first, second]), "x \(marker) y", "chunk size \(size)")
+            XCTAssertEqual(inChunks(of: size, "x abcabcabcabcabc y", secrets: ["abcabc"]), "x \(marker) y", "chunk size \(size)")
+        }
+    }
+
+    func testChunksOfAnySizeGiveTheSameResult() {
+        // Texts put together from secrets, their encoded forms, pieces of
+        // them and things in between. However the text is cut up, what
+        // comes out must be what comes out of the whole.
+        let secrets = ["alpha-0123456789-SHARED", "SHARED-9876543210-omega", "omega+ABCDEFGHIJ", "abcabc", awkward]
+        var pieces = secrets
+        for value in secrets {
+            pieces += Redactor.forms(of: Data(value.utf8)).map { String(decoding: $0, as: UTF8.self) }
+            pieces += [String(value.prefix(5)), String(value.suffix(7)), String(value.dropFirst(3)), String(value.dropLast(2))]
+        }
+        pieces += ["alpha-0123456789-SHARED-9876543210-omega+ABCDEFGHIJ", " ", "\n", "=", "abc", "x", "-", "plain text ", "%2", "5a:6", "Wm"]
+        var state: UInt64 = 20261220
+        func next() -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33)
+        }
+        var mismatches = 0
+        for _ in 0..<60 {
+            var text = ""
+            for _ in 0..<(2 + next() % 8) { text += pieces[next() % pieces.count] }
+            let whole = redact(text, secrets: secrets)
+            for size in 1...40 where inChunks(of: size, text, secrets: secrets) != whole {
+                mismatches += 1
+            }
+            // Whatever else is in the text, the values themselves are gone.
+            for value in secrets where value != "abcabc" {
+                XCTAssertFalse(whole.contains(value))
+            }
+        }
+        XCTAssertEqual(mismatches, 0)
+    }
+
+    func testASecretCutAnywhereIsStillFound() {
+        // Between two chunks, everything that may be the beginning of a
+        // pattern is held back: up to one byte less than the longest
+        // pattern, which here is the hex form with a separator.
+        let forms = Redactor.forms(of: Data(awkward.utf8))
+        XCTAssertEqual(forms.map(\.count).max(), awkward.utf8.count * 3 - 1)
+        for form in forms {
+            let bytes = Array("pre ".utf8) + form + Array(" post".utf8)
+            for cut in 1..<bytes.count {
+                var redactor = Redactor(secrets: [Data(awkward.utf8)])
+                var output = redactor.process(Data(bytes[..<cut]))
+                output.append(redactor.process(Data(bytes[cut...])))
+                output.append(redactor.finish())
+                XCTAssertEqual(String(decoding: output, as: UTF8.self), "pre \(marker) post", "cut at \(cut)")
+            }
+        }
+    }
+
+    func testOutputIsNotHeldBackInsideAMatch() {
+        // The marker is written as soon as a match is complete, also when
+        // a second secret may still begin inside it.
+        var redactor = Redactor(secrets: [Data("alpha-0123456789-SHARED".utf8), Data("SHARED-9876543210-omega".utf8)])
+        XCTAssertEqual(redactor.process(Data("x alpha-0123456789-SHARED".utf8)), Data("x \(marker)".utf8))
+        // "SHARED" is kept for the search and not written a second time.
+        XCTAssertEqual(redactor.process(Data("-98".utf8)), Data())
+        XCTAssertEqual(redactor.process(Data("76543210-omega y".utf8)), Data(" y".utf8))
+        XCTAssertEqual(redactor.finish(), Data())
+
+        // The second one does not come: what follows the first is passed on.
+        XCTAssertEqual(redactor.process(Data("x alpha-0123456789-SHARED".utf8)), Data("x \(marker)".utf8))
+        XCTAssertEqual(redactor.process(Data("-98 and more".utf8)), Data("-98 and more".utf8))
+        XCTAssertEqual(redactor.process(Data("x alpha-0123456789-SHARED".utf8)), Data("x \(marker)".utf8))
+        XCTAssertEqual(redactor.finish(), Data())
+    }
 }
 
 final class LineEndTests: XCTestCase {

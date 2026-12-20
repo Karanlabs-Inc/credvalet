@@ -4,8 +4,9 @@ import Foundation
 ///
 /// The daemon puts one of these between a child process and whoever reads
 /// its output. It looks for each secret as it is, and in the encodings a
-/// value most often takes on its way to a terminal: Base64, hex and
-/// percent-encoding.
+/// value most often takes on its way to a terminal: Base64 with and
+/// without padding, hex with and without separators, and percent-encoding
+/// as the common encoders write it. Where two secrets overlap, both go.
 ///
 /// This is a seat belt, not a wall. It catches a key printed by accident, by
 /// a verbose HTTP client or by `env`. A program that sets out to disguise
@@ -23,15 +24,27 @@ public struct Redactor: Sendable {
     /// on their own when they are at least this long.
     static let minimumLineLength = 20
 
-    private let patterns: [[UInt8]]
-    /// For each possible first byte, the patterns that start with it,
-    /// longest first so the longest match wins.
-    private let byFirstByte: [[Int]]
+    /// Every pattern, one after the other: those with the same first
+    /// byte together, and among them the longest first so the longest
+    /// match wins.
+    private let patternBytes: [UInt8]
+    /// Where each pattern ends in `patternBytes`. The first one begins at
+    /// 0, every other where the one before it ends.
+    private let patternEnds: [Int]
+    /// For each possible first byte, the patterns that begin with it:
+    /// those from `firstPattern[byte]` up to `firstPattern[byte + 1]`.
+    private let firstPattern: [Int]
+    /// The length of the longest pattern. What is held back between two
+    /// chunks is always shorter than this.
     private let longest: Int
 
     /// Bytes held back because they might be the start of a secret that
     /// continues in the next chunk.
     private var pending: [UInt8] = []
+    /// How many of the held bytes, counted from the first, are part of a
+    /// match whose marker has been written already. They are kept because
+    /// a second secret may begin in them and end in the next chunk.
+    private var covered = 0
 
     public init(secrets: [Data]) {
         var seen = Set<[UInt8]>()
@@ -41,33 +54,42 @@ public struct Redactor: Sendable {
                 patterns.append(pattern)
             }
         }
-        var table = [[Int]](repeating: [], count: 256)
-        for (index, pattern) in patterns.enumerated() {
-            table[Int(pattern[0])].append(index)
+        var byFirstByte = [[[UInt8]]](repeating: [], count: 256)
+        for pattern in patterns {
+            byFirstByte[Int(pattern[0])].append(pattern)
         }
-        for byte in 0..<256 {
-            table[byte].sort { patterns[$0].count > patterns[$1].count }
+        var bytes: [UInt8] = []
+        var ends: [Int] = []
+        var first: [Int] = []
+        for group in byFirstByte {
+            first.append(ends.count)
+            for pattern in group.sorted(by: { $0.count > $1.count }) {
+                bytes.append(contentsOf: pattern)
+                ends.append(bytes.count)
+            }
         }
-        self.patterns = patterns
-        self.byFirstByte = table
+        first.append(ends.count)
+        self.patternBytes = bytes
+        self.patternEnds = ends
+        self.firstPattern = first
         self.longest = patterns.map(\.count).max() ?? 0
     }
 
     /// True if there is nothing to look for.
-    public var isEmpty: Bool { patterns.isEmpty }
+    public var isEmpty: Bool { patternEnds.isEmpty }
 
     /// Feeds the next chunk and returns what is safe to pass on. The result
     /// may be shorter than the input if the chunk ends in what could be the
     /// beginning of a secret.
     public mutating func process(_ chunk: Data) -> Data {
-        guard !patterns.isEmpty else { return chunk }
+        guard !isEmpty else { return chunk }
         pending.append(contentsOf: chunk)
         return drain(final: false)
     }
 
     /// Returns whatever is still held back. Call when the stream ends.
     public mutating func finish() -> Data {
-        guard !patterns.isEmpty else { return Data() }
+        guard !isEmpty else { return Data() }
         return drain(final: true)
     }
 
@@ -75,6 +97,7 @@ public struct Redactor: Sendable {
     public func redacting(_ data: Data) -> Data {
         var copy = self
         copy.pending = []
+        copy.covered = 0
         var output = copy.process(data)
         output.append(copy.finish())
         return output
@@ -85,63 +108,81 @@ public struct Redactor: Sendable {
         String(decoding: redacting(Data(text.utf8)), as: UTF8.self)
     }
 
+    /// Writes out what can be decided and keeps the rest.
+    ///
+    /// Every place where a pattern occurs is removed, also where two of
+    /// them overlap: of `abcdefgh` and `efghijkl` in `abcdefghijkl`
+    /// nothing is left. One marker stands for the whole stretch. So the
+    /// search goes on inside a match, for one that begins there and ends
+    /// further on.
     private mutating func drain(final: Bool) -> Data {
+        let bytes = pending
+        let count = bytes.count
+        let (patternBytes, patternEnds, firstPattern) = (self.patternBytes, self.patternEnds, self.firstPattern)
         var output = [UInt8]()
-        output.reserveCapacity(pending.count)
-        let count = pending.count
+        output.reserveCapacity(count)
+        // Everything before this is part of a match, and the marker for it
+        // is written. From here on nothing is written yet.
+        var matchedUntil = covered
         var index = 0
         var holdFrom = count
 
         scan: while index < count {
-            let candidates = byFirstByte[Int(pending[index])]
-            if !candidates.isEmpty {
+            let first = Int(bytes[index])
+            var pattern = firstPattern[first]
+            let lastPattern = firstPattern[first + 1]
+            if pattern < lastPattern {
                 let available = count - index
-                var matched: Int?
-                var couldContinue = false
-                for candidate in candidates {
-                    let pattern = patterns[candidate]
-                    if pattern.count <= available {
-                        // Candidates are sorted longest first, so the first
-                        // full match is the longest one.
-                        if matched == nil, matches(pattern, at: index, length: pattern.count) {
-                            matched = pattern.count
-                        }
-                    } else if !final, matches(pattern, at: index, length: available) {
+                var matched = 0
+                while pattern < lastPattern {
+                    let start = pattern == 0 ? 0 : patternEnds[pattern - 1]
+                    let length = patternEnds[pattern] - start
+                    pattern += 1
+                    // A pattern longer than what is left of the buffer
+                    // may be the beginning of a match, unless the stream
+                    // ends here.
+                    if length > available, final { continue }
+                    var position = 1
+                    let compared = min(length, available)
+                    while position < compared, bytes[index + position] == patternBytes[start + position] { position += 1 }
+                    guard position == compared else { continue }
+                    if length > available {
                         // The buffer ends inside a possible longer match.
-                        couldContinue = true
+                        // Waiting for more input beats replacing a shorter
+                        // match now and letting the rest of a longer one
+                        // through.
+                        holdFrom = index
+                        break scan
                     }
+                    // The longest come first, so this is the longest match
+                    // here. The shorter ones all fit in the buffer too.
+                    matched = length
+                    break
                 }
-                // Waiting for more input beats replacing a shorter match
-                // now and letting the rest of a longer one through.
-                if couldContinue {
-                    holdFrom = index
-                    break scan
-                }
-                if let matched {
-                    output.append(contentsOf: Self.marker)
-                    index += matched
-                    continue scan
+                if matched > 0 {
+                    if index >= matchedUntil {
+                        output.append(contentsOf: bytes[matchedUntil..<index])
+                        output.append(contentsOf: Self.marker)
+                    }
+                    matchedUntil = max(matchedUntil, index + matched)
                 }
             }
-            output.append(pending[index])
             index += 1
         }
+        if matchedUntil < holdFrom { output.append(contentsOf: bytes[matchedUntil..<holdFrom]) }
 
         if holdFrom < count {
-            pending = Array(pending[holdFrom...])
+            // From the first place a pattern may still begin: fewer bytes
+            // than the longest pattern has, and all of those that could
+            // belong to a match that is not complete yet.
+            pending = Array(bytes[holdFrom...])
+            covered = max(0, matchedUntil - holdFrom)
+            assert(pending.count < longest)
         } else {
             pending = []
+            covered = 0
         }
         return Data(output)
-    }
-
-    private func matches(_ pattern: [UInt8], at offset: Int, length: Int) -> Bool {
-        var position = 0
-        while position < length {
-            if pending[offset + position] != pattern[position] { return false }
-            position += 1
-        }
-        return true
     }
 
     /// The byte strings searched for on behalf of one secret: the value and
@@ -187,7 +228,14 @@ public struct Redactor: Sendable {
             || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
     }
 
-    /// The byte strings searched for on behalf of one secret.
+    /// The byte strings searched for on behalf of one secret, each once.
+    ///
+    /// How many: a value of letters, digits, `-` and `_` has 12 to 18
+    /// (itself, 5 to 11 of Base64, 6 of hex). One with other characters
+    /// in it has up to 14 more for the ways it is percent-encoded and one
+    /// for JSON, 33 at most. A value of several lines has one more for
+    /// each long line. Every pattern is a little more to compare the
+    /// output with, so a form belongs here only if a common tool writes it.
     static func variants(of secret: Data) -> [[UInt8]] {
         var trimmed = [UInt8](secret)
         // A trailing newline is usually an artifact of how the value was
@@ -196,49 +244,11 @@ public struct Redactor: Sendable {
         guard trimmed.count >= minimumSecretLength else { return [] }
 
         var result: [[UInt8]] = [trimmed]
-        let data = Data(trimmed)
+        result += base64Forms(of: trimmed)
+        result += hexForms(of: trimmed)
+        result += percentForms(of: trimmed)
 
-        // Base64 of the value on its own, standard and URL-safe.
-        let base64 = data.base64EncodedString()
-        result.append(Array(base64.utf8))
-        result.append(Array(data.base64URLString.utf8))
-        // Base64 of the value inside something longer, as in
-        // `Authorization: Basic base64(user:secret)`. Which characters the
-        // value turns into depends on where it starts, modulo three, so
-        // search for the stable middle of all three alignments.
-        if trimmed.count >= 12 {
-            for offset in 1...2 {
-                let padded = Data(repeating: 0, count: offset) + data
-                let encoded = Array(padded.base64EncodedString().utf8)
-                let leading = offset == 1 ? 2 : 3
-                let usable = ((offset + trimmed.count) / 3) * 4
-                if usable > leading + 8 {
-                    let core = Array(encoded[leading..<usable])
-                    result.append(core)
-                    result.append(core.map { $0 == 0x2b ? 0x2d : ($0 == 0x2f ? 0x5f : $0) })
-                }
-            }
-            let whole = (trimmed.count / 3) * 4
-            if whole >= 12, whole < base64.utf8.count {
-                result.append(Array(base64.utf8.prefix(whole)))
-            }
-        }
-
-        // Hex, as `xxd` and many debug logs print bytes.
-        let hex = data.hexString
-        result.append(Array(hex.utf8))
-        result.append(Array(hex.uppercased().utf8))
-
-        // Percent-encoding, as in a URL or a form body.
-        if let text = String(data: data, encoding: .utf8) {
-            var unreserved = CharacterSet.alphanumerics
-            unreserved.insert(charactersIn: "-._~")
-            if let encoded = text.addingPercentEncoding(withAllowedCharacters: unreserved), encoded != text {
-                for form in [encoded, encoded.replacingOccurrences(of: "%20", with: "+")] {
-                    result.append(Array(form.utf8))
-                    result.append(Array(lowercasingEscapes(form).utf8))
-                }
-            }
+        if let text = String(data: Data(trimmed), encoding: .utf8) {
             // JSON string escaping, when it changes the value.
             if let json = try? JSONEncoder().encode([text]),
                let quoted = String(data: json, encoding: .utf8) {
@@ -253,6 +263,142 @@ public struct Redactor: Sendable {
                 }
             }
         }
-        return result.filter { $0.count >= minimumSecretLength }
+
+        var seen = Set<[UInt8]>()
+        return result.filter { $0.count >= minimumSecretLength && seen.insert($0).inserted }
+    }
+
+    /// The value in Base64, with the standard alphabet and the URL-safe
+    /// one: on its own, and inside something longer, as in
+    /// `Authorization: Basic base64(user:secret)`.
+    ///
+    /// Which characters a value turns into depends on where it starts,
+    /// modulo three, so there are three alignments. For each:
+    ///
+    /// - the stable middle: the characters that are the value's alone,
+    ///   whatever stands before and after it,
+    /// - the same up to the end of the encoding, for a value that is the
+    ///   last thing encoded. Without this the last two or three
+    ///   characters, which are the end of the value, stayed behind after
+    ///   the marker whenever the `=` padding was left off.
+    ///
+    /// The `=` signs are part of the pattern only for the value on its
+    /// own in the standard alphabet. Elsewhere they stay behind, and say
+    /// nothing.
+    private static func base64Forms(of value: [UInt8]) -> [[UInt8]] {
+        var forms: [[UInt8]] = []
+        for offset in 0...2 {
+            // A short value inside something longer leaves too few
+            // characters of its own to search for.
+            if offset > 0, value.count < 12 { break }
+            let encoded = Array((Data(repeating: 0, count: offset) + Data(value)).base64EncodedString().utf8)
+            // The characters before this one also carry what stands
+            // before the value.
+            let leading = [0, 2, 3][offset]
+            // The characters from here on also carry what follows it.
+            let stable = ((offset + value.count) / 3) * 4
+            var unpadded = encoded.count
+            while unpadded > 0, encoded[unpadded - 1] == 0x3d { unpadded -= 1 }
+
+            if offset == 0 {
+                forms.append(encoded)
+            } else if stable <= leading + 8 {
+                continue
+            }
+            var ends = [unpadded]
+            if offset > 0 || (value.count >= 12 && stable >= 12) { ends.append(stable) }
+            for end in ends {
+                let form = Array(encoded[leading..<end])
+                forms.append(form)
+                forms.append(form.map { $0 == 0x2b ? 0x2d : ($0 == 0x2f ? 0x5f : $0) })
+            }
+        }
+        return forms
+    }
+
+    /// The value in hex, in lower and upper case: run together as `xxd -p`
+    /// and many debug logs print bytes, with a colon between them as in a
+    /// fingerprint, and with a space as `od` and `hexdump` do.
+    private static func hexForms(of value: [UInt8]) -> [[UInt8]] {
+        var forms: [[UInt8]] = []
+        for separator: UInt8? in [nil, 0x3a, 0x20] {
+            for digits in [Array("0123456789abcdef".utf8), Array("0123456789ABCDEF".utf8)] {
+                var form: [UInt8] = []
+                form.reserveCapacity(value.count * 3)
+                for (index, byte) in value.enumerated() {
+                    if index > 0, let separator { form.append(separator) }
+                    form.append(digits[Int(byte >> 4)])
+                    form.append(digits[Int(byte & 0x0f)])
+                }
+                forms.append(form)
+            }
+        }
+        return forms
+    }
+
+    /// One way of percent-encoding: the characters besides letters and
+    /// digits that it leaves as they are, and what it makes of a space.
+    private struct PercentStyle {
+        let unescaped: [UInt8]
+        let plusForSpace: Bool
+
+        init(_ unescaped: String, plusForSpace: Bool = false) {
+            self.unescaped = Array(unescaped.utf8)
+            self.plusForSpace = plusForSpace
+        }
+    }
+
+    /// The encoders differ in what they leave alone. A value with `!` or
+    /// `/` in it comes out of each of these in a form of its own.
+    private static let percentStyles = [
+        // RFC 3986: curl, Swift, Python's quote(safe="").
+        PercentStyle("-._~"),
+        // Python's quote_plus, Go's QueryEscape, Ruby's CGI.escape.
+        PercentStyle("-._~", plusForSpace: true),
+        // JavaScript's encodeURIComponent.
+        PercentStyle("-_.!~*'()"),
+        // Python's urllib.parse.quote as it is called by default.
+        PercentStyle("-._~/"),
+        // A form as a browser sends it, URLSearchParams, Java's URLEncoder.
+        PercentStyle("-._*", plusForSpace: true),
+        // PHP's urlencode.
+        PercentStyle("-._", plusForSpace: true),
+        // .NET's UrlEncode.
+        PercentStyle("-_.!*()", plusForSpace: true),
+    ]
+
+    /// The value percent-encoded as in a URL or a form body, each way with
+    /// its escapes in upper case (`%2F`) and in lower case (`%2f`).
+    /// Nothing for a value of letters, digits, `-`, `.` and `_`: every
+    /// encoder leaves it as it is.
+    private static func percentForms(of value: [UInt8]) -> [[UInt8]] {
+        let upper = Array("0123456789ABCDEF".utf8)
+        let lower = Array("0123456789abcdef".utf8)
+        var forms: [[UInt8]] = []
+        for style in percentStyles {
+            for digits in [upper, lower] {
+                var form: [UInt8] = []
+                form.reserveCapacity(value.count * 3)
+                for byte in value {
+                    if byte.isASCIILetterOrDigit || style.unescaped.contains(byte) {
+                        form.append(byte)
+                    } else if byte == 0x20, style.plusForSpace {
+                        form.append(0x2b)
+                    } else {
+                        form.append(0x25)
+                        form.append(digits[Int(byte >> 4)])
+                        form.append(digits[Int(byte & 0x0f)])
+                    }
+                }
+                if form != value { forms.append(form) }
+            }
+        }
+        return forms
+    }
+}
+
+private extension UInt8 {
+    var isASCIILetterOrDigit: Bool {
+        (self >= 0x30 && self <= 0x39) || (self >= 0x41 && self <= 0x5a) || (self >= 0x61 && self <= 0x7a)
     }
 }
