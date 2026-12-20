@@ -268,9 +268,12 @@ final class WithdrawnRequestTests: XCTestCase {
             Add(record: RecordDraft(ref: try Ref("demo/new")), secrets: [SecretInput(source: .prompt)]),
             paths: harness.paths)
         wait("the person is asked for the value") { approver.prompts.count == 1 }
+        // The record this test starts with was added too, and its entry
+        // is the log's last until the refusal is written.
+        let entries = log.count
         adding.leave()
         wait("the prompt is taken back", timeout: 4) { approver.withdrawn == 1 }
-        wait("the refusal is in the log") { log.last?.operation == "add" }
+        wait("the refusal is in the log") { log.count > entries }
         assertLoggedAsGone("add", records: ["demo/new"])
 
         approver.type(Data("typed-FAKE-value-0000000001".utf8))
