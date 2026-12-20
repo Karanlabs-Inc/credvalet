@@ -133,8 +133,25 @@ final class AppController {
     func quit() {
         Task { @MainActor in
             await stop()
+            // AppKit does not quit while a window has a sheet up, such as
+            // the question before a rule is removed: `terminate` returns
+            // and says nothing.
+            closeSheets()
             NSApp.terminate(nil)
+            // Still here, so it was refused all the same. The daemon has
+            // stopped and its clients were told, so an app that stayed
+            // would look alive in the menu bar and answer nobody.
+            exit(0)
         }
+    }
+
+    /// Ends every sheet and every modal session, so that nothing is left
+    /// that holds the app open.
+    private func closeSheets() {
+        for window in NSApp.windows {
+            for sheet in window.sheets { window.endSheet(sheet) }
+        }
+        if NSApp.modalWindow != nil { NSApp.abortModal() }
     }
 
     /// Quits cleanly on Ctrl-C and on `kill`, so the socket file is
