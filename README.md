@@ -361,6 +361,11 @@ switched live between System, Light and Dark in Settings.
 The records you used last are at the top. The shortcut can be changed in
 Settings.
 
+On a full menu bar macOS puts the key away: behind the notch, or behind
+the arrow that shows hidden items. Nothing depends on seeing it. A request
+for approval comes up in a panel of its own, the shortcut works, and
+opening CredValet again from Spotlight or the Finder brings up its window.
+
 <img src="docs/images/quick-access.png" width="348" alt="The panel under the menu bar: a search field, a line that says one approval is in effect with a Revoke All button next to it, three records under Recently Used, and the others under All Records.">
 
 | Do this | And CredValet |
