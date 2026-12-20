@@ -40,6 +40,28 @@ enum FakeSecret {
         return (["-----BEGIN " + "PRIVATE KEY-----"] + lines + ["-----END " + "PRIVATE KEY-----"]).joined(separator: "\n")
     }
 
+    /// A private key block as `openssl genpkey` writes it for the curves
+    /// with short keys: sixteen bytes that say which kind of key follows,
+    /// then its 32 bytes, as one line of 64 Base64 characters. `curve` is
+    /// the last byte of the key type: 0x70 for Ed25519, 0x6E for X25519.
+    /// The key bytes are made up.
+    static func shortKeyBlock(curve: UInt8 = 0x70, seed: UInt64 = 30) -> String {
+        let kind: [UInt8] = [0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, curve, 0x04, 0x22, 0x04, 0x20]
+        let line = Data(kind + Array(body(32, seed: seed).utf8)).base64EncodedString()
+        return ["-----BEGIN " + "PRIVATE KEY-----", line, "-----END " + "PRIVATE KEY-----"].joined(separator: "\n")
+    }
+
+    /// A generated password with punctuation: every fourth character is
+    /// a sign.
+    static func password(_ count: Int, seed: UInt64 = 40) -> String {
+        let signs = Array("$!@#&*^%")
+        var result = ""
+        for (index, character) in body(count, seed: seed).enumerated() {
+            result.append(index % 4 == 3 ? signs[(index / 4) % signs.count] : character)
+        }
+        return result
+    }
+
     /// One of each published format, with the kind the detector should name.
     static var tokens: [(kind: String, token: String)] {
         [
@@ -349,6 +371,218 @@ final class SecretDetectorTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 20, "scanning two megabytes should take well under a second in a release build")
     }
 
+    // MARK: Keys with short blocks
+
+    func testShortKeyBlocks() {
+        // An Ed25519 key is one line of 64 characters. It used to pass,
+        // because a block needed a hundred.
+        let ed25519 = FakeSecret.shortKeyBlock()
+        XCTAssertEqual(ed25519.split(separator: "\n")[1].count, 64)
+        let findings = SecretDetector.scan("deploy with this:\n\(ed25519)\nthanks")
+        XCTAssertEqual(findings.map(\.kind), ["private key (PEM block)"])
+        XCTAssertEqual(findings.first?.preview, "-----BEGIN PRIVATE KEY-----")
+        XCTAssertEqual(findings.first?.length, ed25519.count)
+
+        XCTAssertEqual(kinds(FakeSecret.shortKeyBlock(curve: 0x6E)), ["private key (PEM block)"], "X25519")
+        XCTAssertEqual(kinds(ed25519.replacingOccurrences(of: "\n", with: "\r\n")), ["private key (PEM block)"])
+        XCTAssertEqual(kinds(ed25519.replacingOccurrences(of: "\n", with: " ")), ["private key (PEM block)"])
+        // Inside a JSON string, and inside a JSON string in a JSON string.
+        XCTAssertEqual(kinds("{\"key\": \"" + ed25519.replacingOccurrences(of: "\n", with: "\\n") + "\\n\"}"), ["private key (PEM block)"])
+        XCTAssertEqual(kinds(ed25519.replacingOccurrences(of: "\n", with: "\\\\n")), ["private key (PEM block)"])
+        // A second, shorter line, as the 448 curves have.
+        let twoLines = ed25519.replacingOccurrences(of: "\n-----END", with: "\n" + FakeSecret.body(36, seed: 31) + "\n-----END")
+        XCTAssertEqual(kinds(twoLines), ["private key (PEM block)"])
+    }
+
+    func testShortBlocksThatAreNotKeys() {
+        let begin = "-----BEGIN " + "PRIVATE KEY-----"
+        let end = "-----END " + "PRIVATE KEY-----"
+        let line = FakeSecret.shortKeyBlock().split(separator: "\n")[1]
+        let cases = [
+            // Placeholders in the place of the key.
+            "\(begin)\n" + String(repeating: "X", count: 64) + "\n\(end)",
+            "\(begin)\nbase64encodedprivatekeymaterialgoeshereinsteadofthis\n\(end)",
+            "\(begin)\n\(line.prefix(48))...\n\(end)",
+            "\(begin)\n<paste the 64 characters of your key here, all of them>\n\(end)",
+            // A sentence between the two lines, made of letters and digits.
+            "\(begin) then the Base64 lines of the key and at the end 2 more dashes and \(end)",
+            // A hash is not key material, and neither is half a line.
+            "\(begin)\n" + FakeSecret.body(40, FakeSecret.hex) + "\n\(end)",
+            "\(begin)\n\(line.prefix(30))\n\(end)",
+            "\(begin)\n\(line.prefix(42))\n\(end)",
+            // One line and no end: a header in a sentence, then a word that
+            // happens to be long.
+            "The file starts with \(begin) and the commit is \(line)",
+        ]
+        for text in cases {
+            XCTAssertEqual(kinds(text), [], String(text.dropFirst(begin.count).prefix(50)))
+        }
+    }
+
+    // MARK: Placeholder words
+
+    func testAPlaceholderWordInARealKeyDoesNotExcuseIt() {
+        // Generated keys hold "test", "your" or "abcde" by chance, in any
+        // mix of cases, about once in five thousand. Each of these passed.
+        let base64 = FakeSecret.base62 + "+/"
+        let jwt = FakeSecret.jwt.prefix(while: { _ in true }).split(separator: ".").prefix(2).joined(separator: ".")
+            + "." + FakeSecret.body(20, FakeSecret.base64url) + "yOuR" + FakeSecret.body(19, FakeSecret.base64url, seed: 2)
+        let cases: [(kind: String, text: String)] = [
+            ("GitHub token", "ghp_" + FakeSecret.body(16) + "tEsT" + FakeSecret.body(16, seed: 2)),
+            ("GitHub token", "ghp_" + FakeSecret.body(30) + "toDo" + FakeSecret.body(2, seed: 2)),
+            ("live secret key", "sk_live_" + FakeSecret.body(10) + "yOuR" + FakeSecret.body(10, seed: 2)),
+            ("live secret key", "sk_live_" + FakeSecret.body(10) + "AbCdE" + FakeSecret.body(9, seed: 2)),
+            ("live secret key", "sk_live_" + "FaKe" + FakeSecret.body(20)),
+            ("Anthropic API key", "sk-ant-" + "api03-" + FakeSecret.body(40, FakeSecret.base64url) + "xXxX" + FakeSecret.body(49, FakeSecret.base64url, seed: 2)),
+            ("API key", "sk-" + FakeSecret.body(20, FakeSecret.hex) + "12345" + FakeSecret.body(23, FakeSecret.hex, seed: 2)),
+            ("Shopify token", "shpat_" + FakeSecret.body(10, FakeSecret.hex) + "abcde" + FakeSecret.body(17, FakeSecret.hex, seed: 2)),
+            ("Slack token", "xoxb-" + "210987654321-2109876543210-" + FakeSecret.body(10) + "TEST" + FakeSecret.body(10, seed: 2)),
+            ("Google API key", "AIza" + FakeSecret.body(15, FakeSecret.base64url) + "Your" + FakeSecret.body(16, FakeSecret.base64url, seed: 2)),
+            ("Telegram bot token", "7654321098:AA" + FakeSecret.body(14, FakeSecret.base64url) + "fAkE" + FakeSecret.body(15, FakeSecret.base64url, seed: 2)),
+            ("AWS access key with its secret key", "AKIA" + FakeSecret.body(16, FakeSecret.upper) + " " + FakeSecret.body(18, base64) + "TeSt" + FakeSecret.body(18, base64, seed: 2)),
+            ("AWS access key with its secret key", "AKIA" + "TEST" + FakeSecret.body(12, FakeSecret.upper) + " " + FakeSecret.body(40, base64)),
+            ("bearer token (JWT)", "Authorization: Bearer \(jwt)"),
+            ("JSON Web Token", "ACCESS_TOKEN=\(jwt)"),
+        ]
+        for (kind, text) in cases {
+            XCTAssertEqual(kinds(text), [kind], String(text.prefix(12)) + "…")
+        }
+    }
+
+    func testMadeUpTokensStayExcused() {
+        let cases = [
+            // The word, and nothing generated around it.
+            "xoxb-your-slack-bot-token-goes-here",
+            "xoxb-test-000000000000-000000000000-abcdefghijklmnopqrstuvwx",
+            "sk_live_" + "testtesttesttesttesttest0",
+            "ghp_" + "YOURTOKENHEREYOURTOKENHEREYOURTOKEN12",
+            "sk-proj-" + "your-openai-project-key-goes-here-replace-me-0000",
+            "glpat-" + "your_gitlab_token_here_1",
+            // Masked: the prefix, then the same character over and over.
+            "sk-ant-" + "api03-" + String(repeating: "x", count: 80),
+            "sk-ant-" + "api03-" + String(repeating: "0", count: 80),
+            "ghp_" + String(repeating: "X", count: 30) + "a1B2c3",
+            // A long placeholder word is not there by chance.
+            "ghp_" + "ThisIsNotARealTokenItIsAnExample0001",
+            "sk_live_" + FakeSecret.body(10) + "EXAMPLE" + FakeSecret.body(10, seed: 2),
+            "AIza" + FakeSecret.body(14, FakeSecret.base64url) + "REDACTED" + FakeSecret.body(13, FakeSecret.base64url, seed: 2),
+            "Authorization: Bearer " + FakeSecret.jwt + "placeholder",
+        ]
+        for text in cases {
+            XCTAssertEqual(kinds(text), [], text)
+        }
+    }
+
+    // MARK: Where a token may start
+
+    func testATokenAfterANameIsFound() {
+        // "mykey_ghp_…" used to pass: the prefix did not start a word.
+        let github = "ghp_" + FakeSecret.body(36)
+        let stripe = "sk_live_" + FakeSecret.body(24)
+        XCTAssertEqual(kinds("mykey_\(github)"), ["GitHub token"])
+        XCTAssertEqual(kinds("prod_\(stripe)"), ["live secret key"])
+        XCTAssertEqual(kinds("backup-\(github)"), ["GitHub token"])
+        XCTAssertEqual(kinds("old.\(github)"), ["GitHub token"])
+        XCTAssertEqual(kinds("x=\(github)"), ["GitHub token"])
+        XCTAssertEqual(kinds("github:\(github)"), ["GitHub token"])
+        XCTAssertEqual(kinds("MY_AWS_AKIA" + FakeSecret.body(16, FakeSecret.upper) + ":" + FakeSecret.body(40, FakeSecret.base62 + "+/")), ["AWS access key with its secret key"])
+        // The finding is the token, without the name before it.
+        let text = "use prod_\(stripe) here"
+        XCTAssertEqual(SecretDetector.scan(text).first.map { String(decoding: Array(text.utf8)[$0.range], as: UTF8.self) }, stripe)
+        // A made-up token does not hide the real one glued to it.
+        XCTAssertFalse(kinds("sk-" + String(repeating: "x", count: 48) + "-" + github).isEmpty)
+        XCTAssertFalse(kinds("glpat-" + String(repeating: "0", count: 30) + "_" + github).isEmpty)
+        // Nor does a row of one character after a real one.
+        XCTAssertEqual(kinds("glpat-" + FakeSecret.body(20) + String(repeating: "c", count: 27)), ["GitLab token"])
+
+        // After a letter or a digit it is the middle of something else.
+        XCTAssertEqual(kinds("abc\(github)"), [])
+        XCTAssertEqual(kinds("7\(stripe)"), [])
+        // Names that have a prefix in them, and no token after it.
+        let names = [
+            "get_hf_hub_download_from_the_cache_directory_2024",
+            "the-sk-learn-pipeline-and-the-rest-of-the-words-2024",
+            "my_secret_santa_list_for_the_office_party_2024_final",
+            "ci-npm_config_registry_and_npm_config_cache_2024",
+            "feature_ghp_integration_enabled",
+            "123e4567-e89b-42d3-a456-426614174000",
+            "test-xoxb-token-fixture-for-the-slack-client",
+            "get_github_pat_from_the_environment_or_fail_with_an_error_message_2",
+            "my-glpat-token-for-ci-runners-2024",
+        ]
+        for name in names {
+            XCTAssertEqual(kinds(name), [], name)
+        }
+    }
+
+    // MARK: Passwords with punctuation
+
+    func testQuotedValuesWithPunctuation() {
+        // A value with "$" or "!" in it was never reported: the scan stopped
+        // at the first sign and took what followed for code.
+        let password = FakeSecret.password(27)
+        XCTAssertTrue(password.contains("$") && password.contains("!"))
+        let cases = [
+            "export DB_PASSWORD='\(password)'",
+            "DB_PASSWORD=\"\(password)\"",
+            "password: \"\(password)\"",
+            "{\"db\": {\"password\": \"\(password)\"}}",
+            "{\\\"password\\\": \\\"\(password)\\\"}",
+            "const apiSecret = `\(password)`;",
+            "mysql --password '\(password)' -h db.example.org",
+            "client_secret = '\(password)' # do not commit",
+        ]
+        for text in cases {
+            let findings = SecretDetector.scan(text)
+            XCTAssertEqual(findings.map(\.kind), ["secret value"], text.replacingOccurrences(of: password, with: "<password>"))
+            XCTAssertEqual(findings.first?.length, password.count)
+            XCTAssertEqual(findings.first.map { String(decoding: Array(text.utf8)[$0.range], as: UTF8.self) }, password)
+        }
+        let finding = SecretDetector.scan("export DB_PASSWORD='\(password)'").first
+        XCTAssertEqual(finding?.preview, "DB_PASSWORD=…")
+        // Signs count towards the length: twenty characters, five of them
+        // signs, are a generated password.
+        XCTAssertEqual(kinds("PASSWORD='\(FakeSecret.password(20))'"), ["secret value"])
+        // The other kind of quote inside is part of the value.
+        XCTAssertEqual(kinds("PASSWORD=\"\(FakeSecret.password(12))'\(FakeSecret.password(12, seed: 41))\""), ["secret value"])
+    }
+
+    func testQuotedTextThatIsNotAPassword() {
+        let cases = [
+            // The name does not say credential.
+            "greeting: \"\(FakeSecret.password(27))\"",
+            // Variables, templates and commands, not values.
+            "API_KEY=\"${STRIPE_API_KEY_FROM_THE_ENVIRONMENT_2024}\"",
+            "API_KEY=\"$stripeApiKey2024FromTheEnvironment9\"",
+            "API_KEY=\"prefix-${STRIPE_API_KEY_2024}-suffix-a1B2c3D4\"",
+            "API_KEY=\"$(vault_read_secret_v2/stripe/a1B2c3D4e5F6)\"",
+            "API_KEY=\"%STRIPE_API_KEY_2024_a1B2c3D4e5%\"",
+            "token: \"{{secrets.deploy_token_2024_a1B2c3D4}}\"",
+            "token: \"#{ENV['DEPLOY_TOKEN_2024_a1B2c3D4']}\"",
+            "password: \"<your-password-a1B2c3D4e5F6g7H8>\"",
+            "password: \"[a1B2c3D4e5F6g7H8i9J0k1L2]\"",
+            // A URL, a path and the hash of a password.
+            "token: \"https://example.org/callback?code=a1B2c3D4e5F6g7H8\"",
+            "password: \"/run/secrets/db_password_a1B2c3D4e5F6\"",
+            "encrypted_password: \"$2b$12$\(FakeSecret.body(22))/\(FakeSecret.body(30, seed: 2))\"",
+            "password: \"$argon2id$v=19$m=65536,t=3,p=4$\(FakeSecret.body(22))$\(FakeSecret.body(43, seed: 2))\"",
+            // A sentence has spaces. A generated password has none.
+            "password: \"correct horse battery staple 2024! a1B2c3D4e5F6\"",
+            "token: \"Bearer of bad news: a1B2c3D4e5F6g7H8i9J0\"",
+            // Placeholders, and values too short to be generated.
+            "password: \"p@ssw0rd-goes-here-12345\"",
+            "password: \"****************************\"",
+            "password: \"!!!change-me-before-deploying!!!\"",
+            "DB_PASSWORD='hunter2!'",
+            "DB_PASSWORD='a1!B2@c3#D4$e5%'",
+            // No closing quote on the line.
+            "DB_PASSWORD='\(FakeSecret.password(27))\nNEXT=1",
+        ]
+        for text in cases {
+            XCTAssertEqual(kinds(text), [], text)
+        }
+    }
+
     // MARK: Time
 
     /// Scans on another thread and gives up after `seconds`, so that a scan
@@ -403,6 +637,14 @@ final class SecretDetectorTests: XCTestCase {
             ("quotes", "a=\"b='c=`"),
             ("colons", ":"),
             ("dashes", "-"),
+            // Passwords in quotes that open and never close, or close
+            // inside the next one.
+            ("open quotes", "pwd=\"!"),
+            ("quoted passwords in each other", "a_pwd=\"b_pwd='c_pwd=`"),
+            // A token prefix after every name.
+            ("prefixes after names", "x_" + "ghp" + "_"),
+            // Key blocks too short to be keys.
+            ("empty key blocks", "-----BEGIN " + "PRIVATE KEY-----\nAAAA\n-----END " + "PRIVATE KEY-----\n"),
         ]
         let token = "ghp_" + FakeSecret.body(36)
         for (name, unit) in hard {

@@ -421,6 +421,73 @@ private enum NameRules {
     }
 }
 
+// MARK: - Telling generated text from words
+
+/// Counts what tells generated text from words.
+///
+/// Generated text keeps switching between lower case, upper case and
+/// digits, or (in a one-case alphabet such as Base32) strings consonants
+/// together in a way no word does. Words do neither.
+private struct Randomness {
+    private var alnum = 0
+    private var digits = 0
+    private var letters = 0
+    private var symbols = 0
+    private var switches = 0
+    private var consonants = 0
+    private var longestConsonants = 0
+    private var previousClass = 0
+
+    mutating func take(_ byte: UInt8) {
+        let thisClass = byte.isDigit ? 1 : byte.isLower ? 2 : byte.isUpper ? 3 : 0
+        if thisClass == 0 {
+            // Separators end a word. They are not a switch.
+            consonants = 0
+            // "$", "!", "@": what a password has and a name has not.
+            if !ByteSet.value.contains(byte) { symbols += 1 }
+            return
+        }
+        alnum += 1
+        if previousClass != 0, previousClass != thisClass { switches += 1 }
+        previousClass = thisClass
+        if thisClass == 1 {
+            digits += 1
+            consonants = 0
+        } else {
+            letters += 1
+            switch byte.lowercased {
+            case 0x61, 0x65, 0x69, 0x6F, 0x75, 0x79: consonants = 0
+            default:
+                consonants += 1
+                longestConsonants = max(longestConsonants, consonants)
+            }
+        }
+    }
+
+    /// Passes over a character that is not to be judged. It ends a word,
+    /// as a separator does.
+    mutating func skip() {
+        consonants = 0
+    }
+
+    /// The verdict, for a value of at least `minimum` letters and digits.
+    ///
+    /// A name such as `getApiKeyV2` switches case as well, so a value
+    /// needs two digits and six letters before its switches count.
+    /// `lenient` is for text that follows the prefix of a token format,
+    /// where no such name is to be expected: one digit and four letters
+    /// will do, and a long string of consonants needs no digit at all.
+    /// With `countingSymbols`, characters such as `$` and `!` count
+    /// towards the length. Only a value in quotes can have them.
+    func looksRandom(minimum: Int, lenient: Bool = false, countingSymbols: Bool = false) -> Bool {
+        guard alnum + (countingSymbols ? symbols : 0) >= minimum, alnum >= 2 else { return false }
+        guard letters >= (lenient ? 4 : 6) else { return false }
+        if lenient, longestConsonants >= 6 { return true }
+        guard digits >= (lenient ? 1 : 2) else { return false }
+        return Double(switches) / Double(alnum - 1) >= 0.25 || longestConsonants >= 6
+    }
+}
+
 // MARK: - The scanner
 
 private struct Scanner {
@@ -436,6 +503,15 @@ private struct Scanner {
         "xxxx", "your", "example", "placeholder", "redacted", "changeme", "dummy", "sample", "fake",
         "test", "todo", "12345", "abcde", "qwert",
     ].map { Array($0.utf8) }
+
+    /// A placeholder word of this length or more is not in a generated
+    /// value by chance: for six letters the odds are less than one in ten
+    /// million. Four letters turn up once in a few thousand keys.
+    private static let longPlaceholderWord = 6
+
+    /// How many letters and digits must be left of a token, once its
+    /// placeholder words are taken out, for the rest to count as generated.
+    private static let restOfTokenMinimum = 12
 
     /// The placeholder words that start with each byte, so that a value is
     /// searched for all of them in one pass.
@@ -588,20 +664,32 @@ private struct Scanner {
 
     // MARK: Judging a value
 
-    /// Made-up values: `xxxxxxxx`, `your-key-here`, `abcabcabc`, the
-    /// vendors' own `…EXAMPLE` keys.
-    private func isPlaceholder(_ range: Range<Int>) -> Bool {
-        let value = bytes[range]
+    /// A value with too little in it to be generated: `xxxxxxxx`,
+    /// `0000000000000001`, `abcabcabc`.
+    ///
+    /// With `masked` on, a value counts too when fewer than twelve of its
+    /// characters differ from the one before: `api03-0000000000000000`,
+    /// a key someone has blanked out. There is no room for a real key in
+    /// it, however long the row of zeros.
+    private func hasLittleVariety(_ range: Range<Int>, masked: Bool = false) -> Bool {
         var seen = [Bool](repeating: false, count: 256)
         var distinct = 0
-        for byte in value where !seen[Int(byte)] {
-            seen[Int(byte)] = true
-            distinct += 1
+        var same = 0
+        var previous: UInt8?
+        for index in range {
+            let byte = bytes[index]
+            if !seen[Int(byte)] {
+                seen[Int(byte)] = true
+                distinct += 1
+            }
+            if byte == previous { same += 1 }
+            previous = byte
         }
         if distinct < 6 { return true }
+        if masked, range.count - same < Self.restOfTokenMinimum { return true }
 
         // The same few characters over and over.
-        for period in 1...8 where value.count >= period * 3 {
+        for period in 1...8 where range.count >= period * 3 {
             var repeats = true
             var index = range.lowerBound
             while index + period < range.upperBound {
@@ -613,7 +701,14 @@ private struct Scanner {
             }
             if repeats { return true }
         }
+        return false
+    }
 
+    /// Made-up values under a name or in a URL: `xxxxxxxx`,
+    /// `your-key-here`, `abcabcabc`, anything with a placeholder word in
+    /// it. Test keys (`sk_test_…`) count as made up here too.
+    private func isPlaceholder(_ range: Range<Int>) -> Bool {
+        if hasLittleVariety(range) { return true }
         let wordsByFirstByte = Self.placeholderWordsByFirstByte
         for index in range {
             for word in wordsByFirstByte[Int(bytes[index].lowercased)] where index + word.count <= range.upperBound {
@@ -623,46 +718,49 @@ private struct Scanner {
         return false
     }
 
+    /// Whether a token in a published format is made up.
+    ///
+    /// A placeholder word in it does not settle that. Real keys hold
+    /// "test", "your" or "abcde" by chance, in any mix of cases, about
+    /// once in five thousand, and each of those would pass. So a short
+    /// word counts only when what is left of the token without it does
+    /// not look generated: `xoxb-your-slack-token-here` and
+    /// `sk-ant-api03-xxxxxxxx…` are made up, a GitHub token that happens
+    /// to spell `tEsT` is not. A long word such as `EXAMPLE`, which the
+    /// keys in vendors' documentation carry, is not there by chance.
+    ///
+    /// With `shortWords` off, short words are not looked at. That is for
+    /// a value too short to have much left without one.
+    private func isMadeUpToken(_ range: Range<Int>, shortWords: Bool = true) -> Bool {
+        if hasLittleVariety(range, masked: true) { return true }
+        var rest = Randomness()
+        var sawShortWord = false
+        var wordEnd = range.lowerBound
+        let wordsByFirstByte = Self.placeholderWordsByFirstByte
+        for index in range {
+            for word in wordsByFirstByte[Int(bytes[index].lowercased)] where index + word.count <= range.upperBound {
+                guard hasPrefixIgnoringCase(word, at: index) else { continue }
+                if word.count >= Self.longPlaceholderWord { return true }
+                sawShortWord = true
+                wordEnd = max(wordEnd, index + word.count)
+            }
+            if index < wordEnd {
+                rest.skip()
+            } else {
+                rest.take(bytes[index])
+            }
+        }
+        return shortWords && sawShortWord && !rest.looksRandom(minimum: Self.restOfTokenMinimum, lenient: true)
+    }
+
     /// Whether a value reads like the output of a random generator and not
     /// like words, a path, a date or a version.
     ///
-    /// Generated text keeps switching between lower case, upper case and
-    /// digits, or (in a one-case alphabet such as Base32) strings
-    /// consonants together in a way no word does. Words do neither.
-    private func looksRandom(_ range: Range<Int>, minimum: Int) -> Bool {
-        var alnum = 0
-        var digits = 0
-        var letters = 0
-        var switches = 0
-        var consonants = 0
-        var longestConsonants = 0
-        var previousClass = 0
-        for index in range {
-            let byte = bytes[index]
-            let thisClass = byte.isDigit ? 1 : byte.isLower ? 2 : byte.isUpper ? 3 : 0
-            if thisClass == 0 {
-                // Separators end a word. They are not a switch.
-                consonants = 0
-                continue
-            }
-            alnum += 1
-            if previousClass != 0, previousClass != thisClass { switches += 1 }
-            previousClass = thisClass
-            if thisClass == 1 {
-                digits += 1
-                consonants = 0
-            } else {
-                letters += 1
-                switch byte.lowercased {
-                case 0x61, 0x65, 0x69, 0x6F, 0x75, 0x79: consonants = 0
-                default:
-                    consonants += 1
-                    longestConsonants = max(longestConsonants, consonants)
-                }
-            }
-        }
-        guard alnum >= minimum, digits >= 2, letters >= 6 else { return false }
-        return Double(switches) / Double(alnum - 1) >= 0.25 || longestConsonants >= 6
+    /// See `Randomness.looksRandom` for `lenient` and `countingSymbols`.
+    private func looksRandom(_ range: Range<Int>, minimum: Int, lenient: Bool = false, countingSymbols: Bool = false) -> Bool {
+        var randomness = Randomness()
+        for index in range { randomness.take(bytes[index]) }
+        return randomness.looksRandom(minimum: minimum, lenient: lenient, countingSymbols: countingSymbols)
     }
 
     /// `123e4567-e89b-12d3-a456-426614174000`. An id, whatever it is
@@ -704,8 +802,10 @@ private struct Scanner {
         let bearer = Marker.bearer
         var index = 0
         while index < bytes.count, !isFull {
-            // A token starts a word. "my_ghp_…" is an identifier.
-            if index > 0, ByteSet.url.contains(bytes[index - 1]) {
+            // A token starts a word, or follows the "_" or "-" of a name
+            // somebody put before it: "prod_sk_live_…", "mykey-ghp_…".
+            // After a letter or a digit it is the middle of something else.
+            if index > 0, ByteSet.alnum.contains(bytes[index - 1]) {
                 index += 1
                 continue
             }
@@ -717,7 +817,7 @@ private struct Scanner {
             if byte.lowercased == 0x62, hasPrefixIgnoringCase(bearer, at: index) {
                 var start = index + bearer.count
                 while start < bytes.count, bytes[start].isBlank { start += 1 }
-                if start > index + bearer.count, let end = jwtEnd(at: start), !isPlaceholder(start..<end) {
+                if start > index + bearer.count, let end = jwtEnd(at: start), !isMadeUpToken(start..<end) {
                     add("bearer token (JWT)", "eyJ…", start..<end)
                     index = end
                     continue
@@ -753,7 +853,16 @@ private struct Scanner {
         guard tokenCost.turnedDown < Self.judgedPerRun else { return nil }
         // A body longer than any token is judged by its beginning.
         let judged = bodyStart..<min(end, bodyStart + Self.maximumValueLength)
-        guard !isPlaceholder(judged), !rule.mustLookRandom || looksRandom(judged, minimum: rule.minimum) else {
+        var genuine = !isMadeUpToken(judged)
+        if genuine, rule.mustLookRandom { genuine = looksRandom(judged, minimum: rule.minimum) }
+        // Glued to a name with "_" or "-", the prefix may be a word of
+        // that name and the "body" the words after it:
+        // `get_github_pat_from_the_environment_…`. A generated body tells
+        // the two apart.
+        if genuine, start > 0, bytes[start - 1] == 0x5F || bytes[start - 1] == 0x2D {
+            genuine = looksRandom(judged, minimum: Self.restOfTokenMinimum, lenient: true)
+        }
+        guard genuine else {
             tokenCost.turnedDown += 1
             return nil
         }
@@ -772,7 +881,9 @@ private struct Scanner {
         // Twenty-one characters are enough to know that it is not twenty.
         while end < bytes.count, end - start <= 20, ByteSet.upperAlnum.contains(bytes[end]) { end += 1 }
         guard end - start == 20, end == bytes.count || !ByteSet.word.contains(bytes[end]) else { return nil }
-        guard !isPlaceholder(start..<end) else { return nil }
+        // Sixteen characters after the prefix: too few to judge by what a
+        // short word leaves over.
+        guard !isMadeUpToken(start..<end, shortWords: false) else { return nil }
 
         // Key ids that stand close together share most of their
         // surroundings. What was searched for one is not searched again.
@@ -792,7 +903,7 @@ private struct Scanner {
             // Forty characters exactly: not the tail of something longer
             // that the window cut in two, and not a padded Base64 blob.
             let whole = (index == 0 || !ByteSet.base64.contains(bytes[index - 1])) && (runEnd == bytes.count || bytes[runEnd] != 0x3D)
-            if run.count == 40, whole, !run.overlaps(start..<end), !isPlaceholder(run),
+            if run.count == 40, whole, !run.overlaps(start..<end), !isMadeUpToken(run),
                bytes[run].contains(where: \.isLower), bytes[run].contains(where: \.isUpper),
                bytes[run].contains(where: \.isDigit) {
                 add("AWS access key with its secret key", String(decoding: bytes[start..<start + 4], as: UTF8.self) + "…", run)
@@ -809,6 +920,10 @@ private struct Scanner {
     /// A PEM private key: the header and enough Base64 lines to be a key.
     /// A header on its own, or one followed by "...", is somebody talking
     /// about keys.
+    ///
+    /// "Enough" is a hundred characters in long lines, with or without
+    /// the closing line. A whole block needs less: an Ed25519 key is one
+    /// line of 64 characters between its two marker lines.
     ///
     /// A block ends where the next one begins, so no part of the text is
     /// read for more than one header. A text made of nothing but headers
@@ -853,7 +968,7 @@ private struct Scanner {
                 material += run
                 lastLineEnd = regionEnd
             }
-            guard material >= 100 else { continue }
+            guard material >= 100 || close.map({ isShortKey(headerEnd..<$0) }) == true else { continue }
 
             var end = lastLineEnd
             if let close {
@@ -862,6 +977,54 @@ private struct Scanner {
             }
             add("private key (PEM block)", "-----BEGIN \(label)-----", start..<end)
         }
+    }
+
+    /// Whether what stands between the two marker lines of a block is a
+    /// short key: Base64 in unbroken lines and nothing else, forty
+    /// characters or more, with the mix of characters key material has.
+    /// `XXXX…`, "base64 goes here" or a sentence is not.
+    private func isShortKey(_ region: Range<Int>) -> Bool {
+        var seen = [Bool](repeating: false, count: 256)
+        var count = 0
+        var distinct = 0
+        var hasUpper = false
+        var hasLower = false
+        var hasDigit = false
+        var line = 0
+        var sawShortLine = false
+        var index = region.lowerBound
+        while index < region.upperBound {
+            let byte = bytes[index]
+            if ByteSet.base64Padded.contains(byte) {
+                // Only the last line of a key is short. Words are short
+                // lines one after the other.
+                if line == 0, sawShortLine { return false }
+                line += 1
+                count += 1
+                if !seen[Int(byte)] {
+                    seen[Int(byte)] = true
+                    distinct += 1
+                }
+                hasUpper = hasUpper || byte.isUpper
+                hasLower = hasLower || byte.isLower
+                hasDigit = hasDigit || byte.isDigit
+                index += 1
+                continue
+            }
+            if byte == 0x5C {
+                // A line end as a JSON string writes it: `\n`, or `\\n`
+                // in a string inside a string.
+                while index < region.upperBound, bytes[index] == 0x5C { index += 1 }
+                guard index < region.upperBound, bytes[index] == 0x6E || bytes[index] == 0x72 else { return false }
+            } else if byte != 0x0A, byte != 0x0D, !byte.isBlank {
+                return false
+            }
+            if line > 0, line < 40 { sawShortLine = true }
+            line = 0
+            index += 1
+        }
+        // Base64 comes in groups of four characters.
+        return count >= 40 && count % 4 == 0 && distinct >= 12 && hasUpper && hasLower && hasDigit
     }
 
     // MARK: URLs
@@ -951,8 +1114,18 @@ private struct Scanner {
         guard name.count >= 2, name.count <= 64 else { return }
         var start = valueStart
         while start < bytes.count, bytes[start].isBlank { start += 1 }
-        if start + 1 < bytes.count, bytes[start] == 0x5C, bytes[start + 1].isQuote { start += 1 }
-        if start < bytes.count, bytes[start].isQuote { start += 1 }
+        // The quote the value opens with, and whether it is written `\"`,
+        // as inside a JSON string.
+        var quote: UInt8?
+        var quoteIsEscaped = false
+        if start + 1 < bytes.count, bytes[start] == 0x5C, bytes[start + 1].isQuote {
+            start += 1
+            quoteIsEscaped = true
+        }
+        if start < bytes.count, bytes[start].isQuote {
+            quote = bytes[start]
+            start += 1
+        }
         // `Authorization: Bearer <token>`.
         for word in Marker.authSchemes {
             if hasPrefixIgnoringCase(word, at: start), start + word.count < bytes.count, bytes[start + word.count].isBlank {
@@ -967,30 +1140,111 @@ private struct Scanner {
 
         // The value, without the dot of a sentence that ends after it.
         let (runEnd, end) = valueRun(from: start)
-        let value = start..<end
-        guard value.count >= 20, value.count <= Self.maximumValueLength else { return }
+        if let quote, let close = quotedEnd(from: start, quote: quote, escaped: quoteIsEscaped), close > runEnd {
+            // More stands between the quotes than letters, digits and the
+            // few signs of Base64: a password with `$`, `!` or `@` in it.
+            // The quotes say where it ends.
+            if judge(name: name, value: start..<close, costEnd: close, quoted: true) { return }
+            // Not a secret as a whole. The part before the first sign is
+            // still looked at below, as it is for a value without quotes.
+        }
         // A literal ends at a quote, a space, a comma. Anything else and
         // this is an expression, a URL or a reference such as credvalet://….
         if runEnd == end, runEnd < bytes.count, !ByteSet.afterValue.contains(bytes[runEnd]) { return }
+        _ = judge(name: name, value: start..<end, costEnd: runEnd, quoted: false)
+    }
+
+    /// Reports the value of an assignment if the name says it is a secret
+    /// and the value looks like a real one. `quoted` is true for the whole
+    /// text between two quotes, which may have any sign in it. Returns
+    /// whether it was reported.
+    private mutating func judge(name: Range<Int>, value: Range<Int>, costEnd: Int, quoted: Bool) -> Bool {
+        let start = value.lowerBound
+        guard value.count >= 20, value.count <= Self.maximumValueLength else { return false }
+        if quoted, isReference(value) { return false }
         // Paths.
-        if bytes[start] == 0x2F || bytes[start] == 0x7E || bytes[start] == 0x2E { return }
-        guard !isUUID(value), !overlaps(value), NameRules.mentionsSecret(bytes[name]) else { return }
-        valueCost.enter(runEnd)
-        guard valueCost.namesRead < Self.namesReadPerRun, valueCost.turnedDown < Self.judgedPerRun else { return }
+        if bytes[start] == 0x2F || bytes[start] == 0x7E || bytes[start] == 0x2E { return false }
+        guard !isUUID(value), !overlaps(value), NameRules.mentionsSecret(bytes[name]) else { return false }
+        valueCost.enter(costEnd)
+        guard valueCost.namesRead < Self.namesReadPerRun, valueCost.turnedDown < Self.judgedPerRun else { return false }
         valueCost.namesRead += 1
-        guard NameRules.saysSecret(bytes[name]) else { return }
-        guard !isPlaceholder(value), looksRandom(value, minimum: 20) else {
+        guard NameRules.saysSecret(bytes[name]) else { return false }
+        // A token in the shape of a JWT is judged like one in a published
+        // format. Anything else by the looser rule for named values.
+        let isJWT = !quoted && jwtEnd(at: start) == value.upperBound
+        let madeUp = isJWT ? isMadeUpToken(value) : isPlaceholder(value)
+        guard !madeUp, looksRandom(value, minimum: 20, countingSymbols: quoted) else {
             valueCost.turnedDown += 1
-            return
+            return false
         }
-        if NameRules.publicValuePrefixes.contains(where: { hasPrefix($0, at: start) }) { return }
+        if NameRules.publicValuePrefixes.contains(where: { hasPrefix($0, at: start) }) { return false }
         // `access_key = "AKIA…"` is the id half of an AWS key.
-        if value.count == 20, hasPrefix(Marker.akia, at: start) || hasPrefix(Marker.asia, at: start) { return }
+        if value.count == 20, hasPrefix(Marker.akia, at: start) || hasPrefix(Marker.asia, at: start) { return false }
 
         var shownName = String(decoding: bytes[name], as: UTF8.self)
         while shownName.hasPrefix("-") { shownName.removeFirst() }
-        let isJWT = jwtEnd(at: start) == end
         add(isJWT ? "JSON Web Token" : "secret value", "\(shownName)=" + (isJWT ? "eyJ…" : "…"), value)
+        return true
+    }
+
+    /// Where a text in quotes ends that begins at `start`: at the closing
+    /// quote, or at the backslash before it when the opening quote was
+    /// written `\"`. Nil if the line ends first, if the text is longer
+    /// than a value can be, or if it has a space or anything but printable
+    /// ASCII in it: a generated password has none, a sentence does.
+    private func quotedEnd(from start: Int, quote: UInt8, escaped: Bool) -> Int? {
+        let limit = min(bytes.count, start + Self.maximumValueLength + 2)
+        var index = start
+        while index < limit {
+            let byte = bytes[index]
+            if byte == quote {
+                let afterBackslash = index > start && bytes[index - 1] == 0x5C
+                if escaped { return afterBackslash ? index - 1 : index }
+                // Inside plain quotes, `\"` is a quote that is part of the text.
+                if !afterBackslash { return index }
+            } else if byte <= 0x20 || byte >= 0x7F {
+                return nil
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    /// Whether a text in quotes stands for a value instead of being one:
+    /// a URL, a variable (`$API_KEY`, `${API_KEY}`, `%API_KEY%`), a
+    /// template (`{{ key }}`, `<your key>`), or the hash of a password
+    /// (`$2b$12$…`).
+    private func isReference(_ range: Range<Int>) -> Bool {
+        guard let first = bytes[range].first, let last = bytes[range].last else { return false }
+        switch (first, last) {
+        case (0x3C, 0x3E), (0x7B, 0x7D), (0x5B, 0x5D), (0x28, 0x29), (0x25, 0x25): return true
+        default: break
+        }
+        for index in range {
+            let next: UInt8 = index + 1 < range.upperBound ? bytes[index + 1] : 0
+            switch bytes[index] {
+            case 0x24 where next == 0x7B || next == 0x28,
+                 0x7B where next == 0x7B,
+                 0x23 where next == 0x7B,
+                 0x3C where next == 0x25:
+                // `${…}`, `$(…)`, `{{ … }}`, `#{…}`, `<% … %>`.
+                return true
+            case 0x3A where index + 3 <= range.upperBound && hasPrefix(Marker.schemeEnd, at: index):
+                return true
+            default:
+                break
+            }
+        }
+        guard first == 0x24 else { return false }
+        // `$API_KEY` is a variable.
+        if bytes[range].dropFirst().allSatisfy({ ByteSet.word.contains($0) }) { return true }
+        // `$2b$12$…` and `$argon2id$…` are hashes: a short name between
+        // two dollar signs.
+        var index = range.lowerBound + 1
+        while index < range.upperBound, index - range.lowerBound <= 16, bytes[index].isLower || bytes[index].isDigit || bytes[index] == 0x2D {
+            index += 1
+        }
+        return index > range.lowerBound + 1 && index < range.upperBound && bytes[index] == 0x24
     }
 
     /// `123456789:AA…`: the bot's number, a colon, and 35 characters that
@@ -1003,7 +1257,7 @@ private struct Scanner {
         var end = bodyStart
         while end < bytes.count, end - bodyStart <= 35, ByteSet.url.contains(bytes[end]) { end += 1 }
         guard end - bodyStart == 35, bytes[bodyStart] == 0x41, bytes[bodyStart + 1] == 0x41 else { return }
-        guard !overlaps(start..<end), !isPlaceholder(bodyStart..<end) else { return }
+        guard !overlaps(start..<end), !isMadeUpToken(bodyStart..<end) else { return }
         add("Telegram bot token", "…:AA…", start..<end)
     }
 }
