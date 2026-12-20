@@ -227,6 +227,12 @@ struct AddCommand: ParsableCommand {
             if output.json { return try Output.json(record) }
             print("Added \(record.ref.url)")
             Output.describe(record)
+            if record.hosts.isEmpty, let example = record.service.flatMap({ ServiceCatalog.definition(id: $0) })?.hostToName {
+                // Every customer of such a service has a host of their
+                // own, and the key goes to that one only.
+                warn("It has no host yet, so it can be handed to programs but not sent in requests. "
+                    + "Name the host that is yours: `\(Brand.cli) edit \(record.ref.path) --host \(example)`")
+            }
             if source.clipboard { warn("The clipboard was cleared.") }
         }
     }
