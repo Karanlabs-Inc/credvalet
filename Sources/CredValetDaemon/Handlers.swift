@@ -295,6 +295,9 @@ extension Daemon {
             if draft.hosts == nil { hosts = recipe.defaultHostPatterns }
             if draft.auth == nil { auth = recipe.auth }
         }
+        // An empty recipe in the draft explicitly asks for none, rather
+        // than leaving the catalog to fill one in.
+        if auth?.isEmpty == true { auth = nil }
         try HostPattern.refuseSharedDomains(hosts)
         try auth?.validate()
         details.append("kind: \(kind.displayName)" + (service.map { ", service: \($0)" } ?? ""))

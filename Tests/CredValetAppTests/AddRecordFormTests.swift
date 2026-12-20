@@ -172,15 +172,28 @@ final class AddRecordFormTests: XCTestCase {
         XCTAssertEqual(problem(withoutSecret), "a record of this kind needs a secret")
     }
 
-    func testHostsAndTheWayTheSecretIsSentGoTogether() {
+    func testHostsAndTheWayTheSecretIsSentAreBothOptional() throws {
         var noHosts = form("myapp/internal")
         noHosts.auth.form = .bearer
-        XCTAssertEqual(
-            problem(noHosts), "name at least one host the secret may be sent to, or choose not to send it in requests")
+        XCTAssertNil(problem(noHosts))
+        let noHostsDraft = try noHosts.submission(existing: []).draft
+        XCTAssertEqual(noHostsDraft.hosts, [])
+        XCTAssertEqual(noHostsDraft.auth, .bearer)
+
+        var pathOnly = form("myapp/bot")
+        pathOnly.auth.form = .pathPrefix
+        pathOnly.auth.pathPrefix = "/bot"
+        XCTAssertNil(problem(pathOnly))
+        let pathOnlyDraft = try pathOnly.submission(existing: []).draft
+        XCTAssertEqual(pathOnlyDraft.hosts, [])
+        XCTAssertEqual(pathOnlyDraft.auth, AuthRecipe(pathPrefix: "/bot{secret}"))
 
         var noRecipe = form("myapp/internal")
         noRecipe.hosts = "api.internal.example"
-        XCTAssertEqual(problem(noRecipe), "say how the secret is sent to api.internal.example, or remove the hosts")
+        XCTAssertNil(problem(noRecipe))
+        let noRecipeDraft = try noRecipe.submission(existing: []).draft
+        XCTAssertEqual(noRecipeDraft.hosts, ["api.internal.example"])
+        XCTAssertNil(noRecipeDraft.auth)
 
         var both = form("myapp/internal")
         both.hosts = "api.internal.example"
@@ -190,14 +203,21 @@ final class AddRecordFormTests: XCTestCase {
         var neither = form("myapp/internal")
         neither.hosts = "  "
         XCTAssertNil(problem(neither), "a secret that is only handed to programs needs neither")
+
+        // A catalog service where every customer has a host of their own
+        // can also be added without naming a host yet.
+        let supabase = form("myapp/supabase")
+        XCTAssertEqual(supabase.hosts, "")
+        XCTAssertNil(problem(supabase))
+        XCTAssertTrue(supabase.hostsHint.contains("NAME.supabase.co"), supabase.hostsHint)
     }
 
-    func testAKnownServiceKeepsARecipe() {
+    func testAKnownServiceCanOptOutOfSendingInRequests() throws {
         var form = form("myapp/stripe")
         form.auth.form = .none
-        XCTAssertEqual(
-            problem(form),
-            "Stripe needs to know how its key is sent. Choose how, or choose “None of these” as the service.")
+        XCTAssertNil(problem(form))
+        let draft = try form.submission(existing: []).draft
+        XCTAssertEqual(draft.auth, AuthRecipe(), "an empty recipe tells the daemon not to fill in the catalog's recipe")
     }
 
     func testAServiceNamedByHandCannotBeOneTheCatalogKnows() {
@@ -422,14 +442,14 @@ final class AddRecordFormTests: XCTestCase {
         XCTAssertEqual(submission.draft.hosts, [])
         XCTAssertNil(submission.draft.auth)
 
-        // A token is an API key by another name. There the daemon would
-        // fill the recipe in, so the form still wants to show one.
+        // A token is an API key by another name. Choosing "not sent in
+        // requests" sends an empty recipe so the daemon does not fill
+        // Stripe's recipe back in behind the form's back.
         var token = form("myapp/stripe")
         token.choose(kind: .token)
         token.edit(\.auth, to: AuthSetting())
-        XCTAssertEqual(
-            problem(token),
-            "Stripe needs to know how its key is sent. Choose how, or choose “None of these” as the service.")
+        let tokenSubmission = try token.submission(existing: [])
+        XCTAssertEqual(tokenSubmission.draft.auth, AuthRecipe())
     }
 
     func testTheNoteForAKindThatIsNeverSentSaysWhatSavingDoes() {
@@ -491,6 +511,43 @@ final class AddRecordFormTests: XCTestCase {
         XCTAssertNil(record.service)
         XCTAssertNil(record.envName)
         XCTAssertEqual(record.uses, ["run"])
+    }
+
+    func testPartialDestinationIsStoredWithoutEnablingHTTPOrProxy() throws {
+        let vault = try TestVault()
+        defer { vault.stop() }
+
+        // Auth without hosts (such as a Telegram-style path prefix or a
+        // per-customer-host service like Supabase).
+        var authOnly = form("myapp/bot")
+        authOnly.auth.form = .pathPrefix
+        authOnly.auth.pathPrefix = "/bot"
+        let authOnlySub = try authOnly.submission(existing: [])
+        let authOnlyRecord = try vault.settled { try await $0.add(authOnlySub.draft, secrets: authOnlySub.secrets) }
+        XCTAssertEqual(authOnlyRecord.hosts, [])
+        XCTAssertEqual(authOnlyRecord.auth, AuthRecipe(pathPrefix: "/bot{secret}"))
+        XCTAssertEqual(authOnlyRecord.uses, ["run"])
+
+        // Hosts without auth.
+        var hostsOnly = form("myapp/internal")
+        hostsOnly.hosts = "api.internal.example"
+        let hostsOnlySub = try hostsOnly.submission(existing: [])
+        let hostsOnlyRecord = try vault.settled { try await $0.add(hostsOnlySub.draft, secrets: hostsOnlySub.secrets) }
+        XCTAssertEqual(hostsOnlyRecord.hosts, ["api.internal.example"])
+        XCTAssertNil(hostsOnlyRecord.auth)
+        XCTAssertEqual(hostsOnlyRecord.uses, ["run"])
+
+        // Known catalog service where the person opted out of "how it is sent":
+        // the daemon must store no recipe rather than refilling Stripe's.
+        var stripeNoAuth = form("myapp/stripe")
+        stripeNoAuth.edit(\.hosts, to: "")
+        stripeNoAuth.edit(\.auth, to: AuthSetting())
+        let stripeSub = try stripeNoAuth.submission(existing: [])
+        let stripeRecord = try vault.settled { try await $0.add(stripeSub.draft, secrets: stripeSub.secrets) }
+        XCTAssertEqual(stripeRecord.service, "stripe")
+        XCTAssertEqual(stripeRecord.hosts, [])
+        XCTAssertNil(stripeRecord.auth)
+        XCTAssertEqual(stripeRecord.uses, ["run"])
     }
 
     func testAKeyNamedAfterAServiceIsStoredAsAKeyAndNothingElse() throws {

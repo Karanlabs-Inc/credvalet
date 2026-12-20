@@ -323,11 +323,17 @@ struct RecordEditorView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 0) {
-                        CredValetSectionHeader(title: "Where the Secret May Be Sent")
+                        CredValetSectionHeader(
+                            title: "Where the Secret May Be Sent",
+                            trailing: draft.kind.isSentInRequests ? "Optional" : nil
+                        )
                         CredValetCard(padding: 14) {
                             if draft.kind.isSentInRequests {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    FormRow(label: "Allowed hosts") {
+                                    FormRow(
+                                        label: "Allowed hosts",
+                                        hint: "Optional. Leave blank if you are not sure yet. Until both a host and how it is sent are set, the secret is not sent in HTTP requests."
+                                    ) {
                                         CredValetTextInput(
                                             placeholder: "api.example.com, *.example.org",
                                             text: $draft.hosts,
@@ -772,10 +778,10 @@ struct AddRecordSheet: View {
 
     private var destinationSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CredValetSectionHeader(title: "Where the Secret May Be Sent")
+            CredValetSectionHeader(title: "Where the Secret May Be Sent", trailing: "Optional")
             CredValetCard(padding: 14) {
                 VStack(alignment: .leading, spacing: 12) {
-                    FormRow(label: "Allowed hosts") {
+                    FormRow(label: "Allowed hosts", hint: form.hostsHint) {
                         CredValetTextInput(
                             placeholder: form.hostsPlaceholder,
                             text: edited(\.hosts),

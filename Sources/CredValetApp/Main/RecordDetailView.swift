@@ -298,6 +298,23 @@ struct RecordDetailView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
+
+                        if hasHosts != hasAuth {
+                            Hairline()
+                            HStack(spacing: 8) {
+                                Glyph(.wifiOff, size: 13)
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .accessibilityHidden(true)
+                                Text(hasHosts
+                                    ? "Not sent in HTTP requests until how it is sent is set."
+                                    : "Not sent in HTTP requests until at least one allowed host is added.")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                        }
                     }
                 }
             }

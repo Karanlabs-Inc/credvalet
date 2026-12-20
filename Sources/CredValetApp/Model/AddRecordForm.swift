@@ -167,6 +167,14 @@ struct AddRecordForm: Equatable {
         service?.hostToName ?? "api.example.com, *.example.org"
     }
 
+    /// Guidance under the hosts field so people know it is safe to leave blank.
+    var hostsHint: String {
+        if let service, let example = service.hostToName {
+            return "Optional. Leave blank if you are not sure yet; you can add your \(service.name) host (such as \(example)) later. Without a host, the secret is not sent in HTTP requests."
+        }
+        return "Optional. Leave blank if you are not sure yet; you can fill this in later. Until both a host and how it is sent are set, the secret is not sent in HTTP requests."
+    }
+
     /// The ways to provide a value that make sense for the kind.
     var availableSources: [ValueSource] {
         var sources: [ValueSource] = [.typed, .clipboard, .generateSSHKey]
@@ -260,18 +268,15 @@ struct AddRecordForm: Equatable {
         // What the form does not show for this kind, it does not send.
         let hosts = isSentInRequests ? try FormParsing.hosts(self.hosts) : []
         let recipe = isSentInRequests ? try auth.recipe() : nil
-        if let service, service.describes(kind), recipe == nil {
-            // The daemon would fill in the catalog's recipe, and the form
-            // would have said something else. For a record of another
-            // kind the service is only a name, and the daemon adds nothing.
-            throw CredValetError.invalid(
-                "\(service.name) needs to know how its key is sent. Choose how, or choose “None of these” as the service.")
-        }
-        if recipe != nil, hosts.isEmpty {
-            throw CredValetError.invalid("name at least one host the secret may be sent to, or choose not to send it in requests")
-        }
-        if recipe == nil, !hosts.isEmpty {
-            throw CredValetError.invalid("say how the secret is sent to \(hosts.joined(separator: ", ")), or remove the hosts")
+        // For a known service whose recipe the daemon would otherwise fill in
+        // unseen, send an explicit empty recipe when the person chose none.
+        let draftAuth: AuthRecipe?
+        if let recipe {
+            draftAuth = recipe
+        } else if let service, service.describes(kind), isSentInRequests {
+            draftAuth = AuthRecipe()
+        } else {
+            draftAuth = nil
         }
 
         let envName = FormParsing.nonEmpty(self.envName)
@@ -309,7 +314,7 @@ struct AddRecordForm: Equatable {
             fields: plain.isEmpty ? nil : plain,
             // Always sent, even when empty: an absent list would let the
             // daemon pick hosts from the name on its own.
-            hosts: hosts, auth: recipe, envName: generating ? nil : envName, level: level,
+            hosts: hosts, auth: draftAuth, envName: generating ? nil : envName, level: level,
             writeOnce: writeOnce, allowEnvironment: allowEnvironment, notes: FormParsing.nonEmpty(notes),
             expiresAt: expiresAt)
         return Submission(draft: draft, secrets: secrets)
