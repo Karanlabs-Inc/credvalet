@@ -8,7 +8,7 @@ Keep your API keys, tokens, SSH keys, and server details in one encrypted vault 
 
 > **Status: early (v0.1, macOS).** Nobody outside the project has audited it yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
 
-<img src="docs/images/records.png" width="760" alt="The Records page: records listed under their projects, and the details of myapp/stripe with its hosts, its level and buttons to reveal, copy and replace the value.">
+<img src="docs/images/records.webp" width="760" alt="The CredValet Records window: keys for Claude, OpenAI, xAI, Cloudflare, Hetzner, ElevenLabs, fal and Shopify under their projects, and the details of infra/cloudflare.">
 
 ## How it works
 
@@ -86,10 +86,30 @@ credvalet sits between traditional password managers and the new wave of AI-agen
 CredValet lives in your macOS menu bar with System, Light, and Dark modes, a `⌃⌥⌘K` Quick Search palette (`⏎` copies secret for 30s, `⇧⏎` copies `credvalet://` ref, `⌘⏎` opens record), one-click **Revoke All**, and Touch ID confirmation for every vault change.
 
 <p>
-  <img src="docs/images/approval-panel.png" width="420" alt="CredValet asks: claude-code wants to run npm run deploy with the record myapp/stripe. The buttons are Deny, Allow once and Allow for 4 hours.">
+  <img src="docs/images/approval-request.webp" width="375" alt="The approval panel: claude-code wants to send a POST request to api.elevenlabs.io with the record media/elevenlabs.">
   &nbsp;
-  <img src="docs/images/quick-access.png" width="292" alt="The panel under the menu bar: a search field, active approval banner with Revoke All, Recently Used, and All Records.">
+  <img src="docs/images/approval-command.webp" width="375" alt="The approval panel: claude-code wants to run wrangler deploy with the Cloudflare token in its environment.">
 </p>
+
+<details>
+<summary>More screenshots (Approvals, Activity, Rules, Rule prompt &amp; Blind secret entry)</summary>
+
+<p>
+  <img src="docs/images/approvals.webp" width="760" alt="The CredValet Approvals page with five approvals in effect, four for claude-code and one for codex.">
+</p>
+<p>
+  <img src="docs/images/activity.webp" width="760" alt="The CredValet Activity page: a hash-chained log of allowed, approved and denied uses of the keys by claude-code and codex.">
+</p>
+<p>
+  <img src="docs/images/rules.webp" width="760" alt="The CredValet Rules page with global deny, ask and limit rules across hosts.">
+</p>
+<p>
+  <img src="docs/images/approval-rule.webp" width="375" alt="The approval panel: a rule on shop/shopify asks about every POST request, offering only Deny and Allow once.">
+  &nbsp;
+  <img src="docs/images/secret-prompt.webp" width="375" alt="CredValet's own blind secret prompt for media/fal, opened because claude-code asked to save a key.">
+</p>
+
+</details>
 
 ## Install
 
@@ -98,16 +118,16 @@ Needs macOS 14 or later, on Apple silicon or Intel.
 **The app** *(recommended)*: the menu bar app, approvals with Touch ID, and the `credvalet` command.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.sh | bash -s -- --app
+curl -fsSL https://raw.githubusercontent.com/Karanlabs-Inc/credvalet/main/install.sh | bash -s -- --app
 ```
 
 **Command line only**: no app and no window. macOS starts the daemon at every login, so nothing has to stay open. A request that needs you comes up as a system dialog, and a yes is confirmed with Touch ID or your password.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Karanlabs-Inc/credvalet/main/install.sh | bash
 ```
 
-Use one or the other: one vault has one daemon. Both lines take the latest [release](https://github.com/yusufkaran/credvalet/releases), compare it with the release's checksums, and install only programs signed with this project's Developer ID. Writing in `/usr/local/bin` asks for your password; `--prefix ~/.local` does without. `--uninstall` takes out what was installed and leaves your vault and its key. `--help` lists the rest, and [SECURITY.md](SECURITY.md#known-limits) says what the installer does and does not check.
+Use one or the other: one vault has one daemon. Both lines take the latest [release](https://github.com/Karanlabs-Inc/credvalet/releases), compare it with the release's checksums, and install only programs signed with this project's Developer ID. Writing in `/usr/local/bin` asks for your password; `--prefix ~/.local` does without. `--uninstall` takes out what was installed and leaves your vault and its key. `--help` lists the rest, and [SECURITY.md](SECURITY.md#known-limits) says what the installer does and does not check.
 
 With the command line setup, `credvalet service status` shows how the daemon stands and `credvalet service remove` takes it out again.
 
@@ -117,7 +137,7 @@ With the command line setup, `credvalet service status` shows how the daemon sta
 The same script builds what it installs, which needs **Xcode 27 (Swift 6.4)**:
 
 ```sh
-git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
+git clone https://github.com/Karanlabs-Inc/credvalet.git && cd credvalet
 ./install.sh --build --app   # the app
 ./install.sh --build         # or: command line only
 ```

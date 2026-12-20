@@ -2,8 +2,8 @@
 #
 # Installs credvalet on this Mac.
 #
-#   curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.sh | bash -s -- --app
+#   curl -fsSL https://raw.githubusercontent.com/Karanlabs-Inc/credvalet/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Karanlabs-Inc/credvalet/main/install.sh | bash -s -- --app
 #
 # Without options it installs the command line tool and the daemon, and has
 # macOS start the daemon at login: a setup without the app. With --app it
@@ -31,7 +31,7 @@ set -euo pipefail
 # Sources/CredValetCore/Brand.swift before it makes a release.
 name="CredValet"
 cli="credvalet"
-repository="yusufkaran/credvalet"
+repository="Karanlabs-Inc/credvalet"
 # The team of the Developer ID that releases are signed with.
 team="38RD97FWR3"
 
