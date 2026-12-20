@@ -299,12 +299,12 @@ final class WindowPictures: XCTestCase {
         print("Drew \(drawn.count) pictures into \(folder.path)")
     }
 
-    private static let main = NSSize(width: 1080, height: 700)
-    private static let panel = NSSize(width: ApprovalLayout.width, height: ApprovalLayout.height)
+    static let main = NSSize(width: 1080, height: 700)
+    static let panel = NSSize(width: ApprovalLayout.width, height: ApprovalLayout.height)
     /// Long enough for the panel's buttons to have come on. For a moment
     /// after a request appears they do nothing, and a picture taken then
     /// shows a panel nobody could answer.
-    private static let armed = ApprovalLayout.armingDelay + .milliseconds(500)
+    static let armed = ApprovalLayout.armingDelay + .milliseconds(500)
 
     // MARK: The vault the pictures show
 
@@ -346,7 +346,7 @@ final class WindowPictures: XCTestCase {
 
     /// Puts a view into a window that is never shown, lets it settle, and
     /// writes what the window would look like to `<name>.png`.
-    private func draw<Content: View>(
+    func draw<Content: View>(
         _ view: Content, size: NSSize, title: String? = nil, to name: String,
         mainWindow: Bool = false, frameless: Bool = false, settle: Duration = .milliseconds(700),
         appearance: AppAppearance = .light,

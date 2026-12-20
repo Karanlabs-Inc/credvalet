@@ -94,6 +94,18 @@ system's translucent material is behind them, and it takes its colour from
 what is behind the window. Off screen nothing is, so their pictures have a
 plain background. Look at those two on a real screen as well.
 
+The pictures on the website are drawn the same way, from a vault of their
+own: the keys of a made-up project, and an agent asking to use them.
+
+```sh
+CREDVALET_SITE_PICTURES=/tmp/credvalet-site swift test --filter testDrawTheSitePictures
+```
+
+What the agent asks for goes through the daemon's own decision: the rules,
+the approval panel, the approvals that are kept and the log are the real
+ones. The use itself is left out, so nothing is sent to a service and no
+program is started.
+
 If you change a view, look at its picture in light and dark, and attach
 the ones that changed to your pull request. The pictures in the README
 come from this tool.
