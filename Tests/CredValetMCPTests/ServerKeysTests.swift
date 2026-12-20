@@ -698,6 +698,88 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(machine.changes, [])
     }
 
+    func testAMovedValueThatIsInTheEntryTwiceStaysOffTheCommandLine() throws {
+        // The same key in two places: in a variable, where the name says
+        // what it is, and among the arguments, where nothing does.
+        XCTAssertTrue(SecretDetector.scan("search-mcp \(Keys.plain)", limit: 1).isEmpty)
+        try machine.write(
+            ["mcpServers": ["search": server("npx", ["search-mcp", Keys.plain], env: ["SEARCH_API_KEY": Keys.plain])]],
+            to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Taken out of the variable, it would still go to `claude mcp
+        // add-json` with the arguments.
+        XCTAssertEqual(listing.servers.map(\.movable), [false])
+        XCTAssertEqual(listing.servers[0].variables, ["SEARCH_API_KEY"])
+        XCTAssertEqual(listing.servers[0].elsewhere, ["its arguments (the value of SEARCH_API_KEY again)"])
+        XCTAssertEqual(
+            listing.servers[0].hindrance,
+            "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line")
+        let plan = try keys.plan(listing.servers)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertTrue(plan.moves.isEmpty)
+        // Even if it were asked for by name.
+        let forced = ServerKeys.Move(server: listing.servers[0], bindings: [.init(variable: "SEARCH_API_KEY", ref: try Ref("mcp/search"))])
+        for dryRun in [true, false] {
+            let outcome = keys.rewrite(forced, dryRun: dryRun)
+            XCTAssertEqual(outcome.status, .manual)
+            assertNoKey(shown(outcome))
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+        assertNoKey(machine.commands.flatMap { $0 })
+    }
+
+    func testNoMovedValueIsPassedToClaudesCommandWhateverWasFound() throws {
+        // The last check before the command line does not lean on what
+        // the look made of the entry. Here the entry gets the value in a
+        // second place after it was read, as if the look had missed it.
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: ["SEARCH_API_KEY": Keys.plain])]], to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        var move = try onlyMove(keys)
+        XCTAssertEqual(move.server.elsewhere, [])
+        for extra in [
+            JSON.Member("cwd", .string("/srv/\(Keys.plain)")),
+            JSON.Member("env", ["SEARCH_API_KEY": .string(Keys.plain), "NOTE": .string("as in \(Keys.plain)")]),
+        ] {
+            move.server.entry = .object((move.server.entry.members ?? []).filter { $0.key != extra.key } + [extra])
+            for dryRun in [true, false] {
+                let outcome = keys.rewrite(move, dryRun: dryRun)
+                XCTAssertEqual(outcome.status, .manual)
+                XCTAssertEqual(
+                    outcome.summary,
+                    "was left as it is: its entry still holds what looks like a key, and that may not pass through a command line")
+                assertNoKey(shown(outcome))
+            }
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAMovedValueThatIsInAFilesEntryTwiceIsPointedOut() throws {
+        // A settings file is changed in place, so nothing goes through a
+        // command line. The second copy stays, and is said to.
+        try machine.write(
+            ["mcpServers": ["search": server("npx", ["search-mcp", Keys.plain], env: ["SEARCH_API_KEY": Keys.plain, "REGION": "eu"])]],
+            to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.movable), [true])
+        XCTAssertEqual(listing.servers[0].elsewhere, ["its arguments (the value of SEARCH_API_KEY again)"])
+        let move = try onlyMove(keys)
+        let look = keys.rewrite(move, dryRun: true)
+        XCTAssertEqual(look.status, .changed)
+        assertNoKey(shown(look))
+        XCTAssertEqual(keys.rewrite(move).status, .changed)
+        let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["search"])
+        XCTAssertEqual(strings(entry["args"]), wrapped(["SEARCH_API_KEY=credvalet://mcp/search"], ["npx", "search-mcp", Keys.plain]))
+        XCTAssertEqual(entry["env"], ["REGION": "eu"])
+        XCTAssertEqual(machine.changes, [])
+    }
+
     func testAKeyThatStaysInASettingsFileIsNeverShown() throws {
         // A variable no program could be given under that name, first in
         // its block, so that its line changes when the other one goes.

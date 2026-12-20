@@ -415,6 +415,18 @@ public struct ServerKeys: Sendable {
             elsewhere.append("its URL")
             kept.append(url)
         }
+        // A value that is about to be moved may be in the entry a second
+        // time, in a place and a shape that nothing above takes for a
+        // key: an argument that is one for no better reason than that a
+        // variable holds the same text. Taking the variable out leaves
+        // that copy where it is, so it is a key that stays.
+        let rest = Self.without(variables, in: entry).allStrings
+        for variable in variables.sorted() {
+            guard let value = values[variable], rest.contains(where: { $0.contains(value) }) else { continue }
+            let place = arguments.contains { $0.contains(value) } ? "its arguments" : "its entry"
+            elsewhere.append("\(place) (the value of \(variable) again)")
+            kept.append(value)
+        }
         // Claude Code's list is changed by handing the whole entry to its
         // command. A key that stays in the entry would be on that command
         // line, whatever it looks like.
@@ -446,6 +458,15 @@ public struct ServerKeys: Sendable {
             agent: agent, name: name, place: place, variables: variables.sorted(), elsewhere: elsewhere,
             moved: moved, hindrance: variables.isEmpty ? nil : hindrance, location: location, entry: entry, values: values,
             kept: kept)
+    }
+
+    /// An entry without these variables in its `env`: what stays of it
+    /// when they are moved.
+    private static func without(_ variables: [String], in entry: JSON) -> JSON {
+        .object((entry.members ?? []).map { member in
+            guard member.key == "env", let env = member.value.members else { return member }
+            return JSON.Member("env", .object(env.filter { !variables.contains($0.key) }))
+        })
     }
 
     private func isOurs(_ command: String?) -> Bool {
@@ -654,8 +675,13 @@ public struct ServerKeys: Sendable {
         case .claude(let scope):
             let text = entry.serialized(.compact)
             // What is passed here is on a command line, where every
-            // program on the machine can read it.
-            let stays = server.kept.contains { !$0.isEmpty && (text.contains($0) || text.contains(Self.written($0))) }
+            // program on the machine can read it. So the entry as it
+            // will be passed is looked through once more, for the keys
+            // that stay and for the very values that are being moved:
+            // one of those may be in the entry a second time, and this
+            // check does not lean on the look having noticed.
+            let secrets = server.kept + Array(server.values.values)
+            let stays = secrets.contains { !$0.isEmpty && (text.contains($0) || text.contains(Self.written($0))) }
             guard !stays, SecretDetector.scan(text, limit: 1).isEmpty else {
                 return outcome(.manual, "was left as it is: its entry still holds what looks like a key, and that may not pass through a command line")
             }

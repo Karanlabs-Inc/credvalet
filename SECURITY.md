@@ -435,7 +435,11 @@ not been proven yet.
 - No key goes through a command line. Claude Code's list is changed with
   its own command, which takes a server's whole entry as an argument, so
   a server whose entry keeps a key that cannot be moved is not changed
-  at all.
+  at all. A second copy of a key that is being moved counts as one: the
+  value of each variable is looked for in the rest of the entry, in
+  whatever shape, and the entry is searched for it once more before it
+  is handed to the command. In a settings file, which is changed in
+  place, such a copy is pointed out and stays.
 - The server list is the agent's file. An agent can put the old command
   back, though not the key: that is in the vault.
 - The paste guard catches a key pasted by mistake, in the formats it
