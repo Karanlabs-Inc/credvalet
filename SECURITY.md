@@ -136,11 +136,21 @@ and it is a program somebody else wrote.
   given for requests does not cover handing the value to a program. An
   approval for an SSH key covers one purpose, such as logging in as one
   user.
+- **A prompt shows all of it, or there is no prompt.** What a yes allows
+  is never cut to fit: a long line is wrapped, and a request with more to
+  show than a prompt has room for is refused with a message that says so.
+  Lines that decide where a secret goes come first. Characters that show
+  as nothing are spelled out. The one line that may be shortened is the
+  command line of the program asking for an SSH signature, which says who
+  asks and not what is allowed, and it says by how much.
 - **Who is asking is a label.** The daemon works out the requester from the
   process tree: the agent process it descends from, or the nearest shell.
   This is there to make prompts readable and to keep one terminal's
   approvals away from another. A program can arrange to look like a
   different requester. It then has no approvals at all and is asked again.
+  What it cannot do is take over the approvals of a requester that has
+  gone: the process that connected is known by the kernel's token for it,
+  not by its number, which is given out again.
   Nothing is offered to a "person" that is refused to an agent, except in
   the app, which talks to the daemon inside its own process and checks your
   fingerprint.
@@ -211,6 +221,19 @@ not been proven yet.
   same question when a copy that somebody else changed tries to read the
   key. Do not answer it unless you have just rebuilt the app yourself.
 - With `--insecure-file-key` any program running as you can read the key.
+- The first start is a moment of trust. If there is no vault yet and a
+  master key is already waiting in the keychain, credvalet refuses to start
+  a vault with it: a key somebody else put there is a key they know. It
+  cannot refuse a vault file and a key that were both put there before
+  you ever started it, because those look like a vault of yours. Closing
+  this takes a release signed with a developer identity, whose keychain
+  items no other program can create. Until then, install credvalet
+  yourself and start it once before anything else runs that you do not
+  trust.
+- The vault file can be put back as it was at an earlier time by a
+  program running as you, together with the audit log. Records and
+  changes since then are gone, and nothing notices. The secrets in the
+  file stay encrypted to a key the program does not have.
 
 **Commands started by the daemon**
 
@@ -223,6 +246,13 @@ not been proven yet.
   includes starting commands with them.
 - Masking a value in a command's output works for values of six
   characters or more. Shorter ones would match by chance all the time.
+  For the same reason a secret shorter than that is not sent through
+  `credvalet http` or the proxy at all: it could not be taken out of the answer.
+- Masking tells whoever reads the output that the value was there. A
+  program that prints guesses learns from the mask whether a guess was
+  right, so a secret that can be guessed in a few thousand tries, a PIN or
+  a short password, is not safe in environment mode or behind a service
+  that echoes. Where the output is cut does not depend on the secret.
 
 **The proxy**
 
@@ -235,6 +265,26 @@ not been proven yet.
 - The secret is put in only where the record's recipe names a place:
   headers, a Basic credential, query parameters, the start of the path. A
   placeholder in a request body is sent as it is.
+- The secret goes out only in the shape the recipe writes it. A request
+  that puts the placeholder into the right header with other text around
+  it, twice, or next to a header that makes a server read another path or
+  method (`X-HTTP-Method-Override`, `X-Original-URL` and the like) is
+  refused. So is a `#` in the request target.
+- An answer in parts (`206`, `Content-Range`) to a request that carried a
+  secret is not passed on, and the request is sent without `Range`. A
+  part can end in the middle of an echoed secret, where it is not found.
+- Taking an approval back, or changing or removing a record, ends the use
+  of the proxy by commands that are running with it. They have to be
+  started again.
+- The placeholder and the proxy's password are in the environment of the
+  command, where every program the command starts can read them. They are
+  worth something only while that command runs, and only through the
+  proxy.
+- `http://localhost` is whatever answers on that port. A record that
+  lists a plain `http` host on this machine sends its secret to the
+  program listening there, and another program running as you can take
+  the port first, or the IPv6 side of it. Use this for development
+  servers and development keys.
 - Removing a secret from responses is protection against echoes. It finds
   the value, the forms credvalet wrote it into the request in, and its usual
   encodings: Base64, hex and percent-encoding. A service that hands the
@@ -254,6 +304,9 @@ not been proven yet.
   signatures, which is what git uses. Everything else is refused.
 - An approval for a login names the user, not the server. credvalet does not
   yet tie a signature to the server it is for.
+- `credvalet ssh` runs the system's `ssh` as the program that asked, with
+  the server's fields as its destination. A field that would be read as
+  an option of `ssh` is refused.
 - Keys protected by a passphrase cannot be imported as they are. Password
   logins are not handled.
 - Forwarding credvalet's agent to a server (`ssh -A`) lets that server ask for
@@ -277,7 +330,9 @@ not been proven yet.
   directory.
 - What the audit log notices, and what it does not. An entry that was
   changed or removed, and a log that was cut short, are found by
-  `credvalet audit verify`. A use that cannot be written to the log is refused,
+  `credvalet audit verify`, also when the daemon was started again in
+  between: a log that does not end where its head record says is never
+  taken as it is found, and the entries that follow carry the break. A use that cannot be written to the log is refused,
   so putting the log out of reach for a while hides nothing that was used.
   Refusals and changes from that time are missing, and the log says how
   many as soon as it can be written again. That count is kept by the
@@ -288,7 +343,11 @@ not been proven yet.
   that program's reach, and credvalet keeps nothing there yet.
 - The clipboard is shared. A value you copy in the app can be read by any
   program running as you, an agent included, until credvalet clears it 30
-  seconds later. A clipboard manager may keep it for longer. Copy a value
+  seconds later, or when the app quits. It is kept on this Mac (it does
+  not travel to your other devices) and marked the way password managers
+  mark theirs, which clipboard managers are asked to leave alone. One that
+  ignores the mark may keep it for longer, and if the app is killed within
+  those 30 seconds the value stays where it is. Copy a value
   to type it in somewhere yourself. To point an agent at a record, copy
   the reference.
 - The same holds for a new secret on its way in. While it is on the
@@ -299,6 +358,22 @@ not been proven yet.
   screen can see it.
 - The audit log holds no secrets. It does hold record names, hosts, paths
   and command lines, and any program running as you can read the file.
+- A program running as you can get in the daemon's way. It can keep
+  prompts waiting, hold connections to the proxy open, or stop the
+  daemon, which the system then starts again. None of this gives a secret
+  away. Rate limits count requests made at the same moment correctly, and
+  descriptors sent to the daemon's sockets are closed.
+- A name that is closed to agents is still a name. An agent that tries to
+  add a record under it is told that one exists.
+
+**Hosts**
+
+- A record does not list every host under a domain where anybody can have
+  one, such as `*.supabase.co`, `*.vercel.app` or `*.amazonaws.com`: the
+  secret would go to whoever registers a name there. Adding a key for such
+  a service asks for the host that is yours. A record from an older
+  version that still lists such a pattern is not used for it until it
+  names the host: `credvalet edit myapp/supabase --host NAME.supabase.co`.
 
 **Agents' own settings**
 

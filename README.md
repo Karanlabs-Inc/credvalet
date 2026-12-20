@@ -354,7 +354,7 @@ Settings.
 
 | Do this | And CredValet |
 | --- | --- |
-| Click a record, or press ⏎ | Copies the value, after Touch ID. The clipboard is cleared after 30 seconds. |
+| Click a record, or press ⏎ | Copies the value, after Touch ID. It stays on this Mac, and the clipboard is cleared after 30 seconds or when the app quits. |
 | ⇧⏎, or the link button on a row | Copies the reference, `credvalet://myapp/stripe`, to paste to an agent. |
 | ⌘⏎, or the arrow button on a row | Opens the record in the main window. |
 
