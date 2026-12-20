@@ -480,6 +480,85 @@ final class DotEnvTests: XCTestCase {
         XCTAssertFalse(SecretHeuristics.looksSecret(name: "MONKEY_BUSINESS", value: "x"))
     }
 
+    /// A made-up key in a service's published format, put together here
+    /// so that no scanner takes this file for a leak.
+    private func madeUpKey(_ prefix: String, _ length: Int) -> String {
+        var state: UInt64 = 0x2545_F491_4F6C_DD1D
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        return prefix + String((0..<length).map { _ -> Character in
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return alphabet[Int((state >> 33) % UInt64(alphabet.count))]
+        })
+    }
+
+    func testNamesThatWereTakenForSomethingElse() {
+        // Each of these was left in the file as "not a credential".
+        // "INVITE" has "VITE_" in it, which stood for a public variable.
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "INVITE_TOKEN", value: "x"))
+        // The address of a webhook is the credential.
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "SLACK_WEBHOOK_URL", value: "https://chat.example/hooks/abc"))
+        // Written without the "_".
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "PGPASSWORD", value: "x"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "APIKEY", value: "x"))
+        // A personal access token.
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "GITHUB_PAT", value: "x"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(
+            name: "AZURE_STORAGE_CONNECTION_STRING", value: "DefaultEndpointsProtocol=https;AccountName=made;AccountKey=up"))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "STRIPE_SK", value: "x"))
+
+        // More of the same kinds.
+        for name in [
+            "MYSQL_ROOT_PASSWORD", "MYSQL_ROOTPASSWORD", "DBPASSWD", "SSH_KEY_PASSPHRASE", "GOOGLE_APIKEY", "TWILIO_AUTHTOKEN",
+            "OAUTH_CLIENTSECRET", "AWS_SECRETKEY", "APP_PRIVATEKEY", "DISCORD_WEBHOOK", "TEAMS_WEBHOOK_URI", "DB_CONN_STR",
+            "SQL_CONNECTIONSTRING", "SENTRY_DSN", "JWT_PRIVATE_KEY", "REPUBLIC_API_KEY", "INVITE_SECRET", "ACTIVITE_TOKEN",
+        ] {
+            XCTAssertTrue(SecretHeuristics.looksSecret(name: name, value: "x"), name)
+        }
+    }
+
+    func testAKeyInAKnownFormatIsACredentialWhateverItIsCalled() {
+        let stripe = madeUpKey("sk_" + "live_", 24)
+        let github = madeUpKey("ghp" + "_", 36)
+        let slack = "xoxb" + "-" + madeUpKey("", 12) + "-" + madeUpKey("", 24)
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "STRIPE", value: stripe))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "STRIPE_SK", value: stripe))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "GH", value: github))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "SLACK_BOT", value: slack))
+        // Under a name that says nothing at all, or the wrong thing.
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "X", value: github))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "BILLING_URL", value: stripe))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "VITE_OPENAI", value: madeUpKey("sk-" + "proj-", 48)))
+        XCTAssertTrue(SecretHeuristics.looksSecret(
+            name: "DEPLOY", value: "-----BEGIN PRIVATE KEY-----\n" + madeUpKey("", 64) + "\n-----END PRIVATE KEY-----"))
+        // The same names with an ordinary value.
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "STRIPE", value: "enabled"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "GH", value: "octocat"))
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "SLACK_BOT", value: "deploy-bot"))
+        // A Google key under a public name is one for the browser.
+        XCTAssertFalse(SecretHeuristics.looksSecret(name: "NEXT_PUBLIC_FIREBASE_API_KEY", value: madeUpKey("AI" + "za", 35)))
+        XCTAssertTrue(SecretHeuristics.looksSecret(name: "MAPS", value: madeUpKey("AI" + "za", 35)))
+    }
+
+    func testOrdinarySettingsStayInTheFile() {
+        let settings = [
+            ("PORT", "3000"), ("NODE_ENV", "development"), ("LOG_LEVEL", "debug"),
+            ("NEXT_PUBLIC_SITE_URL", "https://www.example.com"),
+            // Public by their name, as a word of it or as its beginning.
+            ("VITE_API_KEY", "x"), ("VITE_APP_TOKEN", "x"), ("REACT_APP_API_KEY", "x"), ("EXPO_PUBLIC_TOKEN", "x"),
+            ("PUBLIC_API_KEY", "x"), ("JWT_PUBLIC_KEY", "x"), ("NUXT_PUBLIC_AUTH", "x"), ("STRIPE_PUBLISHABLE_KEY", "x"),
+            // Where a thing is, not the thing.
+            ("PGPASSWORD_FILE", "/run/secrets/pg"), ("PRIVATE_KEY_PATH", "/etc/keys/app.pem"), ("TOKEN_URL", "https://example.com/token"),
+            ("WEBHOOK_PATH", "/hooks/stripe"), ("WEBHOOK_ENABLED", "true"), ("API_KEY_NAME", "primary"),
+            // Words that only end like one.
+            ("MONKEY_BUSINESS", "x"), ("TURKEY", "x"), ("HOCKEY_SEASON", "x"), ("COMPASS", "north"), ("BYPASS_CACHE", "1"),
+            ("SK", "x"), ("LOCALE", "sk"), ("PATH", "/usr/bin"), ("PATTERN", "*.log"), ("CONNECTION_TIMEOUT", "30"),
+            ("STRING_TABLE", "x"), ("APP_NAME", "shop"), ("DATABASE_URL", "postgres://localhost/shop"),
+        ]
+        for (name, value) in settings {
+            XCTAssertFalse(SecretHeuristics.looksSecret(name: name, value: value), name)
+        }
+    }
+
     func testEnvironmentFromFileName() {
         XCTAssertNil(SecretHeuristics.environment(fromFileName: ".env"))
         XCTAssertNil(SecretHeuristics.environment(fromFileName: ".env.local"))
