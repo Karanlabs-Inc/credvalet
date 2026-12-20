@@ -45,6 +45,10 @@ public struct MasterKey: Sendable {
         case field
         /// Authenticates audit log entries.
         case audit
+        /// Seals what an audit log entry says about a record that is
+        /// closed to agents. A key of its own: the one that vouches for
+        /// the log is not the one that keeps part of it from being read.
+        case auditClosed = "audit-closed"
         /// Encrypts the proxy's certificate authority key.
         case proxyAuthority = "proxy-authority"
     }

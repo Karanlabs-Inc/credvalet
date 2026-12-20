@@ -219,6 +219,27 @@ final class GuardTests: XCTestCase {
         XCTAssertTrue(presence.reasons.isEmpty)
     }
 
+    func testNobodyIsAskedToConfirmWhatCanOnlyBeDismissed() async throws {
+        // A request the daemon knows it will refuse is shown with the
+        // reason and dismissed. Whatever the approver underneath says,
+        // there is no yes to confirm, and no system dialog over it.
+        let typist = RecordingApprover()
+        typist.type { _ in Data("typed-FAKE-value".utf8) }
+        let presence = asking()
+        let approver = PresenceBackedApprover(typist, presence: presence)
+        var dismissed = try request()
+        dismissed.notice = "A record named myapp/stripe already exists, and it is closed to agents."
+
+        let decision = await approver.decide(dismissed)
+        XCTAssertEqual(decision, .denied(reason: "declined"))
+
+        let value = await approver.promptForSecret(SecretPrompt(
+            requester: Requester(label: "zsh", isAgent: false, processID: 7, rootProcessID: 7),
+            ref: try Ref("myapp/stripe"), field: "key", notice: dismissed.notice))
+        XCTAssertNil(value)
+        XCTAssertTrue(presence.reasons.isEmpty)
+    }
+
     func testATypedValueIsConfirmedLikeAYes() async throws {
         let typist = RecordingApprover()
         let presence = asking()

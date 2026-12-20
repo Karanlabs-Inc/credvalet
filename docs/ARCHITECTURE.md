@@ -125,7 +125,7 @@ unless `CREDVALET_HOME` says otherwise.
 | File | Holds |
 | --- | --- |
 | `vault.credvalet-vault` | The records. Encrypted as a whole with ChaCha20-Poly1305. |
-| `audit.jsonl`, `audit.head` | The audit log and the end of its chain. |
+| `audit.jsonl`, `audit.head` | The audit log and the end of its chain. Plain JSON lines, except for what an entry says about a record that is closed to agents, which is sealed. |
 | `proxy-ca.sealed` | The proxy's certificate authority, sealed with the master key. |
 | `credvalet-ca.pem`, `ca-bundle.pem` | That authority's certificate, alone and after the system's roots. Public. |
 | `credvalet.sock`, `ssh-agent.sock` | The daemon's socket and its SSH agent. Mode `0600`. |
@@ -138,7 +138,8 @@ Inside the vault each secret field is sealed again, with a key derived from
 the master key and the field's own salt. The daemon holds ciphertext in
 memory until the moment a value is needed, and `Vault.revealValue` is the
 only place where it becomes plaintext. Every purpose (vault file, field,
-audit log, proxy authority) gets its own key through HKDF.
+audit log, sealed audit entries, proxy authority) gets its own key through
+HKDF.
 
 Where the 256-bit master key lives depends on how the daemon was started:
 
@@ -275,6 +276,16 @@ The daemon asks an `Approver` for decisions. The app's approver shows a
 window that names the requester, the action and the records, and checks
 that a person is there. `credvaletd` has a terminal approver and two fixed ones
 (`--approve none`, `--approve all`) for tests.
+
+A request can carry a **notice** (`ApprovalRequest.notice`,
+`SecretPrompt.notice`): the daemon already knows it will not go ahead, for
+a reason the person may know and the requester may not. Today there is
+one such reason. A client asked to add, import or rename under a name
+that a record closed to agents has, and "already exists" would tell it
+about that record. So the request goes the way it would for a free name,
+up to the person. An approver shows the notice and offers no yes, and
+`Daemon.ask` turns a yes that comes anyway into the refusal a person's no
+gets.
 
 ### The guard
 
@@ -537,6 +548,48 @@ whole, line and head, or taken back.
 
 An older copy of both files, put back before the daemon starts the next
 time, is not noticed. SECURITY.md lists it with the known limits.
+
+### Entries about records closed to agents
+
+The file can be read by any program running as the person, and a client
+can ask the daemon for the log. Neither may learn of a record that is
+`off-limits`, so the log is kept in two forms.
+
+**In the file.** Each new entry carries `ids`, the ids of the records it is
+about (`ClosedRecords.mark`). If one of them is closed to agents when the
+entry is written, `AuditLog.append(_:closed:)` seals `records`, `ids`,
+`target` and `detail` into one field, `sealed`: ChaCha20-Poly1305 under the
+key for `audit-closed`, bound to the rest of the entry, and filled up to a
+multiple of 256 bytes. Time, operation, outcome and requester stay in the
+open. The HMAC goes over the entry as it stands in the file, so `verify`
+opens nothing and old, new and sealed entries check out in one chain.
+Existing entries are never written again: a record that is closed later
+keeps its earlier entries in the open.
+
+Who writes an entry passes the records it is about (`about:`), and the
+names in it decide only where a writer does not: the entries of a request
+that is already on its way, in `HTTPBroker` and `ProxyService`. Two cases
+need the records and not the names. A removal is about a record that is
+gone by the time the entry is written. And a request to add or import is
+about the record that was to come in, not about one that has its name: a
+client's refused request to add a record under a closed name must be
+written, and shown, exactly like one under a free name.
+
+**In what the daemon answers.** The app reads the log through
+`OwnerAccess`, with sealed entries opened (`AuditLog.entries`). A client
+gets `AuditLog.view`: no sealed entries, none that `ClosedRecords.hides`
+says are about a record that is closed now, and the rest numbered by their
+place among what is shown, without MACs. The numbers of the file would
+show where an entry is missing, and a client can write entries whenever it
+likes, so they would also show when. `auditVerify` checks the whole chain
+and answers in the same terms: the count of entries shown, the place after
+the last of them that checks out, and what is wrong without a line number
+(`AuditDamage.withoutNumbers`). `grants` leaves out an approval for a
+closed record, should one exist.
+
+An entry written before `ids` were kept is read by name: it is kept from
+clients if a record that is closed now has a name it gives, unless it is a
+client's own refused request to add. SECURITY.md says what that misses.
 
 ## Module contracts
 

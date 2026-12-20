@@ -509,6 +509,8 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   screen can see it.
 - The audit log holds no secrets. It does hold record names, hosts, paths
   and command lines, and any program running as you can read the file.
+  What an entry says about a record that is closed to agents is sealed in
+  the file: see the point on closed names below.
 - A program running as you can get in the daemon's way. It can keep
   prompts waiting, take the proxy's places for connections for as long as
   it keeps making new ones, or stop the daemon, which the system then
@@ -517,8 +519,78 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   connections and closes one that sends no request within half a minute,
   descriptors sent to the daemon's sockets are closed, and requests made
   at the same moment do not all fit under a rate limit.
-- A name that is closed to agents is still a name. An agent that tries to
-  add a record under it is told that one exists.
+- A name that is closed to agents is kept from a client: in what the
+  daemon answers, in the audit log as the daemon shows it, and in the
+  files of the vault's folder. A client is anything that talks to the
+  daemon's socket. That includes `credvalet` in your own terminal: the
+  daemon cannot tell you there from a program that runs `credvalet` in a
+  shell, so `credvalet audit` shows you what it shows an agent. The app
+  shows you all of it.
+
+  A client that asks to add a record under such a name, to import one, or
+  to give a record that name gets what it would get for a free name that
+  you said no to: the same words, the same exit status, the same wait, and
+  the same entry in the log. You are shown the request with a note that
+  the name is taken, and can only dismiss it. An import with one such name
+  in it brings nothing in.
+
+  What the audit log does about such a record:
+  - In the file, an entry about it has its record names, its target and
+    its detail sealed, with a key derived from the vault's key for this
+    alone. What is sealed is filled up to a multiple of 256 bytes, so a
+    line does not say how long a name is.
+  - `credvalet audit` leaves those entries out, and numbers the rest as if
+    they had never been written. `credvalet audit verify` checks the whole
+    chain, sealed entries included, and counts only the entries it shows.
+    Where something is wrong, it says what kind of thing and not which
+    line of the file. Asking for the entries of a closed record answers
+    what asking about a name nobody uses answers. An entry that could not
+    be written is not counted for a client if it was about such a record.
+  - A client's own refused request to add a record under a closed name is
+    not about the closed record. It is in the log, and shown, like a
+    refused request under any other name.
+
+  What that does not cover:
+  - That something was logged, and when. The file keeps, in the open, the
+    time of a sealed entry, the kind of operation, how it ended and who
+    asked: the chain is checked without the key that opens the rest. A
+    program that reads the file learns that at that time the app showed
+    the value of some closed record, say, and not of which one. It can
+    also count the entries.
+  - A record that was closed later. The log is never written again, so
+    what was logged while agents could use the record stays in the file
+    as it was. The daemon stops showing those entries to clients once the
+    record is closed, under whatever name it has by then, but a program
+    that reads the file has them, and one that knew the record can see
+    that it is gone from what it is shown. A record agents should never
+    know about is one you create as off limits, in the app, from the
+    start. Do not add it open and close it afterwards.
+  - Logs from before entries were sealed. Those entries carry names and
+    nothing that says which record they were about, and they stay in the
+    file as they are. The daemon keeps one from clients if a record that
+    is closed now has a name it gives. So an old entry about a closed
+    record that has since been removed or renamed is shown, and an old
+    entry about another record is kept back if a closed record took its
+    name since.
+  - An older version of credvalet. It shows a sealed entry to every
+    client, without the record, target and detail, and its
+    `audit verify` reports the first entry this version wrote as changed,
+    because it checks each entry without the parts it does not know.
+    Nothing in the log is damaged by that: this version checks it as
+    before.
+
+  What still gives a name away:
+  - The note is on your screen, or on the terminal of `credvaletd`. A
+    program that can see either reads it there. So is everything the app
+    shows you about the record, the Activity page included.
+  - A yes tells a client that a name was free. That is all it tells: a no
+    is what it hears for a taken name as well. With `--approve all`,
+    where no person answers, the two can be told apart.
+  - What you copy. "Copy reference" in the app puts the record's name on
+    the clipboard, which every program running as you can read.
+  - Files that were written while agents could use the record: a public
+    key under `public-keys/`, a manifest or a settings file of an agent
+    that names it. Closing the record does not take them back.
 
 **Hosts**
 

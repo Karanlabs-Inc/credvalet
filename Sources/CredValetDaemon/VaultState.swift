@@ -14,6 +14,9 @@ final class VaultState: @unchecked Sendable {
     private var rates = RateWindow()
     /// Audit entries that could not be written, and the time of the first.
     private var unwritten: (count: Int, since: String)?
+    /// The same for entries about records that are closed to agents. They
+    /// are counted apart: a client is told of the others only.
+    private var unwrittenClosed: (count: Int, since: String)?
     private let log: @Sendable (String) -> Void
     /// Looks after the stored master key. Nil in a test that has none.
     private let keys: KeyWatch?
@@ -176,11 +179,14 @@ final class VaultState: @unchecked Sendable {
     /// that was made, a request that failed. If it cannot be written, that
     /// is reported and not thrown. What the entry says has happened either
     /// way, and a refusal stays a refusal.
-    func record(_ entry: AuditEntry) {
+    ///
+    /// - Parameter subjects: the records the entry is about, if the names
+    ///   in it do not say. See `ClosedRecords.mark`.
+    func record(_ entry: AuditEntry, about subjects: [Record]? = nil) {
         lock.lock()
         defer { lock.unlock() }
         do {
-            try append(entry)
+            try append(entry, about: subjects)
         } catch {
             log("audit log: \(error)")
         }
@@ -197,11 +203,12 @@ final class VaultState: @unchecked Sendable {
     ///
     /// - Parameter used: the records whose secrets the use puts to work.
     ///   Each has the time noted as its last use.
-    func recordBeforeUse(_ entry: AuditEntry, of used: [UUID] = []) throws {
+    /// - Parameter subjects: as for `record`.
+    func recordBeforeUse(_ entry: AuditEntry, of used: [UUID] = [], about subjects: [Record]? = nil) throws {
         lock.lock()
         defer { lock.unlock() }
         do {
-            try append(entry)
+            try append(entry, about: subjects)
         } catch {
             log("audit log: \(error)")
             throw CredValetError.storage(
@@ -249,29 +256,72 @@ final class VaultState: @unchecked Sendable {
     /// A log that was put out of reach for a while says so itself.
     ///
     /// The count is kept in memory. It does not outlive the daemon.
-    private func append(_ entry: AuditEntry) throws {
+    ///
+    /// An entry about a record that is closed to agents is sealed in the
+    /// file, and so is the note that one is missing.
+    private func append(_ entry: AuditEntry, about subjects: [Record]? = nil) throws {
+        let (entry, closed) = ClosedRecords.mark(entry, about: subjects, in: vault)
         do {
             try noteWhatIsMissing()
-            try audit.append(entry)
+            try audit.append(entry, closed: closed)
         } catch {
-            unwritten = ((unwritten?.count ?? 0) + 1, unwritten?.since ?? entry.time)
+            if closed {
+                unwrittenClosed = ((unwrittenClosed?.count ?? 0) + 1, unwrittenClosed?.since ?? entry.time)
+            } else {
+                unwritten = ((unwritten?.count ?? 0) + 1, unwritten?.since ?? entry.time)
+            }
             throw error
         }
     }
 
     private func noteWhatIsMissing() throws {
-        guard let gap = unwritten else { return }
-        try audit.append(AuditEntry(
-            requester: Brand.name, processID: getpid(), operation: "audit", outcome: .failed,
-            detail: Self.describe(gap)))
-        unwritten = nil
+        func note(_ detail: String, closed: Bool) throws {
+            try audit.append(
+                AuditEntry(
+                    requester: Brand.name, processID: getpid(), operation: "audit", outcome: .failed, detail: detail,
+                    ids: []),
+                closed: closed)
+        }
+        if let gap = unwritten {
+            try note(Self.describe(gap), closed: false)
+            unwritten = nil
+        }
+        if let gap = unwrittenClosed {
+            try note(Self.describe(gap, closed: true), closed: true)
+            unwrittenClosed = nil
+        }
     }
 
-    private static func describe(_ gap: (count: Int, since: String)) -> String {
-        "the log could not be written: \(gap.count) \(gap.count == 1 ? "entry is" : "entries are") "
-            + "missing from \(gap.since) on"
+    private static func describe(_ gap: (count: Int, since: String), closed: Bool = false) -> String {
+        let what = closed ? " about a record that is closed to agents" : ""
+        let which = closed ? " about records that are closed to agents" : ""
+        return "the log could not be written: "
+            + (gap.count == 1 ? "1 entry\(what) is" : "\(gap.count) entries\(which) are")
+            + " missing from \(gap.since) on"
     }
 
+    /// Everything the daemon could not write, as the person is told of it.
+    private var everythingUnwritten: (count: Int, since: String)? {
+        guard let first = [unwritten, unwrittenClosed].compactMap({ $0 }).min(by: { $0.since < $1.since }) else {
+            return nil
+        }
+        return ((unwritten?.count ?? 0) + (unwrittenClosed?.count ?? 0), first.since)
+    }
+
+    /// The log and the vault under one lock, for what a client is shown of
+    /// the log: see ClosedRecordAudit.swift.
+    ///
+    /// - Parameter body: also gets what there is to say about entries that
+    ///   could not be written, as far as a client is told.
+    func withAudit<T>(_ body: (AuditLog, Vault, _ missing: String?) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        try? noteWhatIsMissing()
+        return body(audit, vault, unwritten.map { Self.describe($0) })
+    }
+
+    /// The latest entries, all of them, as the person in the app reads
+    /// them. A client gets `auditEntriesForClients`.
     func auditEntries(limit: Int, ref: String?) -> [AuditEntry] {
         lock.lock()
         defer { lock.unlock() }
@@ -281,12 +331,14 @@ final class VaultState: @unchecked Sendable {
 
     /// Checks the chain. A log that is whole on disk is still not intact
     /// while the daemon holds entries it could not write to it.
+    ///
+    /// For the person in the app. A client gets `verifyAuditForClients`.
     func verifyAudit() -> AuditVerification {
         lock.lock()
         defer { lock.unlock() }
         try? noteWhatIsMissing()
         var result = audit.verify()
-        if let gap = unwritten, result.intact {
+        if let gap = everythingUnwritten, result.intact {
             result.intact = false
             result.problem = Self.describe(gap)
         }

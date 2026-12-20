@@ -102,13 +102,16 @@ final class Harness {
     ///   its files by itself, in seconds. A test that waits for that
     ///   makes it short.
     /// - Parameter log: receives the daemon's diagnostic lines.
+    /// - Parameter home: the folder of an earlier harness whose daemon was
+    ///   stopped, to start a daemon on the vault and the log it left.
     init(
         present: Bool = true, sshAgent: Bool = false, proxy: Bool = false,
         storageCheckInterval: TimeInterval = Daemon.storageCheckInterval,
-        log: @escaping @Sendable (String) -> Void = { _ in }
+        log: @escaping @Sendable (String) -> Void = { _ in },
+        home existing: URL? = nil
     ) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
-        home = URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
+        home = existing ?? URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = CredValetPaths(home: home)

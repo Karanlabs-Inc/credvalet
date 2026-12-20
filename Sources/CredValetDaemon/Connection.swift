@@ -64,13 +64,13 @@ final class Connection {
         case Status.name: respond(Status.self, payload) { _ in self.daemon.status(for: self.requester) }
         case Find.name: respond(Find.self, payload) { try self.daemon.find($0) }
         case Describe.name: respond(Describe.self, payload) { RecordInfo(try self.daemon.visibleRecord($0.ref)) }
-        case ListGrants.name: respond(ListGrants.self, payload) { _ in .init(grants: self.daemon.state.activeGrants()) }
+        case ListGrants.name: respond(ListGrants.self, payload) { _ in .init(grants: self.daemon.state.activeGrantsForClients()) }
         case ReadAudit.name:
             respond(ReadAudit.self, payload) { request in
                 let limit = min(max(request.limit ?? 50, 1), 10_000)
-                return .init(entries: self.daemon.state.auditEntries(limit: limit, ref: request.ref?.path))
+                return .init(entries: self.daemon.state.auditEntriesForClients(limit: limit, ref: request.ref?.path))
             }
-        case VerifyAudit.name: respond(VerifyAudit.self, payload) { _ in self.daemon.state.verifyAudit() }
+        case VerifyAudit.name: respond(VerifyAudit.self, payload) { _ in self.daemon.state.verifyAuditForClients() }
         case ListRules.name: respond(ListRules.self, payload) { _ in .init(rules: self.daemon.state.read { $0.contents.settings.rules }) }
         case Add.name: respond(Add.self, payload) { try self.daemon.add($0, requester: self.requester) }
         case SetSecret.name: respond(SetSecret.self, payload) { try self.daemon.setSecret($0, requester: self.requester) }

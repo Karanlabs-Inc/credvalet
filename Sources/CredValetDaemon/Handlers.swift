@@ -47,9 +47,14 @@ extension Daemon {
 
     func add(_ request: Add, requester: Requester, origin: ChangeOrigin = .client) throws -> RecordInfo {
         var planned = try plan(request, origin: origin)
-        guard state.read({ $0.record(planned.record.ref) }) == nil else {
-            throw CredValetError.exists("a record named \(planned.record.ref) already exists")
-        }
+        // A name that is taken is said to be taken, unless it belongs to a
+        // record the requester may not know about. For that one, all that
+        // follows is what follows for a free name, up to the person: what
+        // is checked, which values are taken, whether anyone is asked and
+        // how. The person is told, and whatever they answer, the requester
+        // hears a no.
+        let notice = try takenByClosedRecord(planned.record.ref, origin: origin)
+            ? Self.closedNameNotice([planned.record.ref], "Nothing will be added.") : nil
         // Values that already exist (clipboard, sent along, generated) are
         // taken before asking, so they are the ones the request was made
         // with. Values a person types come after.
@@ -61,23 +66,119 @@ extension Daemon {
         }
         var cleanups = try fill(&planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester)
         let typed = request.secrets.filter(\.isTyped)
+        let action = "add the record \(planned.record.ref)"
         if typed.isEmpty || typed.count < request.secrets.count {
+            // What the log gets from a no is about the record that was to
+            // be added, and not about one that has its name: see
+            // `ClosedRecords.mark`.
             try approveChange(
-                requester: requester, operation: "add", action: "add the record \(planned.record.ref)",
+                requester: requester, operation: "add", action: action,
                 details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref],
-                origin: origin, ownerReason: Self.ownerReason(adding: planned.record))
+                origin: origin, ownerReason: Self.ownerReason(adding: planned.record), notice: notice,
+                about: [planned.record])
         }
-        cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester)
+        cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester, notice: notice)
+        // Neither a yes nor a value comes back from a prompt with a
+        // notice, so this is not reached with one. It holds if that ever
+        // stops being so.
+        guard notice == nil else { throw Self.refusedLikeANo }
         try planned.record.validate()
 
         let record = planned.record
-        let info = try state.write { vault -> RecordInfo in
+        let info = try writeApproved(
+            requester: requester, operation: "add", action: action, records: [record.ref], about: [record]
+        ) { vault -> RecordInfo in
+            try Self.refuseNameClosedMeanwhile(record.ref, in: vault, origin: origin)
             try vault.insert(record)
             return RecordInfo(record)
         }
         cleanups.forEach { $0() }
         recordChange(requester: requester, operation: "add", records: [info.ref])
         return info
+    }
+
+    // MARK: Names of records closed to agents
+    //
+    // A record that is off limits does not exist as far as a client can
+    // tell, and "that name is taken" would say that it does. So would a
+    // request that ends sooner for such a name, or one a person is not
+    // asked about.
+
+    /// Whether `ref` is the name of a record the one asking may not know
+    /// about.
+    ///
+    /// - Returns: false if the name is free.
+    /// - Throws: `CredValetError.exists` if it is taken by a record the one
+    ///   asking may know: any record for the person in the app, and for a
+    ///   client any record that is not closed to agents.
+    func takenByClosedRecord(_ ref: Ref, origin: ChangeOrigin) throws -> Bool {
+        guard let existing = state.read({ $0.record(ref) }) else { return false }
+        guard existing.level == .offLimits, origin == .client else {
+            throw CredValetError.exists("a record named \(ref) already exists")
+        }
+        return true
+    }
+
+    /// What a person reads when a client asks for names that records
+    /// closed to agents have.
+    ///
+    /// - Parameter outcome: what will come of the request: "Nothing will
+    ///   be added."
+    static func closedNameNotice(_ refs: [Ref], _ outcome: String) -> String {
+        var names = refs.prefix(3).map(\.path).joined(separator: ", ")
+        if refs.count > 3 { names += " and \(refs.count - 3) more" }
+        let subject = refs.count == 1
+            ? "A record named \(names) already exists, and it is closed to agents."
+            : "Records named \(names) already exist, and they are closed to agents."
+        return "\(subject) \(outcome) The requester is not told why: it gets the answer a no gets."
+    }
+
+    /// What a client is told when a change cannot be made because of a
+    /// record it may not know about: what it is told when a person says
+    /// no.
+    static var refusedLikeANo: CredValetError { .denied("not approved: \(declined)") }
+
+    /// Refuses, inside a write, to store under a name that a record
+    /// closed to agents took while a person was deciding.
+    ///
+    /// The store would fail with "already exists" a moment later, and
+    /// tell a client about that record. Call it inside `writeApproved`,
+    /// which turns the refusal into what a no leaves behind.
+    static func refuseNameClosedMeanwhile(_ ref: Ref, in vault: Vault, origin: ChangeOrigin) throws {
+        guard origin == .client, let taken = vault.record(ref), taken.level == .offLimits else { return }
+        throw NameClosedMeanwhile()
+    }
+
+    /// What `refuseNameClosedMeanwhile` throws. It does not leave the
+    /// daemon: `writeApproved` answers it with `refusedLikeANo`.
+    struct NameClosedMeanwhile: Error {}
+
+    /// Makes a change to the vault that a person said yes to.
+    ///
+    /// If a name in it went to a record closed to agents while they were
+    /// deciding, the requester hears a no, and the log gets the entry a no
+    /// leaves. A client can read the log: an attempt that ended in "not
+    /// approved" and left nothing there would be one that was not turned
+    /// down by a person, which is the thing it is not to learn.
+    ///
+    /// - Parameters:
+    ///   - action: as it was put to the person. See `approveChange`.
+    ///   - subjects: the records the change is about. See
+    ///     `ClosedRecords.mark`.
+    func writeApproved<T>(
+        requester: Requester, operation: String, action: String, records: [Ref], about subjects: [Record]? = nil,
+        _ body: (Vault) throws -> T
+    ) throws -> T {
+        do {
+            return try state.write(body)
+        } catch is NameClosedMeanwhile {
+            state.record(
+                AuditEntry(
+                    requester: requester.summary, processID: requester.processID, operation: operation,
+                    records: records.map(\.path), target: action, outcome: .denied, detail: Self.declined),
+                about: subjects)
+            throw Self.refusedLikeANo
+        }
     }
 
     /// A record built from a draft, before its secrets are in.
@@ -280,14 +381,19 @@ extension Daemon {
 
     /// Obtains the values of the given inputs, seals them into the record
     /// and returns what to run once the record is stored.
+    ///
+    /// - Parameter notice: for values a person types: why none will be
+    ///   stored. See `SecretPrompt.notice`.
     private func fill(
-        _ record: inout Record, from inputs: [SecretInput], details: [String], requester: Requester
+        _ record: inout Record, from inputs: [SecretInput], details: [String], requester: Requester,
+        notice: String? = nil
     ) throws -> [() -> Void] {
         var cleanups: [() -> Void] = []
         for input in inputs {
             let name = input.field ?? record.kind.primarySecretName
             try Field.validateName(name)
-            let resolved = try resolve(input, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+            let resolved = try resolve(
+                input, ref: record.ref, field: name, details: details, requester: requester, notice: notice, into: &record)
             if record.kind == .sshKey, name == SSHKeys.privateField {
                 try SSHKeys.adopt(resolved.value, into: &record)
             }
@@ -301,7 +407,7 @@ extension Daemon {
     /// Obtains the value for a secret input from wherever it is to come.
     private func resolve(
         _ input: SecretInput, ref: Ref, field: String, details: [String], requester: Requester,
-        into record: inout Record
+        notice: String? = nil, into record: inout Record
     ) throws -> (value: Data, cleanup: (() -> Void)?) {
         if let value = input.value {
             return (value, nil)
@@ -315,7 +421,8 @@ extension Daemon {
             // the clipboard would keep it readable by any program.
             return (Data(text.trimmingCharacters(in: .newlines).utf8), { Clipboard.clear(ifStillContains: text) })
         case .prompt:
-            guard let value = promptForSecret(SecretPrompt(requester: requester, ref: ref, field: field, details: details)) else {
+            let prompt = SecretPrompt(requester: requester, ref: ref, field: field, details: details, notice: notice)
+            guard let value = promptForSecret(prompt) else {
                 throw CredValetError.denied("nobody entered a value")
             }
             return (value, nil)
@@ -370,7 +477,8 @@ extension Daemon {
             }
             try approveChange(
                 requester: requester, operation: "setSecret", action: "set '\(name)' of \(record.ref)",
-                details: details + Self.sourceDetails([request.secret]), records: [record.ref], origin: origin)
+                details: details + Self.sourceDetails([request.secret]), records: [record.ref], origin: origin,
+                about: [record])
             return try store(
                 early.value, cleanup: early.cleanup, field: name, in: record, expiry: expiry, requester: requester)
         }
@@ -420,6 +528,12 @@ extension Daemon {
         var skipped: [ImportRecords.Reply.Skipped] = []
         var seen = Set<Ref>()
         let addOnly = Set(request.addOnly ?? [])
+        // Names in the batch that records closed to agents have. Skipping
+        // them as "exists" would name those records, and so would bringing
+        // in the rest: the one that stayed out is the one that is taken.
+        // With any of them in it, the whole batch is put to the person to
+        // be dismissed, and the requester hears a no.
+        var closed: [Ref] = []
 
         for item in request.items {
             let ref = item.record.ref
@@ -432,9 +546,11 @@ extension Daemon {
                 skipped.append(.init(ref: ref, reason: "an imported record must carry its values"))
                 continue
             }
-            if let existing = state.read({ $0.record(ref) }) {
-                if existing.level != .offLimits || origin == .owner, request.overwrite, !addOnly.contains(ref),
-                   let input = item.secrets.first {
+            // A record the requester may not know about is, for now, no
+            // record: the item goes the way of one with a free name.
+            let existing = state.read { $0.record(ref) }
+            if let existing, existing.level != .offLimits || origin == .owner {
+                if request.overwrite, !addOnly.contains(ref), let input = item.secrets.first {
                     // A new private key brings a new public half. What is
                     // not a key at all is turned away here, before anyone
                     // is asked, and not halfway through storing.
@@ -455,6 +571,7 @@ extension Daemon {
                 _ = try fill(&record.record, from: item.secrets, details: [], requester: requester)
                 try record.record.validate()
                 planned.append(record)
+                if existing != nil { closed.append(ref) }
             } catch let error as CredValetError {
                 skipped.append(.init(ref: ref, reason: error.message))
             }
@@ -491,14 +608,27 @@ extension Daemon {
                 + "each may be sent where the catalog says its service is, or nowhere. They are listed with the records.")
         }
         let count = planned.count + replacements.count
+        let action = "import \(count) record\(count == 1 ? "" : "s")" + (origin == .client ? " with values it sent" : "")
+        let named = planned.map(\.record.ref) + replacements.map(\.record.ref)
+        // The records that were to come in, and not the ones that have
+        // their names: see `add`.
+        let subjects = planned.map(\.record) + replacements.map(\.record)
         try approveChange(
-            requester: requester, operation: "import",
-            action: "import \(count) record\(count == 1 ? "" : "s")" + (origin == .client ? " with values it sent" : ""),
-            details: details, records: planned.map(\.record.ref) + replacements.map(\.record.ref), origin: origin)
+            requester: requester, operation: "import", action: action,
+            details: details, records: named, origin: origin,
+            notice: closed.isEmpty ? nil : Self.closedNameNotice(closed, "Nothing will be imported."),
+            about: subjects)
+        // Not reached with a notice. See `add`.
+        guard closed.isEmpty else { throw Self.refusedLikeANo }
 
         var replaced: [Ref] = []
-        let added = try state.write { vault -> [Ref] in
-            for item in planned { try vault.insert(item.record) }
+        let added = try writeApproved(
+            requester: requester, operation: "import", action: action, records: named, about: subjects
+        ) { vault -> [Ref] in
+            for item in planned {
+                try Self.refuseNameClosedMeanwhile(item.record.ref, in: vault, origin: origin)
+                try vault.insert(item.record)
+            }
             for (record, input) in replacements {
                 guard let value = input.value, var current = vault.record(id: record.id) else { continue }
                 let name = input.field ?? current.kind.primarySecretName
@@ -531,6 +661,13 @@ extension Daemon {
         let (updated, summary, policy) = try Self.apply(changes, to: record, origin: origin)
         try updated.validate()
         guard !summary.isEmpty else { return RecordInfo(record) }
+        // A new name that is taken is refused here, before anyone is
+        // asked to approve what cannot be done. One that a record closed
+        // to agents has is dealt with as in `add`.
+        var notice: String?
+        if updated.ref != record.ref, try takenByClosedRecord(updated.ref, origin: origin) {
+            notice = Self.closedNameNotice([updated.ref], "Nothing will be changed.")
+        }
 
         // In the app nobody reads a prompt: the person made the change in
         // a form, and a form can be typed into by a program. The system's
@@ -540,9 +677,14 @@ extension Daemon {
         try approveChange(
             requester: requester, operation: "edit", action: action,
             details: summary, records: [record.ref], origin: origin,
-            ownerReason: policy.isEmpty ? action : "\(action): \(policy.joined(separator: ", "))")
+            ownerReason: policy.isEmpty ? action : "\(action): \(policy.joined(separator: ", "))", notice: notice,
+            about: [record])
+        // Not reached with a notice. See `add`.
+        guard notice == nil else { throw Self.refusedLikeANo }
 
-        let info = try state.write { vault -> RecordInfo in
+        let info = try writeApproved(
+            requester: requester, operation: "edit", action: action, records: [record.ref], about: [record]
+        ) { vault -> RecordInfo in
             guard let current = vault.record(id: record.id) else {
                 throw CredValetError.notFound("record \(record.ref) no longer exists")
             }
@@ -550,6 +692,7 @@ extension Daemon {
             // the person was deciding.
             var (latest, _, _) = try Self.apply(changes, to: current, origin: origin)
             try latest.validate()
+            if latest.ref != current.ref { try Self.refuseNameClosedMeanwhile(latest.ref, in: vault, origin: origin) }
             latest.updatedAt = Date()
             try vault.update(latest)
             return RecordInfo(latest)
@@ -698,10 +841,17 @@ extension Daemon {
         let record = try visibleRecord(request.ref, origin: origin)
         try approveChange(
             requester: requester, operation: "remove", action: "delete the record \(record.ref)",
-            records: [record.ref], origin: origin)
-        _ = try state.write { try $0.remove(record.ref) }
+            records: [record.ref], origin: origin, about: [record])
+        // The record as it was when it went: by the time the log is
+        // written there is no record of that name to say whether it was
+        // closed to agents.
+        let removed = try state.write { vault -> Record in
+            let last = vault.record(id: record.id) ?? record
+            try vault.remove(record.ref)
+            return last
+        }
         revokeApprovals(recordID: record.id)
-        recordChange(requester: requester, operation: "remove", records: [record.ref])
+        recordChange(requester: requester, operation: "remove", records: [record.ref], about: [removed])
         return Empty()
     }
 
@@ -755,14 +905,16 @@ extension Daemon {
         if case .denied(let reason) = decision {
             state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "startSession",
-                records: records.map(\.ref.path), outcome: .denied, detail: reason))
+                records: records.map(\.ref.path), outcome: .denied, detail: reason), about: records)
             throw CredValetError.denied("not approved: \(reason)")
         }
         // Recorded first: a session that cannot be recorded is not given.
-        try state.recordBeforeUse(AuditEntry(
-            requester: requester.summary, processID: requester.processID, operation: "startSession",
-            records: records.map(\.ref.path), outcome: .approved,
-            detail: "session \(session), \(Int(request.duration)) s"))
+        try state.recordBeforeUse(
+            AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: "startSession",
+                records: records.map(\.ref.path), outcome: .approved,
+                detail: "session \(session), \(Int(request.duration)) s"),
+            about: records)
         let grants = listening.map { item in
             var approved: [String: ApprovedListener] = [:]
             if namesListeners {

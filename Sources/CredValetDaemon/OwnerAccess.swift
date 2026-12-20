@@ -142,13 +142,18 @@ public struct OwnerAccess: Sendable {
         await MainActor.run { Clipboard.copyConcealed(text, lifetime: lifetime) }
     }
 
-    private func value(of ref: Ref, field: String?, operation: String, reason: String) async throws -> Data {
+    /// The value behind `reveal` and `copy`, with the entry in the log
+    /// that goes with it. Not private, so that a test can take the path
+    /// of `copy` without putting anything on the clipboard.
+    func value(of ref: Ref, field: String?, operation: String, reason: String) async throws -> Data {
         let record = try daemon.visibleRecord(ref, origin: .owner)
         let name = field ?? record.kind.primarySecretName
         func note(_ outcome: AuditEntry.Outcome, _ detail: String) {
-            daemon.state.record(AuditEntry(
-                requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
-                records: [record.ref.path], outcome: outcome, detail: detail))
+            daemon.state.record(
+                AuditEntry(
+                    requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
+                    records: [record.ref.path], outcome: outcome, detail: detail),
+                about: [record])
         }
         guard !record.writeOnce else {
             note(.denied, "field \(name): the record is write-once")
@@ -172,7 +177,7 @@ public struct OwnerAccess: Sendable {
             AuditEntry(
                 requester: Self.requester.summary, processID: Self.requester.processID, operation: operation,
                 records: [record.ref.path], outcome: .approved, detail: "field \(name)"),
-            of: [record.id])
+            of: [record.id], about: [current])
         return value
     }
 
