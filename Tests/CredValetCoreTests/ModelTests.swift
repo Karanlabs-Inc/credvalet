@@ -459,6 +459,69 @@ final class AccessRuleTests: XCTestCase {
         XCTAssertThrowsError(try AccessRule(parsing: "deny G3T /"))
     }
 
+    func testASecondPathOrLimitIsRefused() throws {
+        // The last one used to win without a word: this rule denied /b
+        // and left /a open.
+        XCTAssertThrowsError(try AccessRule(parsing: "deny DELETE /a /b")) { error in
+            XCTAssertTrue("\(error)".contains("two paths, '/a' and '/b'"), "\(error)")
+        }
+        XCTAssertThrowsError(try AccessRule(parsing: "allow GET /v1/** /v2/**"))
+        XCTAssertThrowsError(try AccessRule(parsing: "ask * /a 5/min /a"))
+        // And this one let 500 requests a minute through, not 5.
+        XCTAssertThrowsError(try AccessRule(parsing: "limit * /x 5/min 500/min")) { error in
+            XCTAssertTrue("\(error)".contains("two limits, '5/min' and '500/min'"), "\(error)")
+        }
+        XCTAssertThrowsError(try AccessRule(parsing: "allow GET 60/min /x 60/min"))
+
+        // One of each, in any order, is a rule as before.
+        XCTAssertEqual(try AccessRule(parsing: "limit 5/min /x GET").summary, "limit GET /x 5/min")
+        XCTAssertEqual(try AccessRule(parsing: "deny DELETE /a").path, "/a")
+        XCTAssertEqual(try AccessRule(parsing: "deny DELETE").path, "/**")
+        // Methods may come in several words.
+        XCTAssertEqual(try AccessRule(parsing: "ask POST PUT,patch /a").methods, ["POST", "PUT", "PATCH"])
+    }
+
+    func testAStarWithMethodsIsRefused() throws {
+        // "allow GET *" allowed every method and "allow * GET" only GET.
+        for text in ["allow GET * /a", "allow * GET /a", "deny DELETE,PUT *"] {
+            XCTAssertThrowsError(try AccessRule(parsing: text), text) { error in
+                XCTAssertTrue("\(error)".contains("every method"), "\(error)")
+            }
+        }
+        XCTAssertEqual(try AccessRule(parsing: "allow * /a").methods, [])
+    }
+
+    func testEscapesInAPatternAreRefused() throws {
+        // A request's path is decoded before it is compared and the
+        // pattern is not, so a rule written with an escape matched nothing:
+        // this one did not deny what it names.
+        let neverMatched = AccessRule(methods: ["DELETE"], path: "/files/my%20docs/**", action: .deny)
+        XCTAssertFalse(neverMatched.matches(method: "DELETE", path: "/files/my%20docs/report"))
+        XCTAssertFalse(neverMatched.matches(method: "DELETE", path: "/files/my docs/report"))
+
+        for text in ["deny DELETE /files/my%20docs/**", "deny * /a%2Fb", "allow GET /caf%C3%A9", "ask * /x%2a", "deny * /a/%41"] {
+            XCTAssertThrowsError(try AccessRule(parsing: text), text) { error in
+                XCTAssertTrue("\(error)".contains("Write the character itself"), "\(error)")
+            }
+        }
+        XCTAssertThrowsError(try AccessRule(parsing: "deny * /a%2Fb")) { error in
+            XCTAssertTrue("\(error)".contains("'%2F'"), "\(error)")
+        }
+
+        // Written with the character itself, or a "*" for a space, the
+        // rule does what it says.
+        let written = try AccessRule(parsing: "deny DELETE /files/my*docs/**")
+        XCTAssertTrue(written.matches(method: "DELETE", path: "/files/my%20docs/report"))
+        XCTAssertTrue(try AccessRule(parsing: "deny * /café").matches(method: "GET", path: "/caf%C3%A9"))
+
+        // A "%" that starts no escape is a percent sign, and matches one.
+        let percent = try AccessRule(parsing: "deny * /sale/100%/items")
+        XCTAssertTrue(percent.matches(method: "GET", path: "/sale/100%25/items"))
+        XCTAssertNoThrow(try AccessRule(parsing: "deny * /a%zz"))
+        XCTAssertNoThrow(try AccessRule(parsing: "deny * /a%4"))
+        XCTAssertNoThrow(try AccessRule(parsing: "deny * /100%"))
+    }
+
     func testALimitIsItsOwnKindOfRule() throws {
         let limit = try AccessRule(parsing: "limit * /** 120/min")
         XCTAssertEqual(limit.action, .limit)
