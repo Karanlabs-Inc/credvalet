@@ -24,8 +24,8 @@ struct Hotkey: Equatable, Sendable {
     /// What is printed on the key, for display: `K`, `Space`, `F5`.
     var key: String
 
-    /// Control-Option-K.
-    static let standard = Hotkey(keyCode: 40, modifiers: [.control, .option], key: "K")
+    /// Control-Option-Command-K.
+    static let standard = Hotkey(keyCode: 40, modifiers: [.control, .option, .command], key: "K")
 
     init(keyCode: UInt32, modifiers: Modifiers, key: String) {
         self.keyCode = keyCode
@@ -48,7 +48,7 @@ struct Hotkey: Equatable, Sendable {
         self.init(keyCode: UInt32(keyCode), modifiers: modifiers, key: key)
     }
 
-    /// `⌃⌥K`, in the order macOS writes modifiers.
+    /// `⌃⌥⌘K`, in the order macOS writes modifiers.
     var display: String {
         var text = ""
         if modifiers.contains(.control) { text += "⌃" }
@@ -112,7 +112,7 @@ struct Hotkey: Equatable, Sendable {
 
 /// What the person chose for the shortcut.
 enum HotkeySetting: Equatable, Sendable {
-    /// Never changed: Control-Option-K.
+    /// Never changed: Control-Option-Command-K.
     case standard
     case custom(Hotkey)
     /// No shortcut.

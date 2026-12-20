@@ -365,7 +365,7 @@ The app is a key in the menu bar. It has no Dock icon and no window until
 you ask for one. Its appearance follows your Mac by default, or can be
 switched live between System, Light and Dark in Settings.
 
-**Search and copy.** Click the key, or press ⌃⌥K in any app, and type.
+**Search and copy.** Click the key, or press ⌃⌥⌘K in any app, and type.
 The records you used last are at the top. The shortcut can be changed in
 Settings.
 

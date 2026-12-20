@@ -467,7 +467,7 @@ struct RecordBadge: View {
     }
 }
 
-/// A key of the keyboard, drawn small (`⏎`, `⇧⏎`, `esc`, `⌃⌥K`).
+/// A key of the keyboard, drawn small (`⏎`, `⇧⏎`, `esc`, `⌃⌥⌘K`).
 struct Keycap: View {
     let text: String
     var fontSize: CGFloat = 11

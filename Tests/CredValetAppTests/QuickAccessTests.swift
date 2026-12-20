@@ -101,4 +101,50 @@ final class QuickAccessTests: XCTestCase {
         XCTAssertNil(panel.appearance)
         XCTAssertFalse(panel.isVisible)
     }
+
+    // MARK: Shortcut
+
+    func testTheDefaultShortcutIsControlOptionCommandK() {
+        XCTAssertEqual(Hotkey.standard.keyCode, 40)
+        XCTAssertEqual(Hotkey.standard.modifiers, [.control, .option, .command])
+        XCTAssertEqual(Hotkey.standard.key, "K")
+        XCTAssertEqual(Hotkey.standard.display, "⌃⌥⌘K")
+        XCTAssertEqual(Hotkey.standard.spokenDisplay, "Control-Option-Command-K")
+    }
+
+    func testShortcutSettingPersistsAndFallsBackToStandard() {
+        let settings = TestSettings()
+        defer { settings.remove() }
+        let defaults = settings.defaults
+
+        XCTAssertEqual(HotkeySetting.load(from: defaults), .standard)
+
+        let custom = Hotkey(keyCode: 9, modifiers: [.control, .option, .command], key: "V")
+        HotkeySetting.custom(custom).save(to: defaults)
+        XCTAssertEqual(HotkeySetting.load(from: defaults), .custom(custom))
+
+        HotkeySetting.off.save(to: defaults)
+        XCTAssertEqual(HotkeySetting.load(from: defaults), .off)
+
+        HotkeySetting.standard.save(to: defaults)
+        XCTAssertNil(defaults.object(forKey: HotkeySetting.preferencesKey))
+        XCTAssertEqual(HotkeySetting.load(from: defaults), .standard)
+
+        // A stored shortcut matching the standard one reads back as standard.
+        defaults.set(Hotkey.standard.stored, forKey: HotkeySetting.preferencesKey)
+        XCTAssertEqual(HotkeySetting.load(from: defaults), .standard)
+
+        // Unreadable preferences fall back to standard rather than turning off.
+        defaults.set(["keyCode": 40, "modifiers": 0, "key": "K"], forKey: HotkeySetting.preferencesKey)
+        XCTAssertEqual(HotkeySetting.load(from: defaults), .standard)
+    }
+
+    func testShortcutInputRequiresCommandControlOrOptionAndRefusesEscape() {
+        let accepted = Hotkey(keyCode: 40, flags: [.control, .option, .command], characters: "k")
+        XCTAssertEqual(accepted, .standard)
+
+        XCTAssertNil(Hotkey(keyCode: 40, flags: [], characters: "k"))
+        XCTAssertNil(Hotkey(keyCode: 40, flags: [.shift], characters: "K"))
+        XCTAssertNil(Hotkey(keyCode: 53, flags: [.command], characters: "\u{1B}"))
+    }
 }
