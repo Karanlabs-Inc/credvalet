@@ -29,12 +29,15 @@ struct CommandLineTool {
         ["PATH": "/usr/bin:/bin", "HOME": directory.path, "CREDVALET_HOME": vault.path, "LC_ALL": "C"]
     }
 
+    /// - Parameter program: what is started, if not `credvalet` itself: a
+    ///   shell that starts it in some way of its own.
     @discardableResult
     func run(
-        _ arguments: [String], input: String? = nil, in directory: URL? = nil, environment extra: [String: String] = [:]
+        _ arguments: [String], input: String? = nil, in directory: URL? = nil, environment extra: [String: String] = [:],
+        program: String = CommandLineTool.path
     ) throws -> Result {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.path)
+        process.executableURL = URL(fileURLWithPath: program)
         process.arguments = arguments
         process.environment = environment.merging(extra) { $1 }
         process.currentDirectoryURL = directory ?? self.directory
@@ -474,5 +477,147 @@ final class RunCommandTests: XCTestCase {
             ["run", "--mode", "environment", "--", "/bin/sh", "-c", "printf '%s %s' \"${#GIT_SSH_COMMAND}\" \"$LOG_LEVEL\""], in: project)
         XCTAssertEqual(result.status, 0, result.error)
         XCTAssertEqual(result.output, "29 debug")
+    }
+}
+
+/// `credvalet setup`, and what it tells the agents to run.
+///
+/// Run against a home directory of the test, with stand-ins for the
+/// agents' commands first on the path, and with `--print`: nothing of the
+/// person's is read, and nothing at all is changed.
+final class SetupCommandTests: XCTestCase {
+    private var scratch: URL!
+    private var tool: CommandLineTool!
+
+    override func setUpWithError() throws {
+        scratch = URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
+        for folder in ["home", "vault", "agents"] {
+            try FileManager.default.createDirectory(
+                at: scratch.appendingPathComponent(folder), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        // The agents, played by programs that do nothing and say no.
+        for agent in ["claude", "codex", "gemini", "opencode"] { _ = try program("agents/\(agent)", "#!/bin/sh\nexit 1\n") }
+        tool = CommandLineTool(vault: scratch.appendingPathComponent("vault"), directory: scratch.appendingPathComponent("home"))
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: scratch)
+    }
+
+    private var searchPath: String { "\(scratch.path)/agents:/usr/bin:/bin" }
+
+    /// Makes a program in the scratch folder and returns its full path.
+    private func program(_ path: String, _ text: String = "#!/bin/sh\nexit 0\n") throws -> String {
+        let url = scratch.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url.path
+    }
+
+    private func link(_ path: String, to target: String) throws -> String {
+        let url = scratch.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: target)
+        return url.path
+    }
+
+    func testTheCommandAgentsAreToldToRunIsThisProgram() throws {
+        let installed = try program("opt/credvalet-1.2/bin/credvalet")
+        let running = try XCTUnwrap(SetupCommand.realPath(installed))
+        let linked = try link("bin/credvalet", to: installed)
+        let other = try program("elsewhere/credvalet")
+
+        // Started through a link: the link is what is written down. It
+        // stays right when the next version moves what it points at.
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: linked, searchPath: nil, running: running), linked)
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: "credvalet", searchPath: "\(scratch.path)/bin:/usr/bin", running: running), linked)
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: installed, searchPath: nil, running: running), installed)
+
+        // A name that leads to another program is only a name. It used to
+        // be taken at its word: another `credvalet` earlier on the path,
+        // or whatever the caller put first among the arguments.
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: "credvalet", searchPath: "\(scratch.path)/elsewhere:\(scratch.path)/bin", running: running), running)
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: other, searchPath: nil, running: running), running)
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: "/nowhere/credvalet", searchPath: nil, running: running), running)
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: "no/such/credvalet", searchPath: nil, running: running), running)
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: "credvalet", searchPath: "", running: running), running)
+        // A link that leads here now and can be pointed elsewhere later is
+        // what `--command` allows as well, and it is shown to the person.
+
+        // What is written down can be run, or nothing is written down.
+        XCTAssertNil(SetupCommand.ownCommand(invoked: "credvalet", searchPath: "", running: scratch.path))
+        XCTAssertNil(SetupCommand.ownCommand(invoked: "credvalet", searchPath: "", running: "/nowhere/credvalet"))
+        // Should the system ever not say which program this is, the name is all there is.
+        XCTAssertEqual(SetupCommand.ownCommand(invoked: linked, searchPath: nil, running: nil), linked)
+        XCTAssertNil(SetupCommand.ownCommand(invoked: "/nowhere/credvalet", searchPath: nil, running: nil))
+
+        // The system does say: here, the program that runs the tests.
+        let own = try XCTUnwrap(SetupCommand.runningProgram())
+        XCTAssertTrue(SetupCommand.isProgram(own), own)
+        XCTAssertEqual(SetupCommand.realPath(own), own)
+
+        XCTAssertTrue(SetupCommand.isProgram(installed))
+        XCTAssertTrue(SetupCommand.isProgram(linked))
+        XCTAssertFalse(SetupCommand.isProgram("bin/credvalet"), "not a full path")
+        XCTAssertFalse(SetupCommand.isProgram(scratch.path), "a folder")
+        XCTAssertFalse(SetupCommand.isProgram("/nowhere/credvalet"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: other)
+        XCTAssertFalse(SetupCommand.isProgram(other), "cannot be run")
+    }
+
+    func testSetupWritesDownTheProgramThatIsRunning() throws {
+        let built = try XCTUnwrap(SetupCommand.realPath(CommandLineTool.path))
+        let other = try program("elsewhere/credvalet")
+        func firstLine(_ result: CommandLineTool.Result) -> String {
+            String(result.output.split(separator: "\n").first ?? "")
+        }
+
+        // Started by its full path.
+        var result = try tool.run(["setup", "claude", "--print"], environment: ["PATH": searchPath])
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(firstLine(result), "Agents will run: \(CommandLineTool.path)")
+        XCTAssertTrue(result.output.contains("would run: claude mcp add --scope user credvalet -- \(CommandLineTool.path) mcp"), result.output)
+        XCTAssertTrue(result.output.contains("Nothing was changed."), result.output)
+
+        // Started under the name of another program: the caller chooses
+        // that name freely. It went into every agent's settings.
+        let started = "exec -a \"$1\" \"$0\" setup claude --print"
+        result = try tool.run(["-c", started, CommandLineTool.path, other], environment: ["PATH": searchPath], program: "/bin/bash")
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(firstLine(result), "Agents will run: \(built)")
+        XCTAssertFalse(result.output.contains(other), result.output)
+
+        // Started by its bare name, with another program of that name first on the path.
+        result = try tool.run(
+            ["-c", started, CommandLineTool.path, "credvalet"], environment: ["PATH": "\(scratch.path)/elsewhere:\(searchPath)"],
+            program: "/bin/bash")
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(firstLine(result), "Agents will run: \(built)")
+        XCTAssertFalse(result.output.contains(other), result.output)
+
+        // --command still says otherwise, for a program that is there.
+        result = try tool.run(["setup", "claude", "--print", "--command", other], environment: ["PATH": searchPath])
+        XCTAssertEqual(result.status, 0, result.error)
+        XCTAssertEqual(firstLine(result), "Agents will run: \(other)")
+
+        // Not for a path that depends on where it is read from, and not for what cannot be run.
+        for (command, problem) in [
+            ("elsewhere/credvalet", "--command takes a full path"),
+            ("./credvalet", "--command takes a full path"),
+            ("/nowhere/credvalet", "is not a program that can be run"),
+            (scratch.path, "is not a program that can be run"),
+            ("\(scratch.path)/agents/../home", "is not a program that can be run"),
+        ] {
+            result = try tool.run(
+                ["setup", "claude", "--print", "--command", command], in: scratch, environment: ["PATH": searchPath])
+            XCTAssertEqual(result.status, 64, command)
+            XCTAssertTrue(result.error.contains(problem), "\(command): \(result.error)")
+            XCTAssertEqual(result.output, "", command)
+        }
+
+        // Nothing was written anywhere by any of this.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scratch.appendingPathComponent("home").path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scratch.appendingPathComponent("vault").path), [])
     }
 }
