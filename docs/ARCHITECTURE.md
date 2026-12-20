@@ -55,7 +55,7 @@ A reviewer can check this rule by reading one file: the list of operations in
 | `CredValetProxy` | Intercepting forward proxy built on SwiftNIO. No dependency on the rest. |
 | `CredValetMCP` | MCP server over stdio, agent setup, and the paste guard. A client of the daemon like the CLI. |
 | `credvalet` | Command-line tool. |
-| `credvaletd` | The daemon without the app: for a terminal, for development and for tests. Also the program that starts commands for `credvalet run`. |
+| `credvaletd` | The daemon without the app: in a terminal, or in the background as a job of launchd that `credvalet service install` sets up. Also the program that starts commands for `credvalet run`. |
 | `CredValetApp` | Menu bar app. Hosts the daemon in its own process and provides the UI. |
 
 `CredValetSSH` and `CredValetProxy` know nothing about records or policy. The daemon
@@ -276,8 +276,18 @@ own with no grants.
 
 The daemon asks an `Approver` for decisions. The app's approver shows a
 window that names the requester, the action and the records, and checks
-that a person is there. `credvaletd` has a terminal approver and two fixed ones
+that a person is there. `credvaletd` has a terminal approver, one that asks
+in a dialog of the system (`--approve dialog`, `DialogApprover`), for a
+daemon that runs in the background and has no terminal, and two fixed ones
 (`--approve none`, `--approve all`) for tests.
+
+The dialog is the alert macOS shows for programs without windows
+(`CFUserNotification`). It is plain text and does not scroll, so
+`DialogApprover` measures a request against the height of the lowest
+screen in use and refuses one that would be cut off. The daemon's own
+statements come first and the details, which quote the client, after
+them. The button Return presses refuses, and a yes within
+`DialogApprover.armingDelay` of the dialog coming up is not taken.
 
 A request can carry a **notice** (`ApprovalRequest.notice`,
 `SecretPrompt.notice`): the daemon already knows it will not go ahead, for
@@ -306,7 +316,8 @@ Cancelling its task is how every approver is told. The app's
 `ApprovalCenter` takes the request off the screen or out of the queue and
 cancels a presence check that is under way; `TerminalApprover` reads its
 terminal without blocking, sees the cancellation within 50 ms, prints that
-the question was withdrawn and moves on; `PresenceBackedApprover` asks for
+the question was withdrawn and moves on; `DialogApprover` takes its dialog
+down; `PresenceBackedApprover` asks for
 no fingerprint after that, and `DevicePresence` takes the system's dialog
 down. A request that nobody answered in five minutes is taken off the
 screen the same way.
@@ -377,8 +388,9 @@ the daemon does not start. The programs refuse the same combinations
 earlier and in plainer words: the app when it is started with
 `--no-presence` and without `--insecure-file-key`, `credvaletd` with
 `--approve all`. With a key in the keychain, `credvaletd` wraps its terminal
-approver in `PresenceBackedApprover`, so a `y` is followed by the system's
-dialog.
+approver and its dialog approver in `PresenceBackedApprover`, so a `y` or a
+click is followed by the system's dialog, which also says when the yes was
+one for a while.
 
 Changes that come in through the app do not pass an approver: the person
 is already at the window. They pass `Daemon.confirmPresence` instead (see

@@ -60,7 +60,8 @@ let package = Package(
             ]
         ),
 
-        // `credvaletd`: headless daemon for development, CI and servers.
+        // `credvaletd`: the daemon without the app. Run in a terminal, or
+        // in the background by launchd (`credvalet service`).
         .executableTarget(name: "credvaletd", dependencies: ["CredValetDaemon"]),
 
         // Menu bar app. Hosts the daemon in-process and owns the UI.

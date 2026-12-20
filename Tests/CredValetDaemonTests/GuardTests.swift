@@ -95,7 +95,7 @@ final class GuardTests: XCTestCase {
     func testAGuardedKeyIsNotServedByAnApproverWhoseYesAProgramCanGive() {
         // "Approve everything", a terminal, and anything else that does
         // not confirm who is answering.
-        let approvers: [any Approver] = [FixedApprover(.all), TerminalApprover(), RecordingApprover()]
+        let approvers: [any Approver] = [FixedApprover(.all), TerminalApprover(), DialogApprover(), RecordingApprover()]
         for approver in approvers {
             let keys = GuardedKeys()
             let message = assertFails(.invalid) {
@@ -175,6 +175,9 @@ final class GuardTests: XCTestCase {
         XCTAssertTrue(PresenceBackedApprover(TerminalApprover(), presence: DevicePresence()).confirmsPresence)
         XCTAssertFalse(
             PresenceBackedApprover(TerminalApprover(), presence: FixedPresence(present: true)).confirmsPresence)
+        XCTAssertFalse(DialogApprover().confirmsPresence)
+        XCTAssertFalse(
+            PresenceBackedApprover(DialogApprover(), presence: FixedPresence(present: true)).confirmsPresence)
     }
 
     // MARK: A yes that is confirmed
@@ -204,8 +207,10 @@ final class GuardTests: XCTestCase {
         XCTAssertTrue(reason.contains("not confirmed"), reason)
         XCTAssertEqual(typist.requests.count, 2)
 
-        // The system's dialog names the records and nothing a client wrote.
-        XCTAssertEqual(presence.reasons, ["approve the use of myapp/stripe", "approve the use of myapp/stripe"])
+        // The system's dialog names the records and nothing a client wrote,
+        // and says that this yes was one for a while.
+        XCTAssertEqual(
+            presence.reasons, ["approve the use of myapp/stripe for 1 h", "approve the use of myapp/stripe for 1 h"])
     }
 
     func testANoIsNotPutToThePerson() async throws {
@@ -278,6 +283,29 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(reason(.change, [stripe]), "approve a change to myapp/stripe")
         XCTAssertEqual(reason(.change, []), "approve a change to the vault")
         XCTAssertEqual(reason(.session, [stripe, others[0]]), "approve a session with myapp/stripe, myapp/db")
+    }
+
+    func testTheDialogSaysWhenAYesIsOneForAWhile() throws {
+        // The answer the check follows is a key on a terminal or a click
+        // on a button, and a program can give either. Whichever it gave,
+        // the person reads it here before touching the sensor: a yes for
+        // four hours must not look like a yes to one request.
+        let stripe = try Ref("myapp/stripe")
+        func reason(_ records: [Ref], rememberable: Bool = true, handsOver: Bool = false, remembered: Bool) -> String {
+            PresenceBackedApprover.reason(
+                for: ApprovalRequest(
+                    kind: .use, requester: Requester(label: "zsh", isAgent: false, processID: 7, rootProcessID: 7),
+                    action: "anything a client wrote", records: records, rememberable: rememberable,
+                    duration: 4 * 3600, handsOver: handsOver),
+                remembered: remembered)
+        }
+        XCTAssertEqual(reason([stripe], remembered: true), "approve the use of myapp/stripe for 4 h")
+        XCTAssertEqual(reason([stripe], remembered: false), "approve the use of myapp/stripe")
+        XCTAssertEqual(
+            reason([stripe], handsOver: true, remembered: true), "approve handing myapp/stripe to a program for 4 h")
+        XCTAssertEqual(reason([], remembered: true), "approve requests like this one for 4 h")
+        // Where the daemon does not keep a yes, none is announced.
+        XCTAssertEqual(reason([stripe], rememberable: false, remembered: true), "approve the use of myapp/stripe")
     }
 
     // MARK: The whole way through

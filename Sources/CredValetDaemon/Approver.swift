@@ -145,9 +145,9 @@ extension SecretPrompt {
 /// How the daemon reaches a person.
 ///
 /// The app implements this with a window and Touch ID. `credvaletd` uses one of
-/// the implementations below.
+/// the implementations below, or `DialogApprover`.
 public protocol Approver: Sendable {
-    /// `app`, `terminal`, `all` or `none`, shown by `credvalet status`.
+    /// `app`, `terminal`, `dialog`, `all` or `none`, shown by `credvalet status`.
     var name: String { get }
     /// True if a yes from this approver is one that no program could have
     /// given: the person confirmed it with the presence check. An approver
@@ -227,7 +227,7 @@ public struct PresenceBackedApprover: Approver {
 
     public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
         let decision = await base.decide(request)
-        guard case .approved = decision else { return decision }
+        guard case .approved(let remember) = decision else { return decision }
         // There is nothing to confirm: what carries a notice cannot be
         // approved, and nobody is asked for a fingerprint over it.
         guard request.notice == nil else { return .denied(reason: Daemon.declined) }
@@ -236,7 +236,7 @@ public struct PresenceBackedApprover: Approver {
         // system's dialog goes away with it.
         guard !Task.isCancelled else { return .denied(reason: Daemon.requesterGone) }
         do {
-            try await presence.confirm(reason: Self.reason(for: request))
+            try await presence.confirm(reason: Self.reason(for: request, remembered: remember))
         } catch {
             return .denied(reason: "the person was not confirmed to be there (\(CredValetError.wrap(error).message))")
         }
@@ -258,7 +258,13 @@ public struct PresenceBackedApprover: Approver {
     /// What the system's dialog says is being confirmed. Built from the
     /// names of the records and nothing a client wrote: the dialog is the
     /// one place a person looks at before touching the sensor.
-    static func reason(for request: ApprovalRequest) -> String {
+    ///
+    /// - Parameter remembered: the yes was one for a while. The dialog
+    ///   then says for how long: the answer it follows, a key on a
+    ///   terminal or a click on a button, is one a program can give, and
+    ///   a yes for four hours must not pass for a yes to one request.
+    static func reason(for request: ApprovalRequest, remembered: Bool = false) -> String {
+        let period = remembered && request.rememberable ? " for \(TerminalApprover.describe(request.duration))" : ""
         let records: String
         switch request.records.count {
         case 0: records = ""
@@ -270,9 +276,11 @@ public struct PresenceBackedApprover: Approver {
             // Handing a value to a program is the weaker kind of use, and
             // the dialog is the one text here no program can write over.
             if request.handsOver {
-                return records.isEmpty ? "approve handing a value to a program" : "approve handing \(records) to a program"
+                return (records.isEmpty ? "approve handing a value to a program" : "approve handing \(records) to a program")
+                    + period
             }
-            return records.isEmpty ? "approve a request" : "approve the use of \(records)"
+            if records.isEmpty { return period.isEmpty ? "approve a request" : "approve requests like this one\(period)" }
+            return "approve the use of \(records)\(period)"
         case .change:
             return records.isEmpty ? "approve a change to the vault" : "approve a change to \(records)"
         case .session:

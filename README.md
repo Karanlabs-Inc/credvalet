@@ -188,7 +188,7 @@ credvalet audit verify
 > Proxy mode works with tools that honor standard proxy/CA env vars (`curl`, `git`, Node, Python, Deno). Go binaries and macOS system Ruby ignore those vars, so use `credvalet http` or `--mode environment` for them.
 
 <details>
-<summary>All CLI commands (18 commands)</summary>
+<summary>All CLI commands (19 commands)</summary>
 
 | Command | What it does |
 | --- | --- |
@@ -209,6 +209,7 @@ credvalet audit verify
 | `credvalet setup` | Connect Claude Code, Codex, Gemini CLI, and OpenCode |
 | `credvalet mcp-keys` | Move plaintext API keys from other MCP server configs into the vault |
 | `credvalet mcp` | Run the MCP stdio server (registered automatically by `setup`) |
+| `credvalet service` | Without the app: start the daemon at login (`install`), show how it stands (`status`), take it out (`remove`) |
 
 Every command supports `--help`, and most support `--json`.
 

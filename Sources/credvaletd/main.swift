@@ -28,6 +28,9 @@ struct Options {
                                    terminal  ask on this terminal (default when there is one).
                                              With the key in the keychain, a yes is then
                                              confirmed with Touch ID or the password.
+                                   dialog    ask in a dialog of the system, confirmed in
+                                             the same way. For a daemon that runs in the
+                                             background: see `\(Brand.cli) service`.
                                    none      refuse them (default otherwise)
                                    all       approve everything. For tests, and only
                                              together with --insecure-file-key.
@@ -95,7 +98,8 @@ do {
     }
 
     let approver: any Approver
-    switch options.approve ?? (TerminalApprover.isAvailable ? "terminal" : "none") {
+    let mode = options.approve ?? (TerminalApprover.isAvailable ? "terminal" : "none")
+    switch mode {
     case "terminal":
         guard TerminalApprover.isAvailable else {
             throw CredValetError.invalid("--approve terminal needs a terminal to ask on")
@@ -108,6 +112,12 @@ do {
         approver = keyProvider.guardsKey
             ? PresenceBackedApprover(TerminalApprover(), presence: DevicePresence())
             : TerminalApprover()
+    case "dialog":
+        // A click on a button is one a program can make, as a line typed
+        // on a terminal is. The same holds for it.
+        approver = keyProvider.guardsKey
+            ? PresenceBackedApprover(DialogApprover(), presence: DevicePresence())
+            : DialogApprover()
     case "none":
         approver = FixedApprover(.none)
     case "all":
@@ -121,7 +131,17 @@ do {
         approver = FixedApprover(.all)
         log("warning: every request will be approved without asking. Do not use this with real secrets.")
     case let other:
-        throw CredValetError.invalid("unknown approval mode '\(other)' (use terminal, none or all)")
+        throw CredValetError.invalid("unknown approval mode '\(other)' (use terminal, dialog, none or all)")
+    }
+
+    // In the background there is nobody reading what this program
+    // reports. If macOS is about to bring up its password dialog, the
+    // reason is said in a dialog first, as the app does.
+    if mode == "dialog", Daemon.startAsksForPassword(paths: paths, keyProvider: keyProvider) {
+        guard DialogApprover.announceKeyPrompt() else {
+            log("not started: the question about the login password was not answered with a yes")
+            exit(0)
+        }
     }
 
     var configuration = DaemonConfiguration(
@@ -145,6 +165,9 @@ do {
         source.setEventHandler {
             log("stopping")
             daemon.stop()
+            // A dialog stays on screen after the program that asked has
+            // gone. Nobody would hear the answer.
+            DialogApprover.takeDownAll()
             exit(0)
         }
         source.resume()

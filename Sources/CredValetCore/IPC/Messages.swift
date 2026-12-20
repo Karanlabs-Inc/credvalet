@@ -126,7 +126,7 @@ public struct Status: Request {
         /// Records visible to clients. Off-limits records are not counted.
         public var records: Int
         public var requester: Requester
-        /// How approvals are decided: `app`, `terminal`, `all`, `none`.
+        /// How approvals are decided: `app`, `terminal`, `dialog`, `all`, `none`.
         public var approver: String
         /// Where the master key is kept: `keychain` or `file`.
         public var keyProvider: String

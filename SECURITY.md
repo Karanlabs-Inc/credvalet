@@ -61,10 +61,12 @@ which says what is being confirmed.
 
 It is asked for:
 
-- every yes to a request, in the app's panel and after a `y` on the
-  terminal of `credvaletd`,
+- every yes to a request: in the app's panel, after a `y` on the
+  terminal of `credvaletd`, and after a click in the dialog of a
+  `credvaletd` that runs in the background,
 - a value typed into the app's prompt or taken from the clipboard there,
-  before it is stored,
+  or typed into the dialog of a `credvaletd` in the background, before it
+  is stored,
 - every change made in the app's own windows: adding, editing and deleting
   a record, replacing a secret, adding and removing a rule, changing how
   long approvals last,
@@ -79,13 +81,19 @@ leave them out, `--no-presence` of the app and `--approve all` of `credvaletd`,
 are refused unless the master key is kept in a file
 (`--insecure-file-key`). The refusal comes before the keychain is asked
 for anything. A vault whose key is in the keychain cannot be opened with a
-key file, so there is no way round through that switch.
+key file, so there is no way round through that switch. It makes no
+difference who starts the daemon: you in a terminal, a program, or macOS
+at login (`credvalet service install`).
 
 **An answer counts for the request it was given to.** A yes or a typed
 value is applied to the request that was on screen when it was given, and
 dropped if that request has gone. The buttons that say yes come on a
 moment after a request appears, so a click or a key press on its way to
-another window is not taken as an answer.
+another window is not taken as an answer. A `credvaletd` in the
+background asks in a dialog that macOS draws, whose buttons cannot be
+kept off. There the button that Return presses is the one that refuses,
+and a yes given in the first 0.7 seconds is not taken: the dialog is
+shown again.
 
 ## Two strengths of "cannot read"
 
@@ -227,6 +235,17 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
 - A debugger is refused by a build with the hardened runtime: `lldb -p`
   on the running app answered "Not allowed to attach to process". A build
   made with `swift build` has no such protection, see below.
+- The background service (`credvalet service install`) and its dialogs
+  were tried on the same Mac on the same day, against a build made with
+  `scripts/build-cli.sh`, on a throwaway vault whose key was in a file.
+  launchd started the daemon, setting the service up again replaced the
+  daemon that ran, and removing it left no job and no file. A request
+  brought up the dialog with every line of it, and the dialog was gone a
+  second and a half after the program that asked was stopped. Not tried: a
+  click on a button of the real dialog, which the tests press in a
+  stand-in, Touch ID after such a click, a vault whose key is in the
+  keychain, the start at login, and any other version of macOS, which
+  may draw the dialog in another size.
 
 **Builds and the master key**
 
@@ -243,12 +262,18 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   key, and when the item is one that another program put in the key's
   place. Do not answer it unless you have just rebuilt the app yourself.
   The app says so in a note of its own before the dialog comes up, and
-  `credvaletd` in its log. If you answer "Allow" and not "Always Allow",
+  `credvaletd` in its log, or in a dialog of its own when it runs in the
+  background. If you answer "Allow" and not "Always Allow",
   credvalet stores the key a second time, in an item the new build made,
   so that this build does not ask again and can check its key without
   asking. The older item stays in the keychain: it is not the new
   build's to remove. One more such item is left by every rebuild that
   you answer that way.
+- `scripts/build-cli.sh` does for `credvalet` and `credvaletd` what
+  `scripts/bundle-app.sh` does for the app, for a setup without the app.
+  `credvalet service install` says so when the daemon it is about to hand
+  to macOS is not signed with the hardened runtime. It sets the service
+  up all the same.
 - With `--insecure-file-key` any program running as you can read the key.
 - The first start is a moment of trust. If there is no vault yet and a
   master key is already waiting in the keychain, credvalet refuses to start
@@ -814,6 +839,52 @@ is one that can be found this way.
   apply. What it reports is what the service answered at that moment. For
   a service credvalet knows no such request for, the URL you name is asked
   with `GET`, and only on the record's own hosts.
+
+**The daemon in the background**
+
+`credvalet service install` has macOS start `credvaletd` at login, for a
+setup without the app. That daemon asks in dialogs of the system
+(`credvaletd --approve dialog`).
+
+- A click can be produced by a program, like a `y` on a terminal. For a
+  vault whose key is in the keychain every yes in a dialog is followed by
+  Touch ID or the password, and the system's dialog for that says whether
+  the yes was one for a while ("approve the use of myapp/stripe for 4 h").
+  For a vault whose key is in a file, the click is all there is.
+- The dialog is plain text and does not scroll. A request with more lines
+  than the lowest screen in use has room for is refused and not cut
+  short: the requester is told that it is too long to show in full in an
+  approval dialog. How much fits is an estimate, made from what macOS
+  27.2 draws and rounded towards showing less. Such a request can still
+  be approved in the app or on the terminal of a `credvaletd` that was
+  started by hand.
+- What the daemon says itself (the records, the warning about handing a
+  value to a program, what "allow for a while" covers) stands above the
+  details, which quote the requester. A requester cannot make a line
+  break, so nothing it wrote stands among those statements. Further down
+  it can word the end of a long detail to read like one of them.
+- A value is typed into a field of the system's dialog. The field takes
+  one line, so a private key cannot be entered there, and the value
+  passes through the program of macOS that draws the dialog on its way
+  to the daemon.
+- Any program can show a dialog that looks like this one. It approves
+  nothing, but a value typed into it goes to that program. The same holds
+  for a window made to look like the app's.
+- A daemon that is stopped takes its dialog down. One that is killed
+  leaves it on screen for up to five and a half minutes. Its answer goes
+  nowhere.
+- The file that describes the service (`~/Library/LaunchAgents`) and the
+  `credvaletd` it names can be changed by any program running as you, as
+  such a program could always start `credvaletd` with options of its
+  choosing. What stands in the way is the daemon's own refusal to serve a
+  keychain vault without the checks, and the keychain, which gives the
+  key to the program that stored it: a `credvaletd` that somebody changed
+  makes macOS ask for your login password. The daemon says in a dialog
+  of its own why that question is coming before it comes. Do not answer
+  it unless you have just rebuilt `credvaletd` yourself.
+- One vault has one daemon. While the service runs, the app cannot serve
+  the same vault and says so when it is opened, and the service is not
+  set up while the app serves it.
 
 ## Design
 

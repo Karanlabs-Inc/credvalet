@@ -315,7 +315,9 @@ public final class Daemon: @unchecked Sendable {
         }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
-            throw CredValetError.unavailable("another \(Brand.name) daemon is already serving \(paths.home.path)")
+            throw CredValetError.unavailable(
+                "another \(Brand.name) daemon is already serving \(paths.home.path): the app, `\(Brand.cli)d` in a "
+                + "terminal, or the background service (`\(Brand.cli) service status`). One vault has one daemon.")
         }
         lockDescriptor = descriptor
     }
