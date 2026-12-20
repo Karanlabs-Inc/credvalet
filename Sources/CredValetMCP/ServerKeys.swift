@@ -122,12 +122,24 @@ public struct ServerKeys: Sendable {
         public var details: [String]
     }
 
+    /// A file a key was moved out of, with the copies of it that were made
+    /// before and still hold the key.
+    public struct Kept: Sendable, Equatable {
+        /// The file, the way a person writes it: `~/.gemini/settings.json`.
+        public var file: String
+        /// The copies, the oldest first.
+        public var copies: [URL]
+    }
+
     /// How moving the keys of a plan went.
     public struct Report: Sendable {
         public var added: [Ref] = []
         public var replaced: [Ref] = []
         public var skipped: [ImportRecords.Reply.Skipped] = []
         public var outcomes: [Outcome] = []
+        /// The copies `credvalet setup` made of the files that were
+        /// changed, as far as a key that was moved is still in them.
+        public var copies: [Kept] = []
         /// The records that exist already and kept a server from being
         /// moved: the names its keys would have got.
         public var existing: [Ref] = []
@@ -489,6 +501,7 @@ public struct ServerKeys: Sendable {
         var report = Report()
         var stored = Set(plan.items.map(\.record.ref))
         var reasons: [Ref: String] = [:]
+        var changed: [Move] = []
         if !dryRun, !plan.items.isEmpty {
             let reply = try store(plan.items)
             report.added = reply.added
@@ -507,8 +520,11 @@ public struct ServerKeys: Sendable {
                     summary: "was left as it is, because its key was not stored: \(named.joined(separator: ", "))", details: []))
                 continue
             }
-            report.outcomes.append(rewrite(move, mode: mode, dryRun: dryRun))
+            let outcome = rewrite(move, mode: mode, dryRun: dryRun)
+            if outcome.status == .changed, !dryRun { changed.append(move) }
+            report.outcomes.append(outcome)
         }
+        report.copies = copies(holdingKeysOf: changed)
         return report
     }
 
@@ -641,6 +657,72 @@ public struct ServerKeys: Sendable {
         let directory = locations.directory(.claude).appendingPathComponent("backups", isDirectory: true)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return names.filter { $0.hasPrefix(".claude.json.backup") }.sorted().map { directory.appendingPathComponent($0) }
+    }
+
+    /// The copies `credvalet setup` keeps of the files these servers were
+    /// listed in, as far as a key that was moved is still in them.
+    ///
+    /// Before setup changes a file it copies it whole into a folder of
+    /// its own (`AgentSetup.keep`). Where an agent keeps its hooks and
+    /// its servers in one file, as Gemini CLI does, that copy has the
+    /// servers' keys in it. Taking a key out of the file leaves the copy
+    /// as it was: a plain file with the key in it, in a place nobody
+    /// thinks of.
+    ///
+    /// Nothing is deleted here. A copy is the person's way back, and
+    /// theirs to delete. Only a copy that was read and found to hold one
+    /// of these keys is named, so that what is said about it is true.
+    func copies(holdingKeysOf moves: [Move]) -> [Kept] {
+        var moved: [Agent: [String]] = [:]
+        for move in moves {
+            guard case .file = move.server.location else { continue }
+            moved[move.server.agent, default: []] += move.bindings.compactMap { move.server.values[$0.variable] }
+        }
+        // One folder for each run of setup.
+        let root = environment.backups.deletingLastPathComponent()
+        var result: [Kept] = []
+        for agent in Agent.allCases {
+            // Setup copies the file an agent's hooks are in. A copy can
+            // only hold a server's key where that is the file with the
+            // servers too.
+            guard let values = moved[agent], let file = locations.hookFile(agent), file == locations.serverFile(agent) else { continue }
+            let name = "\(agent.rawValue)-\(file.lastPathComponent)"
+            var copies: [URL] = []
+            for folder in Self.names(in: root) {
+                let directory = root.appendingPathComponent(folder, isDirectory: true)
+                for copy in Self.names(in: directory) where Self.isCopy(copy, named: name) {
+                    let url = directory.appendingPathComponent(copy)
+                    guard let data = FileManager.default.contents(atPath: url.path), Self.holds(data, anyOf: values) else { continue }
+                    copies.append(url)
+                }
+            }
+            if !copies.isEmpty { result.append(Kept(file: locations.shown(file), copies: copies)) }
+        }
+        return result
+    }
+
+    private static func names(in directory: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+    }
+
+    /// Whether a file in one of setup's folders is a copy of the file it
+    /// keeps under `name`: the second copy of one run has a number after
+    /// the name.
+    private static func isCopy(_ file: String, named name: String) -> Bool {
+        if file == name { return true }
+        guard file.hasPrefix(name + "-") else { return false }
+        let number = file.dropFirst(name.count + 1)
+        return !number.isEmpty && number.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// Whether one of these values stands in a file: as it is, or the way
+    /// a JSON file may write it, with escapes.
+    private static func holds(_ data: Data, anyOf values: [String]) -> Bool {
+        let text = String(decoding: data, as: UTF8.self)
+        let strings = (try? JSON.parse(data))?.allStrings ?? []
+        return values.contains { value in
+            !value.isEmpty && (text.contains(value) || text.contains(written(value)) || strings.contains { $0.contains(value) })
+        }
     }
 
     /// A path the way a person writes it.

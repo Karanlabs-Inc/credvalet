@@ -386,10 +386,13 @@ not been proven yet.
   so does its copy.
 - `credvalet mcp-keys` takes a key out of the file an agent lists its MCP
   servers in. It does not take it out of the past: Claude Code keeps
-  copies of its file, a project's `.mcp.json` has a history in its
-  repository, and a key that sat in plain text may have been read already.
-  Replace such a key. The command says where copies may be, and does not
-  delete them.
+  copies of its file, `credvalet setup` kept a copy of each file it
+  changed (Gemini CLI's settings among them, which is where its servers'
+  keys are), a project's `.mcp.json` has a history in its repository, and
+  a key that sat in plain text may have been read already. Replace such a
+  key. The command says where copies may be: for Claude Code their
+  folder, and for credvalet's own each copy in `backups` that still holds
+  a key it moved. It does not delete them.
 - It finds a key by the name of its variable and by the formats it knows.
   A key with a plain name and an unknown shape is not found. A key in a
   header of a remote server or in a server's arguments is pointed out and

@@ -50,12 +50,21 @@ private final class KeyMachine: @unchecked Sendable {
     }
 
     func keys(command: String = "/opt/credvalet/bin/credvalet") -> ServerKeys {
-        ServerKeys(
-            environment: AgentSetup.Environment(
-                home: home, variables: [:], command: command, backups: base.appendingPathComponent("backups"),
-                locate: { [self] name in lock.withLock { programs.contains(name) ? "/fake/bin/\(name)" : nil } },
-                run: { [self] in run($0) }),
-            directory: project)
+        ServerKeys(environment: environment(command: command), directory: project)
+    }
+
+    /// Where `credvalet setup` keeps its copies: a folder for each run, in
+    /// `backups` of the vault's folder.
+    var backups: URL { base.appendingPathComponent("vault/backups", isDirectory: true) }
+
+    /// The machine as `credvalet setup` and `credvalet mcp-keys` see it.
+    ///
+    /// - Parameter run: the name of this run's folder of copies.
+    func environment(command: String = "/opt/credvalet/bin/credvalet", run stamp: String = "2026-12-20T03-00-00Z") -> AgentSetup.Environment {
+        AgentSetup.Environment(
+            home: home, variables: [:], command: command, backups: backups.appendingPathComponent(stamp, isDirectory: true),
+            locate: { [self] name in lock.withLock { programs.contains(name) ? "/fake/bin/\(name)" : nil } },
+            run: { [self] in run($0) })
     }
 
     /// Every command run so far, by the program's name.
@@ -732,6 +741,68 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(machine.changes, [])
     }
 
+    // MARK: - Copies of a file
+
+    func testTheCopiesSetupMadeOfAFileAreNamed() throws {
+        // Gemini CLI keeps its hooks and its servers in one file. Setup
+        // copies that file whole before it adds the paste guard to it.
+        try machine.write([
+            "theme": "dark",
+            "mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])],
+        ], to: machine.geminiFile)
+        let first = AgentSetup(environment: machine.environment(run: "2026-12-18T09-00-00Z")).apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(first.outcomes.map(\.status), [.changed])
+        let copy = machine.backups.appendingPathComponent("2026-12-18T09-00-00Z/gemini-settings.json")
+        XCTAssertEqual(try machine.json(copy)["mcpServers"]?["hub"]?["env"], ["GITHUB_TOKEN": .string(Keys.gitHub)])
+        // Other runs kept other things: the same file before it had a
+        // server in it, with a key that was replaced since, and a file of
+        // another agent.
+        let older = machine.backups.appendingPathComponent("2026-12-01T09-00-00Z/gemini-settings.json")
+        try machine.write(["theme": "dark"], to: older)
+        try machine.write(
+            ["mcpServers": ["hub": server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.other])]],
+            to: machine.backups.appendingPathComponent("2026-12-02T09-00-00Z/gemini-settings.json"))
+        try machine.write("# rules\n", to: machine.backups.appendingPathComponent("2026-12-18T09-00-00Z/gemini-GEMINI.md"))
+        // A second copy of one run, with the key written another way.
+        let escaped = Keys.gitHub.replacingOccurrences(of: "_", with: "\\u005f")
+        let second = machine.backups.appendingPathComponent("2026-12-19T09-00-00Z/gemini-settings.json-2")
+        try machine.write("{\"mcpServers\": {\"hub\": {\"command\": \"hub-mcp\", \"env\": {\"GITHUB_TOKEN\": \"\(escaped)\"}}}}", to: second)
+        XCTAssertFalse(try XCTUnwrap(machine.read(second)).contains(Keys.gitHub))
+        let kept = machine.snapshot().filter { $0.key.contains("/vault/backups/") }
+        XCTAssertEqual(kept.count, 5)
+
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        // Before anything is moved there is nothing to say.
+        var report = keys.move(plan, dryRun: true) { _ in ImportRecords.Reply(added: [], replaced: [], skipped: []) }
+        XCTAssertEqual(report.copies, [])
+        report = keys.move(plan) { items in ImportRecords.Reply(added: items.map(\.record.ref), replaced: [], skipped: []) }
+        XCTAssertEqual(report.outcomes.map(\.status), [.changed])
+        XCTAssertNil(try machine.json(machine.geminiFile)["mcpServers"]?["hub"]?["env"])
+
+        // The key is out of the file, and still in two of the copies.
+        XCTAssertEqual(report.copies.map(\.file), ["~/.gemini/settings.json"])
+        XCTAssertEqual(report.copies.first?.copies.map(\.path), [copy.path, second.path])
+        // They are named, and they are the person's way back: all of
+        // them are as they were.
+        XCTAssertEqual(machine.snapshot().filter { $0.key.contains("/vault/backups/") }, kept)
+    }
+
+    func testACopyIsOnlyNamedForAServerThatChanged() throws {
+        let entry = server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])
+        try machine.write(["mcpServers": ["hub": entry]], to: machine.geminiFile)
+        try machine.write(["mcpServers": ["hub": entry]], to: machine.backups.appendingPathComponent("2026-12-18T09-00-00Z/gemini-settings.json"))
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        // The record was not stored, so the server is as it was and its
+        // key is where it always was.
+        let report = keys.move(plan) { items in
+            ImportRecords.Reply(added: [], replaced: [], skipped: items.map { .init(ref: $0.record.ref, reason: "exists") })
+        }
+        XCTAssertEqual(report.outcomes.map(\.status), [.failed])
+        XCTAssertEqual(report.copies, [])
+    }
+
     // MARK: - A reference that is in an entry already
 
     func testAReferenceInAVariableIsNotMadeABinding() throws {
@@ -878,6 +949,61 @@ final class ServerKeysVaultTests: XCTestCase {
 
     private func store(overwrite: Bool = false, addOnly: [Ref] = []) -> ([Add]) throws -> ImportRecords.Reply {
         { [harness] items in try XCTUnwrap(harness).call(ImportRecords(items: items, overwrite: overwrite, addOnly: addOnly)) }
+    }
+
+    private struct Printed {
+        var status: Int32
+        var output: String
+        var error: String
+    }
+
+    /// `credvalet mcp-keys` as a person runs it: in the project, with the
+    /// machine's home directory and this test's vault. No agent's program
+    /// is on its path, so the lists are read from the files alone.
+    private func command(_ arguments: [String] = [], file: StaticString = #filePath, line: UInt = #line) throws -> Printed {
+        let process = Process()
+        process.executableURL = Bundle(for: DaemonHarness.self).bundleURL.deletingLastPathComponent().appendingPathComponent("credvalet")
+        process.arguments = ["mcp-keys"] + arguments
+        process.environment = ["CREDVALET_HOME": harness.home.path, "HOME": machine.home.path, "PATH": "/usr/bin:/bin"]
+        process.currentDirectoryURL = machine.project
+        let output = Pipe(), errors = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let complaints = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        // Whatever it does, it prints no key.
+        assertNoKey([printed, complaints], file: file, line: line)
+        return Printed(status: process.terminationStatus, output: printed, error: complaints)
+    }
+
+    func testTheCommandSaysWhereSetupsCopiesAre() throws {
+        let entry = server("hub-mcp", [], env: ["GITHUB_TOKEN": Keys.gitHub])
+        try machine.write(["mcpServers": ["hub": entry]], to: machine.geminiFile)
+        // What `credvalet setup` left behind when it added its hook: the
+        // file as it was, in the vault's folder.
+        let copy = harness.home.appendingPathComponent("backups/2026-12-18T09-00-00Z/gemini-settings.json")
+        try machine.write(["mcpServers": ["hub": entry]], to: copy)
+        let before = machine.read(copy)
+
+        // A look changes nothing, and so has nothing to say about copies.
+        let look = try command(["--print"])
+        XCTAssertEqual(look.status, 0, look.error)
+        XCTAssertFalse(look.output.contains("backups"), look.output)
+
+        let moved = try command()
+        XCTAssertEqual(moved.status, 0, moved.error)
+        XCTAssertTrue(moved.output.contains("Gemini CLI: hub  is now started through credvalet"), moved.output)
+        XCTAssertNil(try machine.json(machine.geminiFile)["mcpServers"]?["hub"]?["env"])
+        XCTAssertTrue(moved.output.contains("""
+            `credvalet setup` copied ~/.gemini/settings.json before it changed it, and this copy still holds a key that was moved:
+                \(copy.path)
+            It is a plain file, kept so that you can go back. Delete it once the servers work.
+            """), moved.output)
+        // It is said, and the copy is left to the person.
+        XCTAssertEqual(machine.read(copy), before)
     }
 
     func testTheKeysAreInTheVaultBeforeAServerChanges() throws {

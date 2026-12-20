@@ -340,8 +340,10 @@ Five things to know:
 - **Codex gets instructions.** credvalet does not write Codex's TOML file:
   it stores the key and shows the lines to change.
 - **The old key may still be around.** Claude Code keeps copies of its
-  file, and a project's `.mcp.json` has a history in its repository.
-  Replace a key that others could have read.
+  file, `credvalet setup` copied each file before it changed it, and a
+  project's `.mcp.json` has a history in its repository. The command
+  names the copies of its own that still hold a key it moved, and deletes
+  none. Replace a key that others could have read.
 
 ## The app
 
