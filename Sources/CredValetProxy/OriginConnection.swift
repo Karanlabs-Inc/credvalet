@@ -26,6 +26,9 @@ enum OriginFailure: Error, Equatable {
     /// The response is encoded in a way that cannot be searched, although
     /// values have to be removed from it.
     case unredactable
+    /// The policy looked at the connection before the request was written
+    /// to it, and did not agree to it.
+    case notConfirmed
 
     var status: Int {
         switch self {
@@ -44,6 +47,8 @@ enum OriginFailure: Error, Equatable {
         case .idle: return "credvalet proxy: the origin server did not answer in time"
         case .malformedResponse: return "credvalet proxy: the origin server sent a malformed response"
         case .unredactable: return "credvalet proxy: the response is encoded or cut in a way that prevents redaction"
+        case .notConfirmed:
+            return "credvalet proxy: the connection did not reach the program the request was approved for, so nothing was sent"
         }
     }
 
@@ -82,6 +87,9 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
 
     let target: ProxyTarget
     let usesTLS: Bool
+    /// The identity of the check this connection passed before its first
+    /// request, if the policy asked for one.
+    let checked: String?
     /// The client side this connection currently works for.
     weak var owner: ExchangeHandler?
 
@@ -92,9 +100,10 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
     /// connection that is healthy or that the origin closed in good order.
     private(set) var failure: OriginFailure?
 
-    init(target: ProxyTarget, usesTLS: Bool) {
+    init(target: ProxyTarget, usesTLS: Bool, checked: String? = nil) {
         self.target = target
         self.usesTLS = usesTLS
+        self.checked = checked
     }
 
     var isActive: Bool { self.context?.channel.isActive ?? false }
@@ -227,9 +236,14 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
     /// `completion`, on that loop. The TLS handshake is still in progress
     /// when it is called; whatever is written waits for the handshake, and
     /// with it for the verification of the origin's certificate.
+    ///
+    /// With a `check`, the connection goes to the address the check names,
+    /// and the handler is handed over only once the check has agreed to
+    /// the connection. Until then nothing of a request has been written.
     static func connect(
         to target: ProxyTarget,
         usesTLS: Bool,
+        check: ProxyOriginCheck? = nil,
         runtime: ProxyRuntime,
         eventLoop: EventLoop,
         completion: @escaping (Result<OriginHandler, OriginFailure>) -> Void
@@ -266,22 +280,70 @@ final class OriginHandler: ChannelDuplexHandler, RemovableChannelHandler {
                             )
                         )
                     )
-                    try pipeline.addHandler(OriginHandler(target: target, usesTLS: usesTLS))
+                    try pipeline.addHandler(
+                        OriginHandler(target: target, usesTLS: usesTLS, checked: check?.identity))
                 }
             }
 
-        bootstrap.connect(host: target.host.name, port: target.port).assumeIsolated().whenComplete { result in
+        let connecting: EventLoopFuture<Channel>
+        if let check {
+            // The address the policy looked at, and no other: a name
+            // would be looked up again here, and could come out as the
+            // other of two addresses.
+            guard let address = try? SocketAddress(ipAddress: check.address, port: target.port) else {
+                return completion(.failure(.unreachable))
+            }
+            connecting = bootstrap.connect(to: address)
+        } else {
+            connecting = bootstrap.connect(host: target.host.name, port: target.port)
+        }
+        connecting.assumeIsolated().whenComplete { result in
             switch result {
             case .failure(let error):
                 completion(.failure(OriginFailure(error)))
             case .success(let channel):
+                let origin: OriginHandler
                 do {
-                    completion(.success(try channel.pipeline.syncOperations.handler(type: OriginHandler.self)))
+                    origin = try channel.pipeline.syncOperations.handler(type: OriginHandler.self)
                 } catch {
                     channel.close(promise: nil)
-                    completion(.failure(.unreachable))
+                    return completion(.failure(.unreachable))
+                }
+                guard let check else { return completion(.success(origin)) }
+                guard let local = channel.localAddress, let port = local.port, let bytes = Self.bytes(of: local) else {
+                    channel.close(promise: nil)
+                    return completion(.failure(.notConfirmed))
+                }
+                // The check may wait, for a program to accept the
+                // connection, so it runs off the event loop. Nothing is
+                // written meanwhile: the request is with the caller,
+                // which gets the connection only from here.
+                let waiting = NIOLoopBound((origin: origin, completion: completion), eventLoop: eventLoop)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let confirmed = check.confirm(bytes, port)
+                    let delivered = runtime.run(on: eventLoop) {
+                        let (origin, completion) = waiting.value
+                        if confirmed {
+                            completion(.success(origin))
+                        } else {
+                            origin.discard()
+                            completion(.failure(.notConfirmed))
+                        }
+                    }
+                    // The proxy was stopped meanwhile, and the connection
+                    // goes with its event loop.
+                    if !delivered { channel.close(promise: nil) }
                 }
             }
+        }
+    }
+
+    /// The bytes of an IP address, as they go on the wire.
+    private static func bytes(of address: SocketAddress) -> [UInt8]? {
+        switch address {
+        case .v4(let value): return withUnsafeBytes(of: value.address.sin_addr) { Array($0) }
+        case .v6(let value): return withUnsafeBytes(of: value.address.sin6_addr) { Array($0) }
+        default: return nil
         }
     }
 }

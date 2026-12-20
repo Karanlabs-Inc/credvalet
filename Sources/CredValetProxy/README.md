@@ -59,7 +59,10 @@ pointed at `certificatePEM` accepts the proxy's certificates.
    5. The origin connection of this client connection is opened, or reused
       if it is still there and nothing has gone wrong on it
       (`OriginConnection`). For `https` it carries SNI and the certificate
-      is verified before a byte of the request leaves.
+      is verified before a byte of the request leaves. If the verdict
+      carries a check, the connection is made to the address the check
+      names and shown to the check before the request is written (see
+      "A check on the origin connection").
    6. Request and response bodies are relayed as they arrive. Each side is
       read only while the other can take more.
    7. If the verdict carries byte strings to redact, they are removed from
@@ -115,6 +118,32 @@ pointed at `certificatePEM` accepts the proxy's certificates.
   `evaluate` has returned, whatever the verdict. The status is the origin's,
   or nil if the origin never answered (denied, unreachable, certificate not
   verified, timed out, client gone).
+
+## A check on the origin connection
+
+A host name does not always say who answers. A plain-http port on the
+machine itself belongs to whichever program holds it, on `127.0.0.1` and
+on `::1` separately. A policy that has looked at who holds it returns its
+verdict with a `ProxyOriginCheck`:
+
+- `address`: the IP address to connect to. The proxy does not look the
+  request's host up, so the connection cannot come out at the other of two
+  addresses. The port and the `Host` header stay the request's own. An
+  `address` that is not an IP address fails with `502`.
+- `confirm`: called once the TCP connection stands and before anything of
+  the request is written, with the address and port the connection has on
+  the proxy's side. That is enough to find the socket on the other end and
+  the process that holds it. It runs on a thread of its own and may wait.
+  If it returns false, the connection is closed unused and the client gets
+  `502` with a fixed sentence.
+- `identity`: says what was checked. A kept connection is reused only for
+  a request whose verdict carries a check with the same identity, and a
+  connection that passed no check is not reused for a request that has
+  one.
+
+The time `confirm` takes counts against `connectTimeout`. With `https` the
+TLS handshake has begun by the time `confirm` is called; the request has
+not. The module does not know what the check looks at.
 
 ## Redaction
 

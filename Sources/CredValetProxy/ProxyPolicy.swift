@@ -66,6 +66,40 @@ public enum ProxyConnectDecision: Sendable {
     case deny(status: Int, reason: String)
 }
 
+/// A check the policy wants made on the origin connection of one request,
+/// before the request is written to it.
+///
+/// It is for a destination whose name does not say who answers: a
+/// plain-http port on the machine itself belongs to whichever program
+/// holds it, on each loopback address separately. A policy that looked at
+/// who holds it names the address it looked at, and is shown the
+/// connection that came of it.
+public struct ProxyOriginCheck: Sendable {
+    /// The IP address the connection is made to, in place of looking up
+    /// the request's host. The port stays the request's own, and so does
+    /// the `Host` header.
+    public let address: String
+    /// Says what was checked. A connection that passed is used for a later
+    /// request only if that request's verdict carries a check with the
+    /// same identity.
+    public let identity: String
+    /// Called once the connection stands and before anything is written
+    /// to it, with the address and the port it has on the proxy's side.
+    /// False closes it unused, and the client gets `502`.
+    ///
+    /// Called on a thread of its own. It may wait.
+    public let confirm: @Sendable (_ localAddress: [UInt8], _ localPort: Int) -> Bool
+
+    public init(
+        address: String, identity: String,
+        confirm: @escaping @Sendable (_ localAddress: [UInt8], _ localPort: Int) -> Bool
+    ) {
+        self.address = address
+        self.identity = identity
+        self.confirm = confirm
+    }
+}
+
 /// Answer to one intercepted request.
 public enum ProxyRequestVerdict: Sendable {
     /// Forward this head. Byte strings in `redact` are removed from the
@@ -82,7 +116,11 @@ public enum ProxyRequestVerdict: Sendable {
     /// 101 and the connection becomes a blind relay to that origin: nothing
     /// sent over it afterwards is evaluated or redacted. To refuse an
     /// upgrade, deny the request or remove the `Upgrade` header.
-    case forward(ProxyRequestHead, redact: [Data])
+    ///
+    /// With a `check`, the connection is made to the address the check
+    /// names, and the request is written only after the check has seen
+    /// the connection and agreed. See ``ProxyOriginCheck``.
+    case forward(ProxyRequestHead, redact: [Data], check: ProxyOriginCheck? = nil)
     /// Refuse. `reason` is sent to the client as a plain-text body, so it must
     /// not contain anything secret.
     case deny(status: Int, reason: String)
