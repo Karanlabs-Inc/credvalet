@@ -603,7 +603,7 @@ Every record has a level. It says how often an agent has to ask.
 | `open` | uses it without asking |
 | `standard` | asks, and you can say yes once or for a while (the default) |
 | `strict` | asks every time |
-| `off-limits` | cannot use it, find it or read anything about it. Asking to add a record under its name ends the way a request you declined does. The audit log still names it |
+| `off-limits` | cannot use it, find it or read anything about it. Asking to add a record under its name ends the way a request you declined does. What the audit log says about it is sealed in the file and left out of `credvalet audit`; the app shows it to you. Create such a record as `off-limits` from the start: what was logged while agents could use it stays readable |
 
 ```sh
 credvalet edit myapp/stripe/prod --level strict
@@ -687,6 +687,10 @@ The log holds no secret values. Each entry is chained to the one before
 it, so `credvalet audit verify` notices an entry that was changed or removed.
 A use that cannot be written to the log does not happen.
 [SECURITY.md](SECURITY.md) says what the log does not notice.
+
+`credvalet audit` shows what an agent may see. Entries about records that
+are `off-limits` are not in it, and the count of `audit verify` leaves them
+out. The Activity page of the app shows every entry.
 
 ## Commands
 
