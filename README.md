@@ -22,10 +22,11 @@ opens nothing else. An agent gets that kind of key.
 
 > **Status: early.** Version 0.1, macOS only, built from source. Nobody
 > outside the project has reviewed it. The parts that lean on the Mac
-> itself (the keychain, Touch ID, a signed build) were written against
-> Apple's documentation and tested with stand-ins, not yet on the real
-> thing. Read the [known limits](SECURITY.md#known-limits) before you trust
-> it with a key you could not rotate.
+> itself (the keychain, Touch ID, a signed build) are tested with
+> stand-ins. Touch ID and the keychain have also been tried by hand on one
+> Mac; a signed release has not. Read the
+> [known limits](SECURITY.md#known-limits) before you trust it with a key
+> you could not rotate.
 
 ## Why
 
