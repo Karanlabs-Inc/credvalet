@@ -657,6 +657,55 @@ final class WithdrawnCommandTests: XCTestCase {
         XCTAssertNil(try harness.daemon.owner.record(try Ref(ref)).title)
         XCTAssertTrue(harness.daemon.owner.grants().isEmpty)
     }
+
+    /// `run` passes the signals it gets on to the command. Before there
+    /// is a command, they are meant for `run` itself.
+    func testRunLeavesWhenItIsInterruptedBeforeTheCommandHasStarted() throws {
+        for (index, signal) in [SIGINT, SIGTERM, SIGHUP].enumerated() {
+            let marker = harness.home.appendingPathComponent("it-ran-\(signal)").path
+            let process = try launch(["run", "--env", "KEY=\(ref)", "--", "/usr/bin/touch", marker])
+            wait("the person is asked") { approver.asked == index + 1 }
+            let entries = log.count
+
+            kill(process.processIdentifier, signal)
+
+            wait("the command line ends", timeout: 3) { !process.isRunning }
+            guard !process.isRunning else { return }
+            // Ended by the signal, as a shell expects of a program that
+            // was interrupted.
+            XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+            XCTAssertEqual(process.terminationStatus, signal)
+            wait("the request is taken back", timeout: 4) { approver.withdrawn == index + 1 }
+            wait("the refusal is in the log") { log.count == entries + 1 }
+            XCTAssertEqual(log.last?.operation, "run")
+            XCTAssertEqual(log.last?.outcome, .denied)
+            XCTAssertEqual(log.last?.detail, "the requester went away")
+
+            // A yes that comes too late starts nothing.
+            approver.answer(.approved(remember: false))
+            usleep(300_000)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "the command ran for nobody")
+        }
+    }
+
+    func testASignalStillReachesACommandThatHasStarted() throws {
+        let marker = harness.home.appendingPathComponent("got-the-signal").path
+        let ready = harness.home.appendingPathComponent("ready").path
+        // The command notes the signal and goes on to end by itself.
+        let script = "trap 'touch \(marker); exit 7' INT; touch \(ready); while :; do sleep 0.05; done"
+        let process = try launch(["run", "--env", "KEY=\(ref)", "--", "/bin/sh", "-c", script])
+        wait("the person is asked") { approver.asked == 1 }
+        approver.answer(.approved(remember: false))
+        wait("the command runs") { FileManager.default.fileExists(atPath: ready) }
+
+        kill(process.processIdentifier, SIGINT)
+
+        wait("the command line ends", timeout: 5) { !process.isRunning }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker), "the signal did not reach the command")
+        XCTAssertEqual(process.terminationReason, .exit)
+        XCTAssertEqual(process.terminationStatus, 7, "the command's own status")
+        XCTAssertEqual(approver.withdrawn, 0)
+    }
 }
 
 /// The approver that asks on the terminal of `credvaletd`, on a terminal

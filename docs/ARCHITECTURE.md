@@ -261,6 +261,10 @@ One requester (`Requester.scope`) may have
 further one is refused without being shown. Approvers that answer by
 themselves (`Approver.answersByItself`, the fixed ones) are not counted.
 
+`credvalet run` passes signals on to its command. Until the daemon says
+the command has started there is none, so a signal ends `credvalet` itself
+(`SignalForwarder`), the connection closes, and the request is taken back.
+
 ### The guard
 
 A click can be produced by a program, and so can a line typed into a

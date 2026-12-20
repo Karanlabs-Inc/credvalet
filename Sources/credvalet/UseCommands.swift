@@ -123,6 +123,7 @@ struct RunCommand: ParsableCommand {
             let reply = try connection.call(
                 request, descriptors: [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO],
                 onStart: { started in
+                    forwarder.commandStarted()
                     if started.terminal {
                         rawMode.enable()
                         forwarder.watchResize()
@@ -208,10 +209,21 @@ final class RawMode: @unchecked Sendable {
 }
 
 /// Passes signals this process receives on to the command the daemon runs.
+///
+/// Until the daemon says that the command runs, there is nothing to pass
+/// them to: the request may be waiting for a person. A signal then means
+/// this process, which ends by it. The daemon sees the connection close
+/// and takes the request back, so no prompt is left on the screen for a
+/// command nobody waits for.
 final class SignalForwarder: @unchecked Sendable {
     private let client: CredValetClient
     private var sources: [DispatchSourceSignal] = []
     private let queue = DispatchQueue(label: "credvalet.signals")
+    // Both only touched on `queue`.
+    private var commandRuns = false
+    /// The signals this process was started to ignore, as `nohup` does
+    /// with a hang-up. It does not end by those.
+    private var ignored: Set<Int32> = []
 
     init(client: CredValetClient) {
         self.client = client
@@ -220,12 +232,30 @@ final class SignalForwarder: @unchecked Sendable {
     func start() {
         for number in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
             // The command decides what a signal means, not this process.
-            signal(number, SIG_IGN)
+            let before = signal(number, SIG_IGN)
+            let wasIgnored = unsafeBitCast(before, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
             let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
-            source.setEventHandler { [client] in client.control(RunControl(signal: number)) }
+            source.setEventHandler { [self] in
+                if commandRuns || ignored.contains(number) {
+                    client.control(RunControl(signal: number))
+                } else {
+                    // No command yet. End the way a program that was
+                    // interrupted ends, so that a shell sees it as one.
+                    signal(number, SIG_DFL)
+                    kill(getpid(), number)
+                }
+            }
+            queue.sync {
+                if wasIgnored { ignored.insert(number) }
+                sources.append(source)
+            }
             source.resume()
-            sources.append(source)
         }
+    }
+
+    /// From here on signals go to the command.
+    func commandStarted() {
+        queue.sync { commandRuns = true }
     }
 
     func watchResize() {
