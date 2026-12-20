@@ -63,13 +63,25 @@ public final class Vault {
     public let file: URL
     private let masterKey: MasterKey
     public private(set) var contents: VaultContents
+    /// What the file was when this object last read or wrote it. Nil for
+    /// a new vault that has not been saved yet.
+    public private(set) var fingerprint: FileFingerprint?
 
     /// Opens the vault at `file`, or starts an empty one if there is none.
     public init(file: URL, masterKey: MasterKey) throws {
         self.file = file
         self.masterKey = masterKey
         if FileManager.default.fileExists(atPath: file.path) {
-            contents = try Self.read(file: file, masterKey: masterKey)
+            let data: Data
+            do {
+                data = try Data(contentsOf: file)
+            } catch {
+                throw CredValetError.storage("cannot read the vault at \(file.path): \(error.localizedDescription)")
+            }
+            contents = try Self.decode(data, from: file, masterKey: masterKey)
+            // Of the bytes that were decrypted, not of a second reading:
+            // the file could be another one by then.
+            fingerprint = FileFingerprint(of: data)
         } else {
             contents = VaultContents()
         }
@@ -79,13 +91,7 @@ public final class Vault {
         FileManager.default.fileExists(atPath: file.path)
     }
 
-    private static func read(file: URL, masterKey: MasterKey) throws -> VaultContents {
-        let data: Data
-        do {
-            data = try Data(contentsOf: file)
-        } catch {
-            throw CredValetError.storage("cannot read the vault at \(file.path): \(error.localizedDescription)")
-        }
+    private static func decode(_ data: Data, from file: URL, masterKey: MasterKey) throws -> VaultContents {
         guard data.count > magic.count, data.prefix(magic.count) == magic else {
             throw CredValetError.storage("\(file.path) is not a credvalet vault")
         }
@@ -114,7 +120,83 @@ public final class Vault {
     public func save() throws {
         let plaintext = try CredValetJSON.encode(contents)
         let box = try Sealing.seal(plaintext, key: masterKey.derive(.vaultFile), authenticating: Self.magic)
-        try Self.writeAtomically(Self.magic + box, to: file)
+        let data = Self.magic + box
+        try Self.writeAtomically(data, to: file)
+        fingerprint = FileFingerprint(of: data)
+    }
+
+    // MARK: The file, while the vault is open
+
+    /// Whether the file is still the one this object last read or wrote.
+    ///
+    /// A file that any other program wrote is `.different`, and that
+    /// includes an older copy of this very vault, which opens with the
+    /// vault's key like the latest one does.
+    public func fileFinding() -> FileFingerprint.Finding {
+        if let fingerprint { return fingerprint.compare(with: file) }
+        var info = stat()
+        return lstat(file.path, &info) == 0 ? .different : .missing
+    }
+
+    /// The most files that are kept of what was found in the vault's
+    /// place.
+    public static let maximumKeptAside = 10
+
+    /// How a file that was found in the vault's place is named: the
+    /// vault's own name, this, and the time.
+    public static let keptAsideMark = ".found-"
+
+    /// Writes the vault again, in place of whatever is at its path now.
+    ///
+    /// For a file that another program deleted or replaced while this
+    /// object held the vault. What that program left is not thrown away:
+    /// it gets another name in the same folder. It may be a backup that a
+    /// person moved here, and the only copy of it. Up to
+    /// `maximumKeptAside` files are kept that way. This never removes
+    /// one, so past that number what is found is written over.
+    ///
+    /// - Returns: the name of the file that was kept, if one was.
+    @discardableResult
+    public func putBack(at date: Date = Date()) throws -> String? {
+        let folder = file.deletingLastPathComponent()
+        do {
+            // The whole folder may be gone.
+            try FileManager.default.createDirectory(
+                at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            throw CredValetError.storage("cannot create \(folder.path): \(error.localizedDescription)")
+        }
+        let kept = keepAside(at: date)
+        try save()
+        return kept
+    }
+
+    /// Gives what is at the vault's path another name, if it can.
+    private func keepAside(at date: Date) -> String? {
+        var info = stat()
+        guard lstat(file.path, &info) == 0 else { return nil }
+        let folder = file.deletingLastPathComponent()
+        let prefix = file.lastPathComponent + Self.keptAsideMark
+        let isFile = info.st_mode & S_IFMT == S_IFREG
+        if isFile {
+            let kept = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?
+                .filter { $0.hasPrefix(prefix) }.count
+            guard let kept, kept < Self.maximumKeptAside else { return nil }
+        }
+        let stamp = Timestamp.string(from: date)
+            .replacingOccurrences(of: ":", with: "").replacingOccurrences(of: ".", with: "")
+        for attempt in 1...5 {
+            let name = prefix + stamp + (attempt == 1 ? "" : "-\(attempt)")
+            let aside = folder.appendingPathComponent(name).path
+            // A file gets a second name and keeps its first, which the
+            // vault then takes in one step: at no moment is there no
+            // vault at its path. Anything else, a folder or a link, has
+            // to be out of the way before a file can be written there.
+            let done = isFile ? link(file.path, aside) : rename(file.path, aside)
+            if done == 0 { return name }
+            guard errno == EEXIST else { return nil }
+        }
+        return nil
     }
 
     /// Writes `data` to a temporary file with owner-only permissions and
