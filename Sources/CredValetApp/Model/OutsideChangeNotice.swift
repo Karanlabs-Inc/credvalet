@@ -91,6 +91,15 @@ struct OutsideChangeNotice: Equatable {
             if !reason.hasSuffix(".") { reason += "." }
             return "\(Brand.displayName) could not put its own back: \(reason)"
         }
+        if let kept = change.kept, change.subject == .key {
+            // An item another program made is not the app's to remove:
+            // the keychain would ask the person, and the app never has
+            // it ask by itself. The person can remove it, and is told
+            // which of the two it is.
+            return "\(Brand.displayName) put its own key back, in a second item beside it. The item it found "
+                + "is another program's and still there, because removing it takes you: in Keychain Access, "
+                + "delete the item whose account is exactly \"\(Shown.line(kept, limit: 200))\"."
+        }
         if let kept = change.kept {
             return "\(Brand.displayName) put its own back and kept what it found as \(Shown.line(kept, limit: 120))."
         }

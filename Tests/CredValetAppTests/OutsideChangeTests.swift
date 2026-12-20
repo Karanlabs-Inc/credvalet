@@ -81,6 +81,21 @@ final class OutsideChangeNoticeTests: XCTestCase {
             ])
     }
 
+    func testAnItemInTheKeysPlaceThatOnlyThePersonCanRemoveIsPointedOut() throws {
+        let account = "master-key:/Users/sam/Library/Application Support/credvalet/vault.credvalet-vault"
+        let shown = try XCTUnwrap(notice([change(.key, .replaced, store: "keychain", kept: account)]))
+
+        XCTAssertTrue(shown.isPutBack)
+        XCTAssertEqual(
+            shown.lines,
+            [
+                "\(time()): The vault's key in the keychain was replaced. CredValet put its own key back, in a "
+                    + "second item beside it. The item it found is another program's and still there, because "
+                    + "removing it takes you: in Keychain Access, delete the item whose account is exactly "
+                    + "\"\(account)\"."
+            ])
+    }
+
     func testWhatCouldNotBePutBackIsNotCalledPutBack() throws {
         let shown = try XCTUnwrap(notice([
             change(

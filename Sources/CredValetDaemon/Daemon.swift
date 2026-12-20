@@ -78,15 +78,25 @@ public final class Daemon: @unchecked Sendable {
         try paths.ensureHome()
         try paths.validateSocketPaths()
 
-        // A look that asks nobody, before the read that may: it says
-        // whether macOS is about to bring up its password dialog.
+        // First the keys this program is given without anybody being
+        // asked. Usually that is the one key in its own place. There can
+        // be a second, stored beside an item that another program put in
+        // that place: the one that opens the vault is the vault's.
         let keys = configuration.keyProvider
-        let personIsAsked = Self.startAsksForPassword(paths: paths, keyProvider: keys)
-        if personIsAsked { configuration.log(Self.keyPromptExplanation) }
+        let vault: Vault
+        var personIsAsked = false
+        if let opened = Self.openWithoutAsking(paths: paths, keyProvider: keys) {
+            (masterKey, vault) = opened
+        } else {
+            // A look that asks nobody, before the read that may: it says
+            // whether macOS is about to bring up its password dialog.
+            personIsAsked = Vault.exists(at: paths.vaultFile) && keys.readingAsksPerson
+            if personIsAsked { configuration.log(Self.keyPromptExplanation) }
 
-        masterKey = try keys.loadOrCreate(vaultExists: Vault.exists(at: paths.vaultFile))
-        let vault = try Vault(file: paths.vaultFile, masterKey: masterKey)
-        if !Vault.exists(at: paths.vaultFile) { try vault.save() }
+            masterKey = try keys.loadOrCreate(vaultExists: Vault.exists(at: paths.vaultFile))
+            vault = try Vault(file: paths.vaultFile, masterKey: masterKey)
+            if !Vault.exists(at: paths.vaultFile) { try vault.save() }
+        }
         let audit = try AuditLog(file: paths.auditLog, headFile: paths.auditHead, masterKey: masterKey)
         state = VaultState(
             vault: vault, audit: audit, keys: KeyWatch(provider: keys, key: masterKey, log: configuration.log),
@@ -146,7 +156,23 @@ public final class Daemon: @unchecked Sendable {
     /// The app asks this before it starts its daemon, so that it can say
     /// why the dialog is coming before it comes.
     public static func startAsksForPassword(paths: CredValetPaths, keyProvider: any MasterKeyProvider) -> Bool {
-        Vault.exists(at: paths.vaultFile) && keyProvider.readingAsksPerson
+        guard Vault.exists(at: paths.vaultFile), keyProvider.readingAsksPerson else { return false }
+        return openWithoutAsking(paths: paths, keyProvider: keyProvider) == nil
+    }
+
+    /// Opens the vault with a key this program is given without anybody
+    /// being asked, if one of those opens it.
+    ///
+    /// Whatever goes wrong here is not an answer yet. The start goes on
+    /// to the read that may ask, and says what is wrong from there.
+    private static func openWithoutAsking(
+        paths: CredValetPaths, keyProvider: any MasterKeyProvider
+    ) -> (MasterKey, Vault)? {
+        guard Vault.exists(at: paths.vaultFile) else { return nil }
+        for key in keyProvider.keysWithoutAsking() {
+            if let vault = try? Vault(file: paths.vaultFile, masterKey: key) { return (key, vault) }
+        }
+        return nil
     }
 
     /// What a person should know before macOS asks them for their login

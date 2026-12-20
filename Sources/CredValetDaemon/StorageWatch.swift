@@ -47,8 +47,10 @@ public struct OutsideChange: Sendable, Equatable, Identifiable {
     /// Where the key is kept, `keychain` or `file`. Nil for the vault
     /// file.
     public var keyStore: String?
-    /// The name of the file that holds what was found in the vault's
-    /// place, if it was kept.
+    /// The name of what was found in the daemon's own place, if it is
+    /// still there. For the vault file, the file next to the vault that
+    /// holds it now. For the key, the account of the keychain item that
+    /// the daemon could not remove, so that it stored its key beside it.
     public var kept: String?
     /// Why the daemon's own could not be put back, or nil if it was.
     public var problem: String?
@@ -94,7 +96,11 @@ public struct OutsideChange: Sendable, Equatable, Identifiable {
             return "the daemon put its own back and "
                 + (kept.map { "kept what it found as \($0)" } ?? "wrote over what it found")
         case (.key, "file"?, _): return "the daemon wrote its own key again"
-        case (.key, _, _): return "the daemon stored its own key again"
+        case (.key, _, _):
+            guard let kept else { return "the daemon stored its own key again" }
+            return "the daemon stored its own key again, in a second item. The item it found is another "
+                + "program's, which the daemon cannot remove without asking: it is still in the keychain, "
+                + "with the account '\(kept)'"
         }
     }
 
@@ -131,8 +137,13 @@ final class KeyWatch {
     }
 
     private enum Stored {
-        /// The daemon's key, readable without asking.
+        /// The daemon's key, in its own place and given without asking.
         case own
+        /// The daemon's key, given without asking, in a second place:
+        /// the first is taken by an item the daemon cannot remove.
+        case beside
+        /// The same, with the first place empty again.
+        case besideAndFree
         case missing
         /// Another key, or something that is not a key.
         case other
@@ -141,12 +152,25 @@ final class KeyWatch {
     }
 
     private func look() -> Stored {
-        switch provider.peek() {
-        case .key(let stored): return stored.rawRepresentation == key.rawRepresentation ? .own : .other
+        let first = provider.peek()
+        switch first {
+        case .key(let stored) where stored.rawRepresentation == key.rawRepresentation:
+            return .own
+        case .unknown(let reason):
+            // With the keychain locked nothing in it can be looked at,
+            // the second place included.
+            return .unknown(reason)
+        default:
+            break
+        }
+        if provider.keysWithoutAsking().contains(where: { $0.rawRepresentation == key.rawRepresentation }) {
+            if case .missing = first { return .besideAndFree }
+            return .beside
+        }
+        switch first {
         case .missing: return .missing
-        case .damaged: return .other
         case .needsPerson: return .needsPerson
-        case .unknown(let reason): return .unknown(reason)
+        case .key, .damaged, .unknown: return .other
         }
     }
 
@@ -156,8 +180,8 @@ final class KeyWatch {
         var detail: String
     }
 
-    /// Makes the stored key this program's own after a start for which
-    /// the person was asked for their password.
+    /// Stores the key where this program is given it without asking,
+    /// after a start for which the person was asked for their password.
     ///
     /// The keychain asks when the item's access list does not name this
     /// program, which is the case after every rebuild and every update
@@ -168,18 +192,23 @@ final class KeyWatch {
     /// tell its own key from one that was put in its place: both are an
     /// item it is not given.
     ///
-    /// So after such a start the item is written anew, once and on
-    /// purpose. Removing and adding ask nothing, and the program that
-    /// adds an item is the one its access list names. Nothing is given up
-    /// by it: the person has just typed their password to let this very
-    /// program have the key. After "Always Allow" nothing is written,
-    /// because the item is given without asking already.
+    /// So after such a start the key is stored a second time, once and
+    /// on purpose, in an item this program makes. Adding an item asks
+    /// nothing, and the program that adds it is the one its access list
+    /// names. The older item belongs to the build from before, which
+    /// makes it another program's: it cannot be removed without asking,
+    /// so it stays as it is. Nothing is given up by this: the person has
+    /// just typed their password to let this very program have the key.
+    /// The next start of this build finds the key in the second item
+    /// and asks nobody. After "Always Allow" nothing is written, because
+    /// the item is given without asking already.
     ///
     /// - Returns: what was done, or nil if nothing had to be.
     func takeOwnership() -> Takeover? {
         guard case .needsPerson = look() else { return nil }
+        let inTheWay: String?
         do {
-            try provider.replace(with: key)
+            inTheWay = try provider.replace(with: key)
         } catch {
             // What is missing now is put back by the next look.
             return Takeover(
@@ -187,17 +216,23 @@ final class KeyWatch {
                 detail: "the vault's key could not be stored anew after the \(provider.name) gave it for this once: "
                     + CredValetError.wrap(error).message)
         }
-        if case .needsPerson = look() {
+        switch look() {
+        case .own, .beside, .besideAndFree, .unknown:
+            break
+        case .needsPerson, .missing, .other:
             hasGivenUpReading = true
             return Takeover(
                 succeeded: false,
                 detail: "the vault's key was stored anew and is still not given to this program without asking, "
                     + "so the item in the \(provider.name) is not checked while the daemon runs")
         }
+        let start = "the \(provider.name) gave the vault's key to this program for this once, so the daemon stored it "
         return Takeover(
             succeeded: true,
-            detail: "the \(provider.name) gave the vault's key to this program for this once, so the daemon stored "
-                + "it anew: the item now names this program, and it can be checked without asking")
+            detail: inTheWay == nil
+                ? start + "anew: the item now names this program, and it can be checked without asking"
+                : start + "a second time, in an item of its own: that one it is given without asking, now and "
+                    + "at the next start. The older item is not this program's to remove and stays as it is")
     }
 
     /// Looks at the stored key and puts the daemon's own back if it is
@@ -209,12 +244,25 @@ final class KeyWatch {
     func check(at date: Date = Date()) -> OutsideChange? {
         let finding: OutsideChange.Finding
         switch look() {
-        case .own:
+        case .own, .beside:
             if lastUnknown != nil {
                 log("the stored master key can be checked again")
                 lastUnknown = nil
             }
             lastFailure = nil
+            return nil
+        case .besideAndFree:
+            // The item that was in the way is gone, which is what the
+            // person was asked to see to. Not a change to report.
+            lastUnknown = nil
+            lastFailure = nil
+            do {
+                if try provider.replace(with: key) == nil {
+                    log("the place of the vault's key in the \(provider.name) is free again, so the key is stored there again")
+                }
+            } catch {
+                // The key is stored either way. The next look tries again.
+            }
             return nil
         case .unknown(let reason):
             // A locked keychain is not a change, and not a reason to
@@ -236,9 +284,9 @@ final class KeyWatch {
 
         var change = OutsideChange(time: date, subject: .key, finding: finding, keyStore: provider.name)
         do {
-            try provider.replace(with: key)
+            change.kept = try provider.replace(with: key)
             switch look() {
-            case .own, .unknown:
+            case .own, .beside, .besideAndFree, .unknown:
                 break
             case .needsPerson:
                 // Not a second time: see `hasGivenUpReading`.

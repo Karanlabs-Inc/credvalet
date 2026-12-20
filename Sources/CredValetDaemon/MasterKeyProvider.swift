@@ -27,10 +27,20 @@ public protocol MasterKeyProvider: Sendable {
     /// a dialog that comes up by itself teaches a person to type their
     /// password into it.
     func peek() -> StoredKey
-    /// Removes what is stored and stores `key` anew, without asking the
-    /// person anything. For a daemon that holds the key and found that
+    /// Stores `key` anew, without asking the person anything, in place
+    /// of what is stored. For a daemon that holds the key and found that
     /// what is stored is no longer its own.
-    func replace(with key: MasterKey) throws
+    ///
+    /// - Returns: nil if `key` is in its own place again. If what stood
+    ///   there could not be removed without asking, the key is stored
+    ///   beside it, and this is the name of what is still in the way.
+    @discardableResult
+    func replace(with key: MasterKey) throws -> String?
+    /// The keys stored for this vault that this program is given without
+    /// anybody being asked: the one in the key's own place first, then
+    /// any that `replace` stored beside it. A start tries these before
+    /// the read that may ask the person.
+    func keysWithoutAsking() -> [MasterKey]
 }
 
 /// What is stored where the master key is kept, as far as it can be
@@ -60,6 +70,12 @@ extension MasterKeyProvider {
     public var readingAsksPerson: Bool {
         if case .needsPerson = peek() { return true }
         return false
+    }
+
+    /// A provider with one place for the key offers what is in it.
+    public func keysWithoutAsking() -> [MasterKey] {
+        if case .key(let key) = peek() { return [key] }
+        return []
     }
 
     /// Returns the stored key, creating one for a new vault.
@@ -168,12 +184,16 @@ public struct FileKeyProvider: MasterKeyProvider {
         return .key(key)
     }
 
-    public func replace(with key: MasterKey) throws {
+    /// Writes the key over whatever is in its place. Nothing of that is
+    /// kept: a file is always this program's to write over.
+    @discardableResult
+    public func replace(with key: MasterKey) throws -> String? {
         // The whole folder may be gone.
         try? FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         try store(key)
+        return nil
     }
 }
 
@@ -185,6 +205,11 @@ public struct FileKeyProvider: MasterKeyProvider {
 /// depends on the program having a stable code signature: with a Developer
 /// ID the access list survives updates, while an ad-hoc signed build is a
 /// different program after every rebuild and will be prompted for.
+///
+/// The key has one place, the item with the account `master-key:<vault>`.
+/// It can have a second, an item of this program's own beside the first,
+/// for when the first is taken by an item this program can neither read
+/// nor remove without asking: see `replace`.
 public struct KeychainKeyProvider: MasterKeyProvider {
     public let service: String
     public let account: String
@@ -264,14 +289,103 @@ public struct KeychainKeyProvider: MasterKeyProvider {
         }
     }
 
-    /// Removes the item and adds it anew, which makes this program the
-    /// one its access list names. The keychain asks nothing for either
-    /// step, and neither is allowed to ask here.
-    public func replace(with key: MasterKey) throws {
-        try keychain.delete(service: service, account: account)
+    /// Stores the key anew in an item this program makes, which is one
+    /// it is given without asking. The keychain asks nothing for any step
+    /// of this, and none is allowed to ask here.
+    ///
+    /// An item this program made is removed first, and the key goes back
+    /// into its own place.
+    ///
+    /// An item another program made is not this program's to remove: the
+    /// keychain refuses that while its dialogs are off, and they are
+    /// never on here. Nor can such an item be renamed out of the way,
+    /// because for that the keychain brings up its password dialog even
+    /// with the dialogs off. That is the item an attacker leaves in the
+    /// key's place, and it is also the item of this program's own build
+    /// from before an update. So it stays, untouched, and the key is
+    /// stored in a second item beside it, under a name of its own.
+    /// `keysWithoutAsking` finds it there at the next start.
+    ///
+    /// Once the item in the way is gone, because the person deleted it in
+    /// Keychain Access, the next call puts the key back into its own
+    /// place and removes the second item.
+    @discardableResult
+    public func replace(with key: MasterKey) throws -> String? {
+        let second = secondPlaces()
+        do {
+            try keychain.delete(service: service, account: account)
+        } catch {
+            if !second.contains(where: { holds(key, account: $0) }) { try addBeside(key) }
+            return account
+        }
         try keychain.add(
             key.rawRepresentation, service: service, account: account, label: Self.label, comment: Self.comment,
             asking: false)
+        // Not before the key is in its own place. What cannot be removed
+        // is another program's, and is nothing this program reads.
+        for account in second { try? keychain.delete(service: service, account: account) }
+        return nil
+    }
+
+    public func keysWithoutAsking() -> [MasterKey] {
+        ([account] + secondPlaces()).compactMap { account in
+            guard case .data(let data) = keychain.read(service: service, account: account, asking: false) else {
+                return nil
+            }
+            return try? MasterKey(rawRepresentation: data)
+        }
+    }
+
+    // MARK: The second place
+
+    /// What the account names of second places begin with.
+    var secondPlacePrefix: String { account + " second place " }
+
+    /// How many second places are looked into at most.
+    ///
+    /// Any program can add items under such names. Looking into one is a
+    /// question to the keychain, and a look happens every few seconds
+    /// with the vault's lock held, so their number has a limit. A program
+    /// that plants more than this hides the daemon's own item from the
+    /// next start, which then asks for the password or fails. The key is
+    /// not lost by that: it is found again once the planted items are
+    /// deleted. With nothing running the same program could have deleted
+    /// the key outright.
+    static let maximumSecondPlacesRead = 32
+
+    static var secondLabel: String { "\(label) (second place)" }
+
+    static var secondComment: String {
+        comment + " \(Brand.displayName) stored it here because another program's item stood in its first place."
+    }
+
+    /// The account names of the second places, the newest first.
+    private func secondPlaces() -> [String] {
+        let all = (try? keychain.accounts(service: service)) ?? []
+        return Array(all.filter { $0.hasPrefix(secondPlacePrefix) }.sorted(by: >).prefix(Self.maximumSecondPlacesRead))
+    }
+
+    private func holds(_ key: MasterKey, account: String) -> Bool {
+        keychain.read(service: service, account: account, asking: false) == .data(key.rawRepresentation)
+    }
+
+    private func addBeside(_ key: MasterKey, at date: Date = Date()) throws {
+        let stamp = Timestamp.string(from: date).filter { $0 != ":" && $0 != "." }
+        var failure: Error = CredValetError.storage("cannot save the master key to the keychain")
+        // A name that is taken: two in one millisecond, or an item
+        // somebody put there. A random part keeps it from being guessed.
+        for _ in 1...4 {
+            let mark = String(UUID().uuidString.prefix(8)).lowercased()
+            do {
+                try keychain.add(
+                    key.rawRepresentation, service: service, account: "\(secondPlacePrefix)\(stamp) \(mark)",
+                    label: Self.secondLabel, comment: Self.secondComment, asking: false)
+                return
+            } catch {
+                failure = error
+            }
+        }
+        throw failure
     }
 
     /// Removes the key. Used by tests of the provider itself.
@@ -316,8 +430,13 @@ protocol KeychainItems: Sendable {
     /// - Parameter asking: whether the keychain may ask the person to
     ///   unlock it.
     func add(_ data: Data, service: String, account: String, label: String, comment: String, asking: Bool) throws
-    /// Removes the item if there is one. Never asks the person.
+    /// Removes the item if there is one. Never asks the person, and for
+    /// that reason fails on an item another program made: the keychain
+    /// lets this program remove such an item only with its dialogs on.
     func delete(service: String, account: String) throws
+    /// The account names of all items of a service, found out from their
+    /// attributes. Never asks the person.
+    func accounts(service: String) throws -> [String]
 }
 
 /// The login keychain.
@@ -326,8 +445,28 @@ protocol KeychainItems: Sendable {
 /// gets the item's data only after the person has typed their login
 /// password into the system's dialog. The same program can delete the
 /// item, or put other data in its place, without anybody being asked:
-/// measured on macOS 27.2 with a throwaway item, and the reason why a
-/// running daemon checks its key.
+/// the reason why a running daemon checks its key.
+///
+/// Measured on macOS 27.2 with throwaway items, between two programs
+/// built for it and `/usr/bin/security`:
+///
+/// - `/usr/bin/security` removes another program's item and adds its own
+///   in its place, and nothing comes up;
+/// - with its dialogs off, which is the only way the daemon may ever
+///   touch the keychain by itself, a program is refused the data of
+///   another program's item (-25293) and is refused its removal
+///   (-25244). Neither brings up a dialog;
+/// - changing the attributes of another program's item, its name among
+///   them, brings up the password dialog even with the dialogs off. The
+///   switch does not reach that question. Nothing here ever does it;
+/// - an item whose data another program replaced is given to nobody
+///   without the dialog afterwards. The program that made it can still
+///   remove it with its dialogs off.
+///
+/// So what the daemon does to an item is: read it, add it, and remove
+/// one it made. An item it cannot remove it leaves alone and stores the
+/// key beside: see `KeychainKeyProvider.replace`. `RealKeychainTests`
+/// measures this again when it is asked to.
 struct LoginKeychain: KeychainItems {
     private static func query(_ service: String, _ account: String) -> [String: Any] {
         [
@@ -403,6 +542,27 @@ struct LoginKeychain: KeychainItems {
         }
     }
 
+    func accounts(service: String) throws -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var found: CFTypeRef?
+        let status = Self.calling(asking: false) { SecItemCopyMatching(query as CFDictionary, &found) }
+        switch status {
+        case errSecSuccess:
+            let items = found as? [[String: Any]] ?? []
+            return items.compactMap { $0[kSecAttrAccount as String] as? String }
+        case errSecItemNotFound:
+            return []
+        default:
+            let reason = status.map(Self.describe) ?? "the keychain's dialogs could not be switched off"
+            throw CredValetError.storage("cannot list the items of the master key in the keychain: \(reason)")
+        }
+    }
+
     // MARK: Without dialogs
 
     // The login keychain does not honour `kSecUseAuthenticationUI`: a read
@@ -434,7 +594,8 @@ struct LoginKeychain: KeychainItems {
         return call()
     }
 
-    private static var isLocked: Bool {
+    /// Whether the login keychain is locked. Asking this asks nobody.
+    static var isLocked: Bool {
         var status: SecKeychainStatus = 0
         guard older.getDefaultKeychainStatus(&status) == errSecSuccess else { return false }
         return status & kSecUnlockStateStatus == 0

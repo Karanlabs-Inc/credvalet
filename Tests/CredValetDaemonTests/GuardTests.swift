@@ -35,8 +35,9 @@ final class GuardedKeys: MasterKeyProvider, @unchecked Sendable {
         lock.withLock { key.map { .key($0) } ?? .missing }
     }
 
-    func replace(with key: MasterKey) throws {
+    func replace(with key: MasterKey) throws -> String? {
         lock.withLock { self.key = key }
+        return nil
     }
 }
 
