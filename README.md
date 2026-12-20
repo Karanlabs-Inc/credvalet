@@ -100,7 +100,9 @@ sudo ln -sf "$PWD/build/CredValet.app/Contents/Helpers/credvalet" /usr/local/bin
 
 The script signs the app for this Mac only. macOS sees every rebuild as a
 different program, so the keychain asks for your login password again
-after each one.
+after each one. The app says why before the dialog comes up. If macOS
+asks at a start when you have not just rebuilt the app, do not enter
+your password: see [the machine](SECURITY.md#known-limits).
 
 ### The command line only
 

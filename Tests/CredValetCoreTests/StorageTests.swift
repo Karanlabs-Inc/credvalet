@@ -142,6 +142,185 @@ final class VaultTests: XCTestCase {
     }
 }
 
+/// Telling the vault's own file from anything put in its place, and
+/// writing the vault back there.
+final class VaultFileTests: XCTestCase {
+    private func makeVault(_ records: [String] = ["a/b"]) throws -> (vault: Vault, file: URL, key: MasterKey) {
+        let file = makeScratchDirectory(self).appendingPathComponent("v.credvalet-vault")
+        let key = MasterKey.generate()
+        let vault = try Vault(file: file, masterKey: key)
+        for name in records { try vault.insert(Record(ref: try Ref(name), kind: .custom)) }
+        try vault.save()
+        return (vault, file, key)
+    }
+
+    private func keptAside(_ file: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+            .filter { $0.hasPrefix(file.lastPathComponent + Vault.keptAsideMark) }.sorted()
+    }
+
+    func testAFingerprintTellsAFileFromAnythingElseInItsPlace() throws {
+        let file = makeScratchDirectory(self).appendingPathComponent("f")
+        let bytes = Data("the file as it was written".utf8)
+        let fingerprint = FileFingerprint(of: bytes)
+        XCTAssertEqual(fingerprint.size, bytes.count)
+        XCTAssertEqual(fingerprint.digest.count, 32)
+
+        XCTAssertEqual(fingerprint.compare(with: file), .missing)
+        try bytes.write(to: file)
+        XCTAssertEqual(fingerprint.compare(with: file), .same)
+        // Written again with the same bytes, it is the same file to
+        // anyone who reads it.
+        try bytes.write(to: file)
+        XCTAssertEqual(fingerprint.compare(with: file), .same)
+
+        // The same length and another byte, as an older copy can be. The
+        // times of the file say nothing: put back as they were.
+        let times = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        var other = bytes
+        other[3] ^= 0x01
+        try other.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(times)], ofItemAtPath: file.path)
+        XCTAssertEqual(fingerprint.compare(with: file), .different)
+        try (bytes + Data([0x0a])).write(to: file)
+        XCTAssertEqual(fingerprint.compare(with: file), .different)
+        try Data().write(to: file)
+        XCTAssertEqual(fingerprint.compare(with: file), .different)
+        XCTAssertEqual(FileFingerprint(of: Data()).compare(with: file), .same)
+    }
+
+    func testWhatIsNotAFileIsNotReadAsOne() throws {
+        let folder = makeScratchDirectory(self)
+        let file = folder.appendingPathComponent("f")
+        let bytes = Data("the file as it was written".utf8)
+        let fingerprint = FileFingerprint(of: bytes)
+
+        // A link to a file with the very same bytes is still not the
+        // file: whoever made the link decides tomorrow where it leads.
+        let elsewhere = folder.appendingPathComponent("elsewhere")
+        try bytes.write(to: elsewhere)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+        XCTAssertEqual(fingerprint.compare(with: file), .different)
+        try FileManager.default.removeItem(at: file)
+
+        // A pipe nobody writes to. Reading it would never return.
+        XCTAssertEqual(mkfifo(file.path, 0o600), 0)
+        XCTAssertEqual(fingerprint.compare(with: file), .different)
+        try FileManager.default.removeItem(at: file)
+
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        XCTAssertEqual(fingerprint.compare(with: file), .different)
+        // And a path that leads through a file is a place with nothing.
+        XCTAssertEqual(fingerprint.compare(with: elsewhere.appendingPathComponent("f")), .missing)
+    }
+
+    func testAVaultKnowsItsOwnFile() throws {
+        let (vault, file, key) = try makeVault()
+        XCTAssertEqual(vault.fileFinding(), .same)
+        // The fingerprint is of the file as a whole.
+        XCTAssertEqual(vault.fingerprint, FileFingerprint(of: try Data(contentsOf: file)))
+
+        // An older copy opens with the vault's key. It is not the file
+        // this vault wrote last.
+        let older = try Data(contentsOf: file)
+        try vault.insert(Record(ref: try Ref("a/c"), kind: .custom))
+        try vault.save()
+        XCTAssertEqual(vault.fileFinding(), .same)
+        try older.write(to: file)
+        XCTAssertNoThrow(try Vault(file: file, masterKey: key))
+        XCTAssertEqual(vault.fileFinding(), .different)
+
+        try FileManager.default.removeItem(at: file)
+        XCTAssertEqual(vault.fileFinding(), .missing)
+
+        // A vault that is opened knows the file it was read from, and a
+        // new one that was never written knows none.
+        try older.write(to: file)
+        let opened = try Vault(file: file, masterKey: key)
+        XCTAssertEqual(opened.fileFinding(), .same)
+        XCTAssertEqual(vault.fileFinding(), .different)
+        let fresh = try Vault(file: file.deletingLastPathComponent().appendingPathComponent("new"), masterKey: key)
+        XCTAssertNil(fresh.fingerprint)
+        XCTAssertEqual(fresh.fileFinding(), .missing)
+    }
+
+    func testPuttingTheVaultBackKeepsWhatWasFound() throws {
+        let (vault, file, key) = try makeVault()
+        // Nothing there: nothing to keep.
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNil(try vault.putBack())
+        XCTAssertEqual(vault.fileFinding(), .same)
+        XCTAssertEqual(try keptAside(file), [])
+
+        let theirs = Data("somebody's backup, and the only copy of it".utf8)
+        try theirs.write(to: file)
+        let at = try XCTUnwrap(Timestamp.date(from: "2026-12-20T09:08:07.123Z"))
+        let kept = try XCTUnwrap(try vault.putBack(at: at))
+        XCTAssertEqual(kept, "v.credvalet-vault.found-2026-12-20T090807123Z")
+        XCTAssertEqual(try Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent(kept)), theirs)
+        XCTAssertEqual(vault.fileFinding(), .same)
+        XCTAssertEqual(try Vault(file: file, masterKey: key).records.map(\.ref.path), ["a/b"])
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+
+        // The same moment again does not write over what was kept then.
+        try Data("another".utf8).write(to: file)
+        XCTAssertEqual(try vault.putBack(at: at), kept + "-2")
+        XCTAssertEqual(try keptAside(file).count, 2)
+    }
+
+    func testWhatIsKeptHasALimitAndNothingKeptIsEverRemoved() throws {
+        let (vault, file, _) = try makeVault()
+        let start = try XCTUnwrap(Timestamp.date(from: "2026-12-20T09:00:00.000Z"))
+        for round in 0..<(Vault.maximumKeptAside + 3) {
+            try Data("found \(round)".utf8).write(to: file)
+            let kept = try vault.putBack(at: start.addingTimeInterval(Double(round)))
+            XCTAssertEqual(kept != nil, round < Vault.maximumKeptAside, "round \(round)")
+            XCTAssertEqual(vault.fileFinding(), .same)
+        }
+        let kept = try keptAside(file)
+        XCTAssertEqual(kept.count, Vault.maximumKeptAside)
+        // The first ones, as they were found.
+        let first = file.deletingLastPathComponent().appendingPathComponent(kept[0])
+        XCTAssertEqual(try Data(contentsOf: first), Data("found 0".utf8))
+    }
+
+    func testAFolderOrALinkInTheVaultsPlaceIsMovedOutOfTheWay() throws {
+        let (vault, file, key) = try makeVault()
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data("inside".utf8).write(to: file.appendingPathComponent("x"))
+
+        let kept = try XCTUnwrap(try vault.putBack())
+        let aside = file.deletingLastPathComponent().appendingPathComponent(kept)
+        XCTAssertEqual(try Data(contentsOf: aside.appendingPathComponent("x")), Data("inside".utf8))
+        XCTAssertEqual(try Vault(file: file, masterKey: key).records.count, 1)
+
+        // A link is replaced itself. What it points at is not written to.
+        let target = file.deletingLastPathComponent().appendingPathComponent("target")
+        try Data("a file of the person's".utf8).write(to: target)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        XCTAssertEqual(vault.fileFinding(), .different)
+        XCTAssertNotNil(try vault.putBack())
+        XCTAssertEqual(try Data(contentsOf: target), Data("a file of the person's".utf8))
+        XCTAssertEqual(vault.fileFinding(), .same)
+        XCTAssertEqual(try Vault(file: file, masterKey: key).records.count, 1)
+    }
+
+    func testTheVaultComesBackWithItsFolder() throws {
+        let (vault, file, key) = try makeVault()
+        let folder = file.deletingLastPathComponent()
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertEqual(vault.fileFinding(), .missing)
+
+        XCTAssertNil(try vault.putBack())
+        XCTAssertEqual(try Vault(file: file, masterKey: key).records.count, 1)
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700)
+    }
+}
+
 final class AuditLogTests: XCTestCase {
     private func makeLog(_ directory: URL, key: MasterKey) throws -> AuditLog {
         try AuditLog(

@@ -15,13 +15,23 @@ final class VaultState: @unchecked Sendable {
     /// Audit entries that could not be written, and the time of the first.
     private var unwritten: (count: Int, since: String)?
     private let log: @Sendable (String) -> Void
+    /// Looks after the stored master key. Nil in a test that has none.
+    private let keys: KeyWatch?
+    /// False once the daemon has stopped: from then on nothing is looked
+    /// at and nothing is put back.
+    private var isWatching = true
+    /// What was found changed and has not been dismissed, oldest first.
+    private var changes: [OutsideChange] = []
+    /// The failure to put the vault file back that was reported last.
+    private var lastVaultFailure: String?
     /// Called after records, approvals or the audit log change. Set once,
     /// before the daemon starts serving.
     var onChange: @Sendable () -> Void = {}
 
-    init(vault: Vault, audit: AuditLog, log: @escaping @Sendable (String) -> Void) {
+    init(vault: Vault, audit: AuditLog, keys: KeyWatch? = nil, log: @escaping @Sendable (String) -> Void) {
         self.vault = vault
         self.audit = audit
+        self.keys = keys
         self.log = log
     }
 
@@ -37,6 +47,10 @@ final class VaultState: @unchecked Sendable {
     func write<T>(_ body: (Vault) throws -> T) throws -> T {
         lock.lock()
         defer { lock.unlock() }
+        // Before the change is made: what is put back is the vault as it
+        // was, and the change is then written on top of the daemon's own
+        // file, not in silence over somebody else's.
+        checkStorage()
         let before = vault.contents
         do {
             let result = try body(vault)
@@ -47,6 +61,113 @@ final class VaultState: @unchecked Sendable {
             vault.restore(before)
             throw error
         }
+    }
+
+    // MARK: What is stored outside
+
+    /// How many changes from outside are kept for the person to read.
+    static let maximumChangesKept = 50
+
+    /// Looks at the vault file and at the stored key, and puts the
+    /// daemon's own back where it finds something else or nothing.
+    ///
+    /// The daemon calls this at an interval, and every write of the vault
+    /// starts with it. What it finds goes to the log, to the audit log and
+    /// to the person: see `outsideChanges`.
+    func checkStorage(at date: Date = Date()) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isWatching else { return }
+        // The file first. If the whole folder is gone it comes back with
+        // the file, and the entries below need it.
+        let found = [checkVaultFile(at: date), keys?.check(at: date)].compactMap { $0 }
+        for change in found {
+            log(change.summary)
+            record(AuditEntry(
+                requester: Brand.name, processID: getpid(), operation: change.subject.rawValue,
+                outcome: change.isPutBack ? .changed : .failed, detail: change.summary))
+            changes.append(change)
+        }
+        if changes.count > Self.maximumChangesKept {
+            changes.removeFirst(changes.count - Self.maximumChangesKept)
+        }
+    }
+
+    private func checkVaultFile(at date: Date) -> OutsideChange? {
+        let finding: OutsideChange.Finding
+        switch vault.fileFinding() {
+        case .same:
+            lastVaultFailure = nil
+            return nil
+        case .missing:
+            finding = .deleted
+        case .different:
+            finding = .replaced
+        }
+        var change = OutsideChange(time: date, subject: .vault, finding: finding)
+        do {
+            change.kept = try vault.putBack(at: date)
+            lastVaultFailure = nil
+        } catch {
+            let problem = CredValetError.wrap(error).message
+                + ". It tries again, and until then the vault as it is now is only in the running daemon"
+            // The same failure at every look is said once.
+            let failure = "\(finding.rawValue): \(problem)"
+            guard failure != lastVaultFailure else { return nil }
+            lastVaultFailure = failure
+            change.problem = problem
+        }
+        return change
+    }
+
+    /// Makes the stored key this program's own after a start for which
+    /// the person was asked. See `KeyWatch.takeOwnership`.
+    func settleKey() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let takeover = keys?.takeOwnership() else { return }
+        log(takeover.detail)
+        record(AuditEntry(
+            requester: Brand.name, processID: getpid(), operation: OutsideChange.Subject.key.rawValue,
+            outcome: takeover.succeeded ? .changed : .failed, detail: takeover.detail))
+    }
+
+    /// Starts looking again, for a daemon that is started after it was
+    /// stopped.
+    func resumeWatching() {
+        lock.lock()
+        isWatching = true
+        lock.unlock()
+    }
+
+    /// Stops looking and putting back. A daemon that has stopped no
+    /// longer speaks for the vault: its folder may be removed, or handed
+    /// to another daemon, and neither should find files coming back.
+    func stopWatching() {
+        lock.lock()
+        isWatching = false
+        lock.unlock()
+    }
+
+    /// What was changed from outside and has not been dismissed, oldest
+    /// first.
+    func outsideChanges() -> [OutsideChange] {
+        lock.lock()
+        defer { lock.unlock() }
+        return changes
+    }
+
+    /// Takes changes off the list the person is shown.
+    ///
+    /// - Returns: how many were taken off.
+    @discardableResult
+    func dismissOutsideChanges(_ ids: Set<UUID>) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let before = changes.count
+        changes.removeAll { ids.contains($0.id) }
+        if changes.count != before { onChange() }
+        return before - changes.count
     }
 
     // MARK: Audit
@@ -97,6 +218,7 @@ final class VaultState: @unchecked Sendable {
     private func noteUse(of ids: [UUID]) {
         guard !ids.isEmpty, vault.noteUse(of: ids) else { return }
         do {
+            checkStorage()
             try vault.save()
         } catch {
             log("the time of the last use was not stored: \(error)")
@@ -112,6 +234,7 @@ final class VaultState: @unchecked Sendable {
         let before = vault.contents
         vault.fillInLastUses(audit.lastUses())
         do {
+            checkStorage()
             try vault.save()
         } catch {
             // Tried again the next time the daemon starts.

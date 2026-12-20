@@ -29,6 +29,16 @@ final class GuardedKeys: MasterKeyProvider, @unchecked Sendable {
     func hasKey() throws -> Bool {
         lock.withLock { key != nil }
     }
+
+    // A look that asks nobody is not a read of the kind `loads` counts.
+    func peek() -> StoredKey {
+        lock.withLock { key.map { .key($0) } ?? .missing }
+    }
+
+    func replace(with key: MasterKey) throws -> String? {
+        lock.withLock { self.key = key }
+        return nil
+    }
 }
 
 /// What a program running as the person can do to the daemon's own

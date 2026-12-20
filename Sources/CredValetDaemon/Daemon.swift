@@ -21,6 +21,10 @@ public struct DaemonConfiguration: Sendable {
     /// connects to, in addition to the system's. For services behind a
     /// private certificate authority, and for tests with a local server.
     public var proxyTrustRoots: [String] = []
+    /// How often, in seconds, the daemon looks whether the vault file and
+    /// the stored key are still its own. Zero or less: only before each
+    /// write. See `VaultState.checkStorage`.
+    public var storageCheckInterval: TimeInterval = Daemon.storageCheckInterval
     /// Receives diagnostic lines. Never called with secret values.
     public var log: @Sendable (String) -> Void
 
@@ -54,6 +58,8 @@ public final class Daemon: @unchecked Sendable {
     private var server: SocketServer?
     private var lockDescriptor: Int32 = -1
     private let lifecycle = NSLock()
+    private var storageTimer: DispatchSourceTimer?
+    private let storageQueue = DispatchQueue(label: "\(Brand.bundleIdentifier).storage-watch", qos: .utility)
     var sshAgent: SSHAgentService?
     var proxy: ProxyService?
     /// Commands started for `run`, and who asked for each.
@@ -72,11 +78,32 @@ public final class Daemon: @unchecked Sendable {
         try paths.ensureHome()
         try paths.validateSocketPaths()
 
-        masterKey = try configuration.keyProvider.loadOrCreate(vaultExists: Vault.exists(at: paths.vaultFile))
-        let vault = try Vault(file: paths.vaultFile, masterKey: masterKey)
-        if !Vault.exists(at: paths.vaultFile) { try vault.save() }
+        // First the keys this program is given without anybody being
+        // asked. Usually that is the one key in its own place. There can
+        // be a second, stored beside an item that another program put in
+        // that place: the one that opens the vault is the vault's.
+        let keys = configuration.keyProvider
+        let vault: Vault
+        var personIsAsked = false
+        if let opened = Self.openWithoutAsking(paths: paths, keyProvider: keys) {
+            (masterKey, vault) = opened
+        } else {
+            // A look that asks nobody, before the read that may: it says
+            // whether macOS is about to bring up its password dialog.
+            personIsAsked = Vault.exists(at: paths.vaultFile) && keys.readingAsksPerson
+            if personIsAsked { configuration.log(Self.keyPromptExplanation) }
+
+            masterKey = try keys.loadOrCreate(vaultExists: Vault.exists(at: paths.vaultFile))
+            vault = try Vault(file: paths.vaultFile, masterKey: masterKey)
+            if !Vault.exists(at: paths.vaultFile) { try vault.save() }
+        }
         let audit = try AuditLog(file: paths.auditLog, headFile: paths.auditHead, masterKey: masterKey)
-        state = VaultState(vault: vault, audit: audit, log: configuration.log)
+        state = VaultState(
+            vault: vault, audit: audit, keys: KeyWatch(provider: keys, key: masterKey, log: configuration.log),
+            log: configuration.log)
+        // Before the first look at the stored key, which would take an
+        // item that is given once only for one that was changed.
+        if personIsAsked { state.settleKey() }
         state.fillInLastUses()
         // Off the caller's thread: it may hold the state's lock, and
         // whoever listens must be free to read the state.
@@ -114,7 +141,47 @@ public final class Daemon: @unchecked Sendable {
         }
     }
 
-    /// Starts serving. Fails if another daemon already serves this vault.
+    /// How often the daemon looks at what it keeps outside its own
+    /// memory, in seconds. Short enough that a vault or a key that was
+    /// taken away is back before a person would quit the app over it,
+    /// long enough that reading the file and asking the keychain is not
+    /// noticed.
+    public static let storageCheckInterval: TimeInterval = 30
+
+    /// True if starting a daemon on this vault now would have macOS ask
+    /// the person for their login password: there is a vault, and its
+    /// key is stored where this program is not given it without asking.
+    /// Found out without asking anybody.
+    ///
+    /// The app asks this before it starts its daemon, so that it can say
+    /// why the dialog is coming before it comes.
+    public static func startAsksForPassword(paths: CredValetPaths, keyProvider: any MasterKeyProvider) -> Bool {
+        guard Vault.exists(at: paths.vaultFile), keyProvider.readingAsksPerson else { return false }
+        return openWithoutAsking(paths: paths, keyProvider: keyProvider) == nil
+    }
+
+    /// Opens the vault with a key this program is given without anybody
+    /// being asked, if one of those opens it.
+    ///
+    /// Whatever goes wrong here is not an answer yet. The start goes on
+    /// to the read that may ask, and says what is wrong from there.
+    private static func openWithoutAsking(
+        paths: CredValetPaths, keyProvider: any MasterKeyProvider
+    ) -> (MasterKey, Vault)? {
+        guard Vault.exists(at: paths.vaultFile) else { return nil }
+        for key in keyProvider.keysWithoutAsking() {
+            if let vault = try? Vault(file: paths.vaultFile, masterKey: key) { return (key, vault) }
+        }
+        return nil
+    }
+
+    /// What a person should know before macOS asks them for their login
+    /// password at a start: why it asks, and when not to answer.
+    public static let keyPromptExplanation =
+        "The vault's key was not stored by this copy of \(Brand.displayName), so macOS is about to ask for your "
+        + "login password. That is normal right after you rebuilt or updated \(Brand.displayName) yourself. "
+        + "Otherwise do not enter your password."
+
     /// What the daemon wants to be able to have open at once.
     static let wantedDescriptors: rlim_t = 4096
 
@@ -136,6 +203,7 @@ public final class Daemon: @unchecked Sendable {
         _ = setrlimit(RLIMIT_NOFILE, &limit)
     }
 
+    /// Starts serving. Fails if another daemon already serves this vault.
     public func start() throws {
         Self.raiseDescriptorLimit()
         lifecycle.lock()
@@ -180,7 +248,23 @@ public final class Daemon: @unchecked Sendable {
                 configuration.log("proxy not started: \(error)")
             }
         }
+        startWatchingStorage()
         configuration.log("serving \(paths.socket.path)")
+    }
+
+    /// Looks at the vault file and the stored key at an interval, for as
+    /// long as the daemon serves.
+    private func startWatchingStorage() {
+        state.resumeWatching()
+        let interval = configuration.storageCheckInterval
+        guard interval > 0 else { return }
+        let timer = DispatchSource.makeTimerSource(queue: storageQueue)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(Int(interval * 100)))
+        // The state and not the daemon: the timer must not be what keeps
+        // a daemon alive, or the place where it ends.
+        timer.setEventHandler { [state] in state.checkStorage() }
+        timer.resume()
+        storageTimer = timer
     }
 
     /// Stops serving.
@@ -204,6 +288,12 @@ public final class Daemon: @unchecked Sendable {
         sshAgent = nil
         proxy?.stop()
         proxy = nil
+        // A look that is under way finishes first. After this nothing is
+        // put back: whoever stopped the daemon may remove its folder.
+        storageTimer?.cancel()
+        storageTimer = nil
+        storageQueue.sync {}
+        state.stopWatching()
         releaseLock()
     }
 

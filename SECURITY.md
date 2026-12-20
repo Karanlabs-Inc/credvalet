@@ -202,9 +202,12 @@ not been proven yet.
   LocalAuthentication. That code was written against the documentation and
   tested with stand-ins that answer in its place. It has not been run with
   a real fingerprint yet.
-- The Keychain access list was written against the documentation. How it
-  behaves, with a build of your own or with a notarized release, has not
-  been verified yet.
+- The Keychain access list was written against the documentation. What
+  the login keychain lets another program do to an item, with and without
+  its dialogs, was measured with throwaway items on macOS 27.2 and can be
+  measured again (`CREDVALET_TEST_REAL_KEYCHAIN=1 swift test --filter
+  RealKeychainTests`). What your answers to its password dialog do to an
+  item, and how a notarized release behaves, has not been verified yet.
 - That a debugger is refused by a build with the hardened runtime is what
   macOS documents. It has not been tried against credvalet.
 
@@ -220,7 +223,15 @@ not been proven yet.
   your Mac only. To macOS every such build is a different program, so the
   keychain asks for your login password after each rebuild. It asks the
   same question when a copy that somebody else changed tries to read the
-  key. Do not answer it unless you have just rebuilt the app yourself.
+  key, and when the item is one that another program put in the key's
+  place. Do not answer it unless you have just rebuilt the app yourself.
+  The app says so in a note of its own before the dialog comes up, and
+  `credvaletd` in its log. If you answer "Allow" and not "Always Allow",
+  credvalet stores the key a second time, in an item the new build made,
+  so that this build does not ask again and can check its key without
+  asking. The older item stays in the keychain: it is not the new
+  build's to remove. One more such item is left by every rebuild that
+  you answer that way.
 - With `--insecure-file-key` any program running as you can read the key.
 - The first start is a moment of trust. If there is no vault yet and a
   master key is already waiting in the keychain, credvalet refuses to start
@@ -232,9 +243,13 @@ not been proven yet.
   yourself and start it once before anything else runs that you do not
   trust.
 - The vault file can be put back as it was at an earlier time by a
-  program running as you, together with the audit log. Records and
-  changes since then are gone, and nothing notices. The secrets in the
-  file stay encrypted to a key the program does not have.
+  program running as you. While credvalet runs, that is noticed and
+  undone: see [The machine](#known-limits). While it does not run there
+  is nothing to compare the file with. An older copy that is put back
+  then, with or without the audit log of its time, is opened at the next
+  start as if it were the latest. Records and changes since then are
+  gone, and nothing notices. The secrets in the file stay encrypted to a
+  key the program does not have.
 
 **Commands started by the daemon**
 
@@ -381,14 +396,82 @@ not been proven yet.
   question appears to be. With the master key in the keychain, a yes there
   is confirmed in the system's dialog, which names the records and not the
   details of the request. Use the app when that matters.
-- An agent running as you can delete or damage the vault file and the
-  audit log, and it can delete the vault's key from the keychain: the
-  keychain asks for your password before it gives the key to another
-  program, and asks nothing before it deletes it. credvalet cannot stop
-  the damage. Nothing is given away by it, but a vault without its key
-  cannot be read by anyone. Keep a backup that has both the vault
-  directory and your login keychain (`~/Library/Keychains`), as a backup
-  of your whole home folder has.
+- An agent running as you can delete or swap the vault file and the
+  audit log, and it can delete the vault's key from the keychain or put
+  an item of its own in its place: the keychain asks for your password
+  before it gives the key to another program, and asks nothing before
+  it lets the item be deleted with `security`. No secret is given away
+  by any of this. It can take your vault away, though, and a vault file
+  and a key swapped as a pair would be a vault that somebody else can
+  read.
+
+  **While credvalet runs, it puts its own back.** The running daemon
+  holds the vault and its key. Every half minute, and before each write
+  of the vault, it checks that the file is the one it wrote last, by its
+  hash, and that the stored key is its own and still given to it without
+  asking. The check never brings up a dialog.
+  - A vault file that is missing or is another file is written again
+    from what the daemon holds. What was found is kept beside it as
+    `vault.credvalet-vault.found-<time>`. Ten such files are kept at
+    most, and credvalet removes none of them: past ten, what is found is
+    written over.
+  - A key that is missing from the keychain is stored again. So is one
+    whose item was changed so that macOS would ask you before giving it
+    to credvalet.
+  - An item that another program put in the key's place is not
+    credvalet's to remove: macOS would ask for your password, and
+    credvalet never has it ask by itself. It stores its key in a second
+    item beside that one and tells you the account of the item to
+    delete in Keychain Access. Once you have, the key goes back to its
+    own place. A key in that place that is not the vault's, and that
+    credvalet would be given, is pointed out at every start for as long
+    as it is there.
+  - With `--insecure-file-key`, `master.keyfile` is put back the same
+    way.
+
+  Each of these writes an entry in the audit log (`vault` or `key`) and
+  a line in the daemon's log, and the app shows a notice in its windows
+  and on its menu bar item: what was changed from outside, when, and
+  that CredValet put its own back. The notice stays until you dismiss
+  it, which takes Touch ID or your password, or until the app quits.
+  The audit entry stays. The audit log itself is not put back. The next
+  point says what is noticed there.
+
+  **While credvalet does not run, none of this is covered.** There is
+  nothing to compare with, and what a program does then is found as it
+  was left. For a vault whose key is in the keychain:
+  - With the vault file gone, or the key gone, credvalet refuses to
+    start and says which of the two is missing. It does not make a new
+    key for an old vault or a new vault for an old key.
+  - With both gone, it starts a new and empty vault, as on its first
+    day.
+  - With both swapped for a pair that the program made, and the item's
+    access list set so that credvalet is given the key, it opens that
+    vault without a question. You see your records gone: an empty
+    vault, or records you did not make. Every key you enter into it can
+    be read by the program that made it.
+  - An older copy of the vault file is opened as if it were the latest.
+
+  So if the vault comes up empty, or without records you know were in
+  it, and you did not empty it: do not enter a key into it. Quit
+  credvalet and restore the vault folder and your login keychain from a
+  backup. If macOS asks for your login password at a start and you have
+  not just rebuilt or updated credvalet, do not enter it.
+
+  A backup has to hold both the vault folder and your login keychain
+  (`~/Library/Keychains`), as a backup of your whole home folder does.
+  One without the other cannot be read by anyone. Quit credvalet before
+  you restore one: a running credvalet takes the restored file for a
+  change from outside and puts its own state back. If that happens,
+  look for the restored file under the name
+  `vault.credvalet-vault.found-<time>`. It is not the vault that is
+  open.
+
+  What the check does not see while credvalet runs: a change that is
+  undone again within the half minute between two looks and before the
+  next write, and, where credvalet keeps its key beside another
+  program's item that it is not given, that item swapped for another it
+  is not given. From there the two look the same.
 - What the audit log notices, and what it does not. An entry that was
   changed or removed, and a log that was cut short, are found by
   `credvalet audit verify`, also when the daemon was started again in

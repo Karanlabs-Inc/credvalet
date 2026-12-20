@@ -24,17 +24,24 @@ final class TestVault: @unchecked Sendable {
     ///     every one of them is refused.
     ///   - present: what the daemon is told when it checks that the
     ///     person is there.
-    init(approver: any Approver = FixedApprover(.none), present: Bool = true) throws {
+    ///   - storageCheckInterval: how often the daemon looks at its file
+    ///     and its key, for a test that cannot wait half a minute.
+    init(
+        approver: any Approver = FixedApprover(.none), present: Bool = true,
+        storageCheckInterval: TimeInterval? = nil
+    ) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
         home = URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = CredValetPaths(home: home)
         presence = ScriptedPresence(always: present)
-        daemon = try Daemon(configuration: DaemonConfiguration(
+        var configuration = DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
             presence: presence,
-            trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: false))
+            trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: false)
+        if let storageCheckInterval { configuration.storageCheckInterval = storageCheckInterval }
+        daemon = try Daemon(configuration: configuration)
         try daemon.start()
     }
 

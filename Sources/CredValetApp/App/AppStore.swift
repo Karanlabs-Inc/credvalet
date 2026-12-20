@@ -52,6 +52,10 @@ final class AppStore {
     /// The names of the records used last, newest first. Read from the
     /// audit log away from the main thread, so a moment behind.
     private(set) var recentlyUsed: [String] = []
+    /// What happened to the vault file or its key from outside while the
+    /// daemon ran, oldest first, until the person puts it away. Every
+    /// window shows it: see `OutsideChangeBanner`.
+    private(set) var outsideChanges: [OutsideChange] = []
     private(set) var flash: Flash?
 
     @ObservationIgnored private(set) var owner: OwnerAccess?
@@ -110,6 +114,8 @@ final class AppStore {
         let duration = owner.grantDuration
         if duration != grantDuration { grantDuration = duration }
         status = owner.status()
+        let outside = owner.outsideChanges()
+        if outside != outsideChanges { outsideChanges = outside }
         refreshGrants()
         refreshRecentlyUsed()
         revision += 1
@@ -255,6 +261,21 @@ final class AppStore {
 
     func setGrantDuration(_ seconds: TimeInterval) async throws {
         try await change { try await $0.setGrantDuration(seconds) }
+    }
+
+    // MARK: Changes from outside
+
+    /// Puts the notice about changes from outside away. The daemon asks
+    /// the person to confirm they are there first: whatever changed the
+    /// file may be able to press a button as well. The audit log keeps
+    /// what happened.
+    func dismissOutsideChanges() async {
+        guard owner != nil else { return }
+        do {
+            try await change { try await $0.dismissOutsideChanges() }
+        } catch {
+            say(.failed, CredValetError.wrap(error).message)
+        }
     }
 
     // MARK: Feedback

@@ -59,13 +59,48 @@ final class AppController {
         }
         let presence = self.presence
         let approver = AppApprover(center: approvals, log: DaemonHost.log)
+        let keys = DaemonHost.keyProvider(for: options, paths: paths)
         Task.detached(priority: .userInitiated) { [weak self] in
+            // A look that asks nobody. If macOS is about to bring up its
+            // password dialog, the app says why first.
+            if Daemon.startAsksForPassword(paths: paths, keyProvider: keys) {
+                guard await self?.explainPasswordDialog() == true else { return }
+            }
             let result = Result {
                 try DaemonHost.start(
                     paths: paths, options: options, approver: approver, presence: presence, log: DaemonHost.log)
             }
             await self?.finishStarting(result, home: paths.home.path)
         }
+    }
+
+    /// Says why macOS is about to ask for the login password, before it
+    /// does, and lets the person quit instead.
+    ///
+    /// The system's dialog names the app and the keychain item and
+    /// nothing else. It looks the same after an update, when it is
+    /// expected, and after another program put an item of its own in the
+    /// key's place, when the password must not be typed. Only the person
+    /// knows whether they have just rebuilt or updated the app, so they
+    /// are told that this is the question.
+    ///
+    /// - Returns: false if the app is quitting instead.
+    private func explainPasswordDialog() -> Bool {
+        guard stopping == nil else { return false }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = KeyPromptNote.title
+        alert.informativeText = Daemon.keyPromptExplanation
+        alert.addButton(withTitle: KeyPromptNote.goOn)
+        alert.addButton(withTitle: KeyPromptNote.quit)
+        alert.window.appearance = appearance.setting.nsAppearance
+        // An app without a Dock icon is not activated by the system.
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn { return true }
+        // The person chose to quit, or the app was told to while the
+        // note was up.
+        if stopping == nil { quit() }
+        return false
     }
 
     private func finishStarting(_ result: Result<Daemon, Error>, home: String) {
@@ -269,6 +304,15 @@ final class AppController {
         }
         if let failureWindow { bringForward(failureWindow) }
     }
+}
+
+/// The words of the note that comes before the system's password dialog.
+/// What it explains is the daemon's own sentence, `Daemon.keyPromptExplanation`,
+/// which `credvaletd` writes to its log at the same moment.
+enum KeyPromptNote {
+    static let title = "macOS is about to ask for your login password"
+    static let goOn = "Continue"
+    static let quit = "Quit \(Brand.displayName)"
 }
 
 /// The main window.

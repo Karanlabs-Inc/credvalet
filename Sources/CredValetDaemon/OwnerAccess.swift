@@ -237,6 +237,38 @@ public struct OwnerAccess: Sendable {
         }
     }
 
+    // MARK: Changes from outside
+
+    /// What happened to the vault file and the stored key while the
+    /// daemon ran, and what the daemon did about it: oldest first, and
+    /// for as long as the person has not dismissed it.
+    public func outsideChanges() -> [OutsideChange] {
+        daemon.state.outsideChanges()
+    }
+
+    /// Takes the notices about changes from outside away.
+    ///
+    /// Waits for the person to confirm that they are there. The notices
+    /// are how a person learns that something tampered with their vault,
+    /// and whatever did that may be able to click a button too. The
+    /// audit log keeps what happened either way.
+    ///
+    /// Only what is on the list now goes. A change that is found while
+    /// the person is at the sensor is one they have not read.
+    public func dismissOutsideChanges() async throws {
+        let shown = Set(daemon.state.outsideChanges().map(\.id))
+        guard !shown.isEmpty else { return }
+        let what = shown.count == 1
+            ? "the notice about a change from outside" : "\(shown.count) notices about changes from outside"
+        try await change { daemon in
+            try daemon.approveChange(
+                requester: Self.requester, operation: "notice", action: "dismiss \(what)", records: [],
+                origin: .owner)
+            daemon.state.dismissOutsideChanges(shown)
+            daemon.recordChange(requester: Self.requester, operation: "notice", records: [], detail: "dismissed \(what)")
+        }
+    }
+
     // MARK: Audit log
 
     /// The latest entries, oldest first.
