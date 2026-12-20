@@ -64,7 +64,8 @@ extension Daemon {
             // yes or at one for the value.
             _ = try Self.promptDetails(planned.details + Self.sourceDetails(request.secrets))
         }
-        var cleanups = try fill(&planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester)
+        var cleanups = try fill(
+            &planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester, operation: "add")
         let typed = request.secrets.filter(\.isTyped)
         if typed.isEmpty || typed.count < request.secrets.count {
             try approveChange(
@@ -72,7 +73,8 @@ extension Daemon {
                 details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref],
                 origin: origin, ownerReason: Self.ownerReason(adding: planned.record), notice: notice)
         }
-        cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester, notice: notice)
+        cleanups += try fill(
+            &planned.record, from: typed, details: planned.details, requester: requester, operation: "add", notice: notice)
         // Neither a yes nor a value comes back from a prompt with a
         // notice, so this is not reached with one. It holds if that ever
         // stops being so.
@@ -342,18 +344,21 @@ extension Daemon {
     /// Obtains the values of the given inputs, seals them into the record
     /// and returns what to run once the record is stored.
     ///
-    /// - Parameter notice: for values a person types: why none will be
-    ///   stored. See `SecretPrompt.notice`.
+    /// - Parameters:
+    ///   - operation: what the values are for, as the audit log names it.
+    ///   - notice: for values a person types: why none will be stored. See
+    ///     `SecretPrompt.notice`.
     private func fill(
         _ record: inout Record, from inputs: [SecretInput], details: [String], requester: Requester,
-        notice: String? = nil
+        operation: String, notice: String? = nil
     ) throws -> [() -> Void] {
         var cleanups: [() -> Void] = []
         for input in inputs {
             let name = input.field ?? record.kind.primarySecretName
             try Field.validateName(name)
             let resolved = try resolve(
-                input, ref: record.ref, field: name, details: details, requester: requester, notice: notice, into: &record)
+                input, ref: record.ref, field: name, details: details, requester: requester, operation: operation,
+                notice: notice, into: &record)
             if record.kind == .sshKey, name == SSHKeys.privateField {
                 try SSHKeys.adopt(resolved.value, into: &record)
             }
@@ -365,9 +370,12 @@ extension Daemon {
     }
 
     /// Obtains the value for a secret input from wherever it is to come.
+    ///
+    /// - Parameter operation: what the value is for, as the audit log
+    ///   names it. A prompt the daemon gave up on is noted there under it.
     private func resolve(
         _ input: SecretInput, ref: Ref, field: String, details: [String], requester: Requester,
-        notice: String? = nil, into record: inout Record
+        operation: String, notice: String? = nil, into record: inout Record
     ) throws -> (value: Data, cleanup: (() -> Void)?) {
         if let value = input.value {
             return (value, nil)
@@ -382,10 +390,20 @@ extension Daemon {
             return (Data(text.trimmingCharacters(in: .newlines).utf8), { Clipboard.clear(ifStillContains: text) })
         case .prompt:
             let prompt = SecretPrompt(requester: requester, ref: ref, field: field, details: details, notice: notice)
-            guard let value = promptForSecret(prompt) else {
+            switch promptForSecret(prompt) {
+            case .value(let value):
+                return (value, nil)
+            case .nothing:
                 throw CredValetError.denied("nobody entered a value")
+            case .refused(let reason):
+                // The person did not decline: the daemon did not ask, or
+                // stopped asking. That is said, and noted like a question
+                // that ended the same way.
+                state.record(AuditEntry(
+                    requester: requester.summary, processID: requester.processID, operation: operation,
+                    records: [ref.path], target: "enter '\(field)' of \(ref)", outcome: .denied, detail: reason))
+                throw CredValetError.denied("not approved: \(reason)")
             }
-            return (value, nil)
         case .generateSSHKey:
             guard field == SSHKeys.privateField else {
                 throw CredValetError.invalid("a generated SSH key goes in the field '\(SSHKeys.privateField)'")
@@ -431,7 +449,9 @@ extension Daemon {
         if origin == .client { _ = try Self.promptDetails(details + Self.sourceDetails([request.secret])) }
         if !request.secret.isTyped {
             // Taken before asking, so it is the value the request was made with.
-            let early = try resolve(request.secret, ref: record.ref, field: name, details: [], requester: requester, into: &record)
+            let early = try resolve(
+                request.secret, ref: record.ref, field: name, details: [], requester: requester, operation: "setSecret",
+                into: &record)
             if record.kind == .sshKey, name == SSHKeys.privateField {
                 try SSHKeys.adopt(early.value, into: &record)
             }
@@ -441,7 +461,9 @@ extension Daemon {
             return try store(
                 early.value, cleanup: early.cleanup, field: name, in: record, expiry: expiry, requester: requester)
         }
-        let typed = try resolve(request.secret, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+        let typed = try resolve(
+            request.secret, ref: record.ref, field: name, details: details, requester: requester, operation: "setSecret",
+            into: &record)
         if record.kind == .sshKey, name == SSHKeys.privateField {
             try SSHKeys.adopt(typed.value, into: &record)
         }
@@ -527,7 +549,7 @@ extension Daemon {
             }
             do {
                 var record = try plan(item, origin: origin)
-                _ = try fill(&record.record, from: item.secrets, details: [], requester: requester)
+                _ = try fill(&record.record, from: item.secrets, details: [], requester: requester, operation: "import")
                 try record.record.validate()
                 planned.append(record)
                 if existing != nil { closed.append(ref) }

@@ -704,12 +704,12 @@ private struct VaultProxyPolicy: ProxyPolicy {
         guard session.bindings.contains(where: { ProxyService.mentions($0.placeholder, in: head) }) else {
             return .forward(head, redact: [])
         }
-        // The rest may wait for a person, which must not hold up one of
-        // the few threads async code shares.
-        return await withCheckedContinuation { continuation in
-            let thread = Thread { continuation.resume(returning: service.evaluate(head, session: session)) }
-            thread.name = "credvalet.proxy.decide"
-            thread.start()
+        // The rest may wait for a person, on a thread of its own. The
+        // proxy cancels this task when the program gives up on its
+        // request, and the wait ends with it.
+        let service = self.service
+        return await ClientLink.onOwnThread(named: "credvalet.proxy.decide") {
+            service.evaluate(head, session: session)
         }
     }
 

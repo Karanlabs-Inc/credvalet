@@ -98,7 +98,9 @@ final class Harness {
     ///   the person is there. Nobody is ever asked for a fingerprint.
     /// - Parameter sshAgent: whether the daemon serves SSH keys.
     /// - Parameter proxy: whether the daemon runs its proxy.
-    init(present: Bool = true, sshAgent: Bool = false, proxy: Bool = false) throws {
+    /// - Parameter custom: an approver of the test's own, in place of
+    ///   `approver`, which is then asked nothing.
+    init(present: Bool = true, sshAgent: Bool = false, proxy: Bool = false, approver custom: (any Approver)? = nil) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
         home = URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
@@ -106,7 +108,7 @@ final class Harness {
         paths = CredValetPaths(home: home)
         presence = RecordingPresence(present: present)
         daemon = try Daemon(configuration: DaemonConfiguration(
-            paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
+            paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: custom ?? approver,
             presence: presence,
             trampolineExecutable: Self.trampoline, enableSSHAgent: sshAgent, enableProxy: proxy))
         try daemon.start()

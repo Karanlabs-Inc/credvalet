@@ -376,7 +376,8 @@ ends every approval with one click.
 of whatever you are doing. It says who is asking, for which record, and
 what they get. Its buttons come on after a moment, so a click or a key
 press meant for another window is not taken as a yes. A yes is confirmed
-with Touch ID or your password.
+with Touch ID or your password. If the program that asked ends or is
+interrupted before you answer, the panel goes away by itself.
 
 **The main window** has five pages: Records, Approvals, Activity, Rules
 and Settings. Records is where you add, look at and change what is in the

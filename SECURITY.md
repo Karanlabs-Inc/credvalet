@@ -363,14 +363,42 @@ not been proven yet.
   screen can see it.
 - The audit log holds no secrets. It does hold record names, hosts, paths
   and command lines, and any program running as you can read the file.
-- A program running as you can get in the daemon's way. It can keep
-  prompts waiting, take the proxy's places for connections for as long as
-  it keeps making new ones, or stop the daemon, which the system then
-  starts again. None of this gives a secret away, and none of it leaves
-  the daemon unable to write its log: the proxy holds a limited number of
-  connections and closes one that sends no request within half a minute,
-  descriptors sent to the daemon's sockets are closed, and requests made
-  at the same moment do not all fit under a rate limit.
+- A program running as you can get in the daemon's way. It can ask for
+  more than you care to answer, take the proxy's places for connections
+  for as long as it keeps making new ones, or stop the daemon, which the
+  system then starts again. None of this gives a secret away, and none of
+  it leaves the daemon unable to write its log: the proxy holds a limited
+  number of connections and closes one that sends no request within half a
+  minute, descriptors sent to the daemon's sockets are closed, and requests
+  made at the same moment do not all fit under a rate limit.
+- A request that waits for you does not outlive the program that made it.
+  When that program closes its connection (it ended, was killed, or was
+  interrupted), the daemon takes the request back within about a second:
+  the panel goes away and the next request is shown, a question on
+  `credvaletd`'s terminal gives the terminal up, the system's Touch ID
+  dialog is taken down, and the audit log gets a line that says denied,
+  "the requester went away". An answer you give a moment too late approves
+  and stores nothing. The same holds for a signature asked through the SSH
+  agent and for a request that waits in the proxy, when the program closes
+  its connection there. One requester can have 16 requests waiting for you
+  at once, and a further one is refused right away without being shown.
+  What this does not cover:
+  - A program that stays connected can keep asking. It gets a new prompt
+    in front of you every time you answer one, and nothing counts how
+    often it has asked. Each refusal is in the audit log.
+  - The 16 are counted per requester, told apart the way approvals are: by
+    the agent or shell the request comes from. A program that hides where
+    it comes from, or starts from several shells, gets a count for each.
+    What bounds those together is the number of connections the daemon
+    takes at once, 128.
+  - The daemon notices a connection that was closed, not a program that
+    lost interest. One that is stopped, hangs, or is left running by an
+    agent that gave up on it keeps its prompt until you answer or five
+    minutes pass. A program that only stopped sending is still taken to be
+    listening.
+  - Once you have said yes, the work is done even if the program leaves
+    while it is under way: a request that was sent is sent. A command
+    started with `credvalet run` is ended when its client goes, as before.
 - A name that is closed to agents is kept from a client as far as the
   daemon's answers go, and no further. A client that asks to add a record
   under such a name, to import one, or to give a record that name gets

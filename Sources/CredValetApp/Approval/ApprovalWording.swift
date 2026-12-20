@@ -13,6 +13,9 @@ enum ApprovalWording {
     static let declined = "declined"
     static let unanswered = "nobody answered the approval request"
     static let quitting = "\(Brand.displayName) was quit before the request was answered"
+    /// For a request the daemon took back. Nobody waits for this answer:
+    /// the daemon has given its own, and logged why.
+    static let withdrawn = "the request was withdrawn"
 
     /// Whether the daemon recognized the program as an agent.
     static func requesterKind(_ requester: Requester) -> String {

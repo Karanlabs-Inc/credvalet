@@ -37,7 +37,11 @@ final class Connection {
             // Under way until the reply is written. `Daemon.stop` can
             // wait for that.
             daemon.requestsUnderWay.enter()
-            let keepOpen = handle(frame.payload, descriptors: frame.descriptors)
+            // Whatever waits for a person on this thread can see whether
+            // this client is still there, and stops waiting if it is not.
+            let keepOpen = ClientLink.$current.withValue(ClientLink(socket: descriptor)) {
+                handle(frame.payload, descriptors: frame.descriptors)
+            }
             daemon.requestsUnderWay.leave()
             if !keepOpen { return }
         }

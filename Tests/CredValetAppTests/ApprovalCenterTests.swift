@@ -633,6 +633,154 @@ final class ApprovalCenterTests: XCTestCase {
         presence.release()
     }
 
+    // MARK: A request the daemon takes back
+
+    // The daemon stops waiting when the client that asked has gone, and
+    // cancels the task the request was put in. The request then leaves
+    // the queue as if it had never been asked.
+
+    /// Asks the center in a task that the test can cancel, as the daemon
+    /// does with a request it takes back.
+    private func asking(
+        _ center: ApprovalCenter, _ request: ApprovalRequest
+    ) -> (task: Task<Void, Never>, answer: Box<ApprovalDecision>) {
+        let answer = Box<ApprovalDecision>()
+        return (Task { answer.set(await center.decide(request)) }, answer)
+    }
+
+    func testARequestThatIsTakenBackLeavesTheScreenAndTheNextOneIsShown() async {
+        let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
+        let first = asking(center, makeRequest("first"))
+        await eventually { center.current != nil }
+        let second = ask(center, makeRequest("second"))
+        await eventually { center.waitingCount == 1 }
+        var changes = 0
+        center.onChange = { changes += 1 }
+
+        first.task.cancel()
+
+        await eventually("the next request is shown") { self.current(center)?.action == "second" }
+        XCTAssertEqual(center.waitingCount, 0)
+        XCTAssertEqual(center.stage, .asking)
+        XCTAssertEqual(changes, 1, "the panel is told, once")
+        await assertAnswer(first.answer, .denied(reason: "the request was withdrawn"))
+        await assertUnanswered(second, "taking one request back answers no other")
+
+        center.allowShown(remember: false)
+        await assertAnswer(second, .approved(remember: false))
+        XCTAssertNil(center.current)
+    }
+
+    func testARequestThatIsTakenBackWhileItWaitsIsNeverShown() async {
+        let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
+        let first = ask(center, makeRequest("first"))
+        await eventually { center.current != nil }
+        let second = asking(center, makeRequest("second"))
+        await eventually { center.waitingCount == 1 }
+        let third = ask(center, makeRequest("third"))
+        await eventually { center.waitingCount == 2 }
+
+        second.task.cancel()
+
+        await eventually("it leaves the queue") { center.waitingCount == 1 }
+        XCTAssertEqual(current(center)?.action, "first", "the request on screen stays where it is")
+        await assertAnswer(second.answer, .denied(reason: "the request was withdrawn"))
+        await assertUnanswered(first)
+
+        center.denyShown()
+        await assertAnswer(first, .denied(reason: "declined"))
+        XCTAssertEqual(current(center)?.action, "third", "the one that was taken back is skipped")
+        center.denyShown()
+        await assertAnswer(third, .denied(reason: "declined"))
+    }
+
+    func testARequestThatIsTakenBackBeforeItIsShownNeverAppears() async {
+        let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
+        var changes = 0
+        center.onChange = { changes += 1 }
+
+        // Cancelled before it has run at all.
+        let gone = asking(center, makeRequest("gone"))
+        gone.task.cancel()
+
+        await assertAnswer(gone.answer, .denied(reason: "the request was withdrawn"))
+        XCTAssertNil(center.current)
+        XCTAssertEqual(center.waitingCount, 0)
+        XCTAssertEqual(changes, 0, "the panel had nothing to show")
+
+        // The center is as it was: the next request is asked as usual.
+        let next = ask(center, makeRequest("next"))
+        await eventually { center.current != nil }
+        center.allowShown(remember: false)
+        await assertAnswer(next, .approved(remember: false))
+    }
+
+    func testTakingARequestBackWhileTheSystemAsksTakesItsDialogDownAndALateConfirmationApprovesNothing() async {
+        let presence = ScriptedPresence(holding: true)
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let first = asking(center, makeRequest("first"))
+        await eventually { center.current != nil }
+        let second = ask(center, makeRequest("second"))
+        await eventually { center.waitingCount == 1 }
+
+        // The person said yes, and the system asks for a fingerprint.
+        center.allowShown(remember: true)
+        await eventually { presence.reasons.count == 1 }
+        XCTAssertEqual(center.stage, .confirming)
+
+        first.task.cancel()
+
+        await eventually("the next request is shown") { self.current(center)?.action == "second" }
+        XCTAssertEqual(center.stage, .asking)
+        XCTAssertEqual(presence.cancellations, 1, "the system's dialog is taken down")
+        await assertAnswer(first.answer, .denied(reason: "the request was withdrawn"))
+
+        // The fingerprint arrives all the same, with the second request
+        // on screen.
+        presence.release()
+        await settle()
+        await assertAnswer(first.answer, .denied(reason: "the request was withdrawn"), "a late confirmation approves nothing")
+        await assertUnanswered(second, "and it does not approve the request that came next")
+        XCTAssertEqual(current(center)?.action, "second")
+
+        center.allowShown(remember: false)
+        await assertAnswer(second, .approved(remember: false))
+        XCTAssertEqual(presence.reasons.count, 2, "the second request had a check of its own")
+    }
+
+    func testAPromptThatIsTakenBackStoresNothing() async throws {
+        let presence = ScriptedPresence(holding: true)
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let handedOver = Lines()
+
+        // Taken back while the person looks at it.
+        let shown = Box<Data?>()
+        let showing = Task { shown.set(await center.promptForSecret(try self.makePrompt("myapp/first"))) }
+        await eventually { center.current != nil }
+        let waiting = Box<Data?>()
+        let typing = Task { waiting.set(await center.promptForSecret(try self.makePrompt("myapp/second"))) }
+        await eventually { center.waitingCount == 1 }
+
+        showing.cancel()
+        await assertAnswer(shown, nil, "answered, with nothing")
+        await eventually("the next prompt is shown") { center.current?.requester != nil && center.waitingCount == 0 }
+        guard case .secret(let next) = center.current?.content else { return XCTFail("the next prompt should be on screen") }
+        XCTAssertEqual(next.ref.path, "myapp/second")
+
+        // Taken back after a value was entered, while the system asks.
+        center.submitShown(Data(TestVault.madeUpSecret().utf8)) { handedOver.add("handed over") }
+        await eventually { presence.reasons.count == 1 }
+        typing.cancel()
+        await assertAnswer(waiting, nil, "answered, with nothing")
+        XCTAssertNil(center.current)
+        XCTAssertEqual(presence.cancellations, 1, "the system's dialog is taken down")
+
+        presence.release()
+        await settle()
+        XCTAssertEqual(handedOver.all, [], "the clipboard is left alone when nothing was stored")
+        XCTAssertNil(center.current)
+    }
+
     // MARK: Quitting
 
     func testShuttingDownRefusesWhatWaitsAndWhatComesLater() async throws {

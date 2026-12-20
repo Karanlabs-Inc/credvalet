@@ -228,6 +228,88 @@ final class AppApproverTests: XCTestCase {
         XCTAssertTrue(vault.owner.records().isEmpty)
     }
 
+    // MARK: A client that goes away
+
+    /// Sends one request and hands back the connection without waiting
+    /// for the answer, the way a program does that is killed in the
+    /// meantime.
+    private func send<Op: Request>(_ operation: Op, to vault: TestVault) throws -> Int32 {
+        let connection = try UnixSocket.connect(to: vault.paths.socket.path)
+        try Wire.send(try CredValetJSON.encode(RequestEnvelope(operation)), on: connection)
+        return connection
+    }
+
+    func testThePanelDoesNotStayForAClientThatWentAway() async throws {
+        let presence = ScriptedPresence(holding: true)
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        let log = Lines()
+        let vault = try TestVault(approver: AppApprover(center: center, log: { log.add($0) }))
+        defer { vault.stop() }
+
+        let gone = try send(
+            Add(record: RecordDraft(ref: try Ref("myapp/gone")), secrets: [SecretInput(value: Data(TestVault.madeUpSecret().utf8))]),
+            to: vault)
+        await eventually("the request reaches the panel") { center.current != nil }
+        XCTAssertEqual(decision(center)?.records.map(\.path), ["myapp/gone"])
+        let staying = addStripe(vault)
+        await eventually("the second request waits behind it") { center.waitingCount == 1 }
+
+        // The person says yes, and the system asks for a fingerprint. In
+        // that moment the program that asked is killed.
+        center.allowShown(remember: false)
+        await eventually { presence.reasons.count == 1 }
+        close(gone)
+
+        await eventually("the next request is shown", timeout: 3) {
+            self.decision(center)?.records.map(\.path) == ["myapp/stripe"]
+        }
+        XCTAssertEqual(center.waitingCount, 0)
+        XCTAssertEqual(center.stage, .asking)
+        XCTAssertEqual(presence.cancellations, 1, "the system's dialog is taken down")
+        await eventually("the app's log says so") { log.all.contains { $0.hasPrefix("approval withdrawn: change by ") } }
+        XCTAssertTrue(log.all.contains { $0.hasPrefix("approval withdrawn: ") && $0.hasSuffix(" for myapp/gone") }, "\(log.all)")
+        XCTAssertFalse(log.all.contains { $0.hasPrefix("approval answered: ") }, "\(log.all)")
+
+        // The fingerprint arrives all the same. It stores nothing.
+        presence.release()
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(vault.owner.records().isEmpty, "a record was added for a client that had gone")
+        XCTAssertEqual(decision(center)?.records.map(\.path), ["myapp/stripe"], "and the next request was not answered by it")
+
+        // The client that stayed is asked and answered as ever.
+        center.allowShown(remember: false)
+        let record = try await staying.value
+        XCTAssertEqual(record.ref.path, "myapp/stripe")
+        XCTAssertEqual(vault.owner.records().map(\.ref.path), ["myapp/stripe"])
+        XCTAssertNil(center.current)
+
+        let refused = vault.owner.auditEntries(limit: 50).filter { $0.outcome == .denied }
+        XCTAssertEqual(refused.map(\.operation), ["add"])
+        XCTAssertEqual(refused.first?.records, ["myapp/gone"])
+        XCTAssertEqual(refused.first?.detail, "the requester went away")
+    }
+
+    func testAPromptForAValueDoesNotStayForAClientThatWentAway() async throws {
+        let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
+        let log = Lines()
+        let vault = try TestVault(approver: AppApprover(center: center, log: { log.add($0) }))
+        defer { vault.stop() }
+
+        let gone = try send(
+            Add(record: RecordDraft(ref: try Ref("myapp/gone")), secrets: [SecretInput(source: .prompt)]), to: vault)
+        await eventually("the prompt reaches the panel") { center.current != nil }
+        guard case .secret = center.current?.content else { return XCTFail("a prompt for a value should be on screen") }
+
+        close(gone)
+
+        await eventually("the prompt is taken down", timeout: 3) { center.current == nil }
+        await eventually("the app's log says so") { log.all.contains { $0.hasPrefix("value prompt withdrawn: ") } }
+        XCTAssertFalse(log.all.contains { $0.hasPrefix("value entered") || $0.hasPrefix("value not entered") }, "\(log.all)")
+        XCTAssertTrue(vault.owner.records().isEmpty)
+        let refused = vault.owner.auditEntries(limit: 50).filter { $0.outcome == .denied }
+        XCTAssertEqual(refused.map(\.detail), ["the requester went away"])
+    }
+
     // MARK: Using a secret
 
     func testAllowingARunForAWhileLeavesAnApprovalInEffect() async throws {

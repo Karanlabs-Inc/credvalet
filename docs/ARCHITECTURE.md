@@ -234,6 +234,33 @@ up to the person. An approver shows the notice and offers no yes, and
 `Daemon.ask` turns a yes that comes anyway into the refusal a person's no
 gets.
 
+A request that waits for a person is **taken back** when the client it
+was made for goes away. The thread that serves a request carries a
+`ClientLink` (a task-local value, set in `Connection.serve`), and
+`Daemon.ask` and `Daemon.promptForSecret` look at it four times a second
+while they wait. On the daemon's own socket the link asks the system
+whether the other end has hung up, without reading from it. The SSH agent
+and the proxy watch their connections themselves and cancel the task of a
+request whose program has left, which marks the link
+(`ClientLink.onOwnThread`). The daemon then cancels the task the approver
+runs in and answers the request itself: denied, "the requester went away",
+which the callers write to the audit log like any refusal. A yes that
+arrives when the client has just gone is dropped the same way.
+
+Cancelling its task is how every approver is told. The app's
+`ApprovalCenter` takes the request off the screen or out of the queue and
+cancels a presence check that is under way; `TerminalApprover` reads its
+terminal without blocking, sees the cancellation within 50 ms, prints that
+the question was withdrawn and moves on; `PresenceBackedApprover` asks for
+no fingerprint after that, and `DevicePresence` takes the system's dialog
+down. A request that nobody answered in five minutes is taken off the
+screen the same way.
+
+One requester (`Requester.scope`) may have
+`Daemon.maximumWaitingPerRequester` requests waiting for a person, 16. A
+further one is refused without being shown. Approvers that answer by
+themselves (`Approver.answersByItself`, the fixed ones) are not counted.
+
 ### The guard
 
 A click can be produced by a program, and so can a line typed into a
