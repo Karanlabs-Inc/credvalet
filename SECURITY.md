@@ -196,20 +196,27 @@ and it is a program somebody else wrote.
 These are the places where credvalet is weaker than it looks, or where it has
 not been proven yet.
 
-**Not yet proven on a real Mac**
+**Measured on a real Mac, and what has not been**
 
-- Touch ID and the password dialog are asked for through the system's
-  LocalAuthentication. That code was written against the documentation and
-  tested with stand-ins that answer in its place. It has not been run with
-  a real fingerprint yet.
-- The Keychain access list was written against the documentation. What
-  the login keychain lets another program do to an item, with and without
-  its dialogs, was measured with throwaway items on macOS 27.2 and can be
+The tests answer in the place of Touch ID and the keychain. What follows
+was tried by hand on one Mac with macOS 27.2, against a build made with
+`scripts/bundle-app.sh`, on 2026-12-20.
+
+- Touch ID is asked for through the system's LocalAuthentication. With a
+  real fingerprint: a value typed for a new record, and an approval of a
+  command, went through only after the system log showed the finger
+  matched. The system's dialog cancelled: nothing was approved, the
+  request stayed open, and denying it gave the command "not approved:
+  declined". Not tried: the password in place of the finger, an Apple
+  Watch, and a Mac without Touch ID.
+- What the login keychain lets another program do to an item, with and
+  without its dialogs, was measured with throwaway items and can be
   measured again (`CREDVALET_TEST_REAL_KEYCHAIN=1 swift test --filter
   RealKeychainTests`). What your answers to its password dialog do to an
   item, and how a notarized release behaves, has not been verified yet.
-- That a debugger is refused by a build with the hardened runtime is what
-  macOS documents. It has not been tried against credvalet.
+- A debugger is refused by a build with the hardened runtime: `lldb -p`
+  on the running app answered "Not allowed to attach to process". A build
+  made with `swift build` has no such protection, see below.
 
 **Builds and the master key**
 
