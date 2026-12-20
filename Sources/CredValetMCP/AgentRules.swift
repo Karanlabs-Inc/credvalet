@@ -51,19 +51,119 @@ enum InstructionBlock {
     /// The last line of the block.
     static let end = "<!-- \(Brand.cli):end -->"
 
-    struct Damaged: Error, Equatable {}
+    /// The markers in a file do not say, beyond doubt, where the block
+    /// is. Nothing is changed then: guessing could cut out somebody's
+    /// own words.
+    enum Damaged: Error, Equatable {
+        /// A block begins and does not end.
+        case noEnd
+        /// The line that ends a block, with none that begins one.
+        case noStart
+        /// More than one line that begins a block, or that ends one.
+        case several
+        /// The line that ends the block stands before the one that begins it.
+        case outOfOrder
+        /// A code block is opened and never closed, so the rest of the
+        /// file is code, and what looks like a marker in it may be a
+        /// quotation.
+        case openCodeBlock
+
+        /// What is wrong, and what the person can do about it, to
+        /// follow the name of the file.
+        var description: String {
+            let cli = Brand.cli
+            switch self {
+            case .noEnd:
+                return "has the start of \(cli)'s passage but not its end. Remove that line, then run setup again."
+            case .noStart:
+                return "has the end of \(cli)'s passage (`\(InstructionBlock.end)`) but not its start. Remove that line, then run setup again."
+            case .several:
+                return "has more than one start or end of \(cli)'s passage, and \(cli) cannot tell which belong together. "
+                    + "Take out all of them but one passage, then run setup again."
+            case .outOfOrder:
+                return "has the end of \(cli)'s passage before its start. Remove both lines, then run setup again."
+            case .openCodeBlock:
+                return "has a code block that is opened (``` or ~~~) and never closed, so \(cli) cannot tell what in it is text. "
+                    + "Close it, then run setup again."
+            }
+        }
+    }
+
+    /// Whether a line, without the white space around it, is the first
+    /// line of a block: one comment that begins the way setup writes it,
+    /// and nothing else. The words after the colon may be those of an
+    /// older version.
+    static func isStart(_ content: String) -> Bool {
+        guard content.hasPrefix(opening), content.hasSuffix("-->") else { return false }
+        let middle = content.dropFirst(opening.count).dropLast(3)
+        guard middle.first == ":" || middle.first == " " else { return false }
+        return !middle.contains("-->") && !middle.contains("<!--")
+    }
 
     /// The lines of the block in `lines`, markers included.
     ///
-    /// - Throws: `Damaged` if a block begins and does not end. Guessing
-    ///   where it was meant to end could cut out somebody's own words.
-    private static func range(in lines: [String]) throws -> Range<Int>? {
-        func content(_ line: String) -> String {
-            line.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// A marker is a line that holds the marker and nothing else, outside
+    /// of fenced code blocks. A file that explains these markers, or
+    /// shows an example of the block, quotes them in such a code block
+    /// or in the middle of a sentence, and those are not markers.
+    ///
+    /// - Parameter adding: whether the block is to be written. A file can
+    ///   be one that nothing can be taken out of and that still cannot
+    ///   be added to.
+    /// - Throws: `Damaged` if the markers do not make exactly one block.
+    private static func range(in lines: [String], adding: Bool) throws -> Range<Int>? {
+        var starts: [Int] = []
+        var ends: [Int] = []
+        /// The code block that is open: what its fence is made of, and
+        /// how many of them.
+        var fence: (mark: Character, length: Int)?
+        /// Lines that would be markers, in the code block that is open.
+        var quoted = 0
+
+        for (index, line) in lines.enumerated() {
+            let content = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mark = content.first.flatMap { $0 == "`" || $0 == "~" ? $0 : nil }
+            let length = mark.map { mark in content.prefix(while: { $0 == mark }).count } ?? 0
+            let rest = content.dropFirst(length)
+
+            if let open = fence {
+                // Closed by a fence of the same kind, at least as long, with nothing after it.
+                if mark == open.mark, length >= open.length, rest.allSatisfy(\.isWhitespace) {
+                    fence = nil
+                    quoted = 0
+                } else if isStart(content) || content == end {
+                    quoted += 1
+                }
+                continue
+            }
+            // Three or more open a code block. After backticks, what the
+            // block is called may not have a backtick in it: such a line
+            // is text with code in it.
+            if let mark, length >= 3, !(mark == "`" && rest.contains("`")) {
+                fence = (mark, length)
+                continue
+            }
+            if isStart(content) { starts.append(index) }
+            if content == end { ends.append(index) }
         }
-        guard let first = lines.firstIndex(where: { content($0).hasPrefix(opening) }) else { return nil }
-        guard let last = lines[first...].firstIndex(where: { content($0) == end }) else { throw Damaged() }
-        return first..<(last + 1)
+
+        if fence != nil {
+            // The rest of the file is code. A marker in there may be one,
+            // from before the code block lost its end, or a quotation.
+            if quoted > 0 { throw Damaged.openCodeBlock }
+            // And a block written at the end would be code as well.
+            if adding, starts.isEmpty, ends.isEmpty { throw Damaged.openCodeBlock }
+        }
+        guard !starts.isEmpty else {
+            // An end with no start is somebody's own line, and nothing to
+            // take out. A block written after it would make it one end too many.
+            if adding, !ends.isEmpty { throw Damaged.noStart }
+            return nil
+        }
+        guard starts.count == 1, ends.count <= 1 else { throw Damaged.several }
+        guard let last = ends.first else { throw Damaged.noEnd }
+        guard starts[0] < last else { throw Damaged.outOfOrder }
+        return starts[0]..<(last + 1)
     }
 
     /// The lines of a text. In a file written on Windows each one still
@@ -76,10 +176,13 @@ enum InstructionBlock {
 
     /// The text with `block` in it: in place of the block that is there,
     /// or at the end. Nil if the text has exactly this block already.
+    ///
+    /// - Throws: `Damaged` if the text does not say beyond doubt where
+    ///   its block is, or cannot take one.
     static func install(_ block: String, in text: String?) throws -> String? {
         guard let text, text.contains(where: { !$0.isWhitespace }) else { return block + "\n" }
         var lines = lines(of: text)
-        if let range = try range(in: lines) {
+        if let range = try range(in: lines, adding: true) {
             let current = lines[range].joined(separator: "\n")
             if current.replacingOccurrences(of: "\r", with: "") == block { return nil }
             // The new lines end the way the old ones did.
@@ -100,9 +203,12 @@ enum InstructionBlock {
 
     /// The text without the block, or nil if there is none in it. The
     /// empty line that set the block apart goes with it.
+    ///
+    /// - Throws: `Damaged` if the text does not say beyond doubt where
+    ///   its block is.
     static func remove(from text: String) throws -> String? {
         var lines = lines(of: text)
-        guard var range = try range(in: lines) else { return nil }
+        guard var range = try range(in: lines, adding: false) else { return nil }
         func isBlank(_ index: Int) -> Bool {
             lines.indices.contains(index) && lines[index].allSatisfy(\.isWhitespace)
         }

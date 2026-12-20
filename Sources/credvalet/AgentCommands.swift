@@ -43,7 +43,7 @@ struct SetupCommand: ParsableCommand {
     @Option(name: .customLong("skip"), help: "Leave a part out: \(AgentSetup.Part.choices). Repeat for several.")
     var skipped: [AgentSetup.Part] = []
 
-    @Option(help: "The \(Brand.cli) command the agents should run, if not this one.")
+    @Option(help: "The \(Brand.cli) command the agents should run, if not this one. A full path.")
     var command: String?
 
     func run() throws {
@@ -103,10 +103,28 @@ struct SetupCommand: ParsableCommand {
     /// programs and the \(Brand.cli) command they are told to run.
     static func environment(command: String?) throws -> AgentSetup.Environment {
         let variables = ProcessInfo.processInfo.environment
-        let own = absolute(command ?? invokedCommand(path: variables["PATH"]))
-        if command != nil, !FileManager.default.isExecutableFile(atPath: own) {
-            warn("\(Brand.cli): \(own) is not a program that can be run")
-            throw ExitCode(64)
+        let own: String
+        if let command {
+            let given = (command as NSString).expandingTildeInPath
+            // Not read against the current folder: what the agents are
+            // told to run must be the same program wherever they run it.
+            guard given.hasPrefix("/") else {
+                warn("\(Brand.cli): --command takes a full path, one that starts with /. '\(Printable.clean(command, limit: 200))' is not one.")
+                throw ExitCode(64)
+            }
+            own = absolute(given)
+            guard isProgram(own) else {
+                warn("\(Brand.cli): \(Printable.clean(own, limit: 200)) is not a program that can be run")
+                throw ExitCode(64)
+            }
+        } else {
+            let found = ownCommand(
+                invoked: CommandLine.arguments.first ?? Brand.cli, searchPath: variables["PATH"], running: runningProgram())
+            guard let found else {
+                warn("\(Brand.cli): cannot tell where this program is. Say it: \(Brand.cli) setup --command /full/path/to/\(Brand.cli)")
+                throw ExitCode(64)
+            }
+            own = found
         }
         // Agents find their files through HOME, so setup does too.
         let home = variables["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
@@ -135,13 +153,56 @@ struct SetupCommand: ParsableCommand {
 
     // MARK: The machine
 
-    /// The path this command was started by, kept as it was typed: a link
-    /// such as /opt/homebrew/bin/credvalet stays right when what it points at
-    /// moves with the next version.
-    static func invokedCommand(path: String?) -> String {
-        let invoked = CommandLine.arguments.first ?? Brand.cli
-        if invoked.contains("/") { return invoked }
-        return locate(invoked, path: path) ?? Bundle.main.executablePath ?? invoked
+    /// The command the agents are told to run: this program.
+    ///
+    /// Which program this is, the system says (`running`). The name it
+    /// was started by is only what the caller claims: a program can be
+    /// started under any name, and the first `credvalet` on the path may
+    /// be another one. Taken at its word, setup would write that other
+    /// program into every agent's settings, to be run at each prompt.
+    ///
+    /// The name it was started by is still the better one to write down,
+    /// if it leads here: a link such as /opt/homebrew/bin/credvalet stays
+    /// right when what it points at moves with the next version. So it is
+    /// used when following it ends at this program, and at no other time.
+    ///
+    /// - Parameter invoked: the name this program was started by.
+    /// - Parameter running: the full path of this program with every
+    ///   link followed, or nil if the system cannot say.
+    /// - Returns: a full path to a program that can be run, or nil.
+    static func ownCommand(invoked: String, searchPath: String?, running: String?) -> String? {
+        let named = invoked.contains("/") ? absolute(invoked) : locate(invoked, path: searchPath)
+        guard let running else {
+            // Nothing to hold the name against. Never seen on macOS.
+            return named.flatMap { isProgram($0) ? $0 : nil }
+        }
+        if let named, isProgram(named), realPath(named) == running { return named }
+        return isProgram(running) ? running : nil
+    }
+
+    /// The full path of the program that is running, with every link
+    /// followed, as the system has it. Not what the caller put first
+    /// among the arguments.
+    static func runningProgram() -> String? {
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        var buffer = [CChar](repeating: 0, count: Int(size) + 1)
+        guard _NSGetExecutablePath(&buffer, &size) == 0 else { return nil }
+        return realPath(String(cString: buffer))
+    }
+
+    /// A path with every link in it followed. Nil if it leads nowhere.
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// Whether a path is a full one and leads to a file that can be run.
+    static func isProgram(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue && FileManager.default.isExecutableFile(atPath: path)
     }
 
     /// A path made absolute by reading it, without asking the file system

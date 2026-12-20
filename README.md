@@ -125,13 +125,16 @@ export CREDVALET_HOME="$(mktemp -d /tmp/credvalet-try-XXXXXX)"
 ```
 
 In a second terminal, with the same `CREDVALET_HOME`, add a key. `credvalet` here is
-`.build/release/credvalet`, or the link you made. You are asked to type the
-value, and it does not appear on the screen. Type anything. Then say yes
-in the first terminal, which asks whether the record may be added:
+`.build/release/credvalet`, or the link you made. You are asked to type or
+paste the value, and it does not appear on the screen. Type anything and
+press Enter. Then say yes in the first terminal, which asks whether the
+record may be added. Since you could not see what you typed, you are told
+how long the stored value is:
 
 ```console
 $ credvalet add demo/httpbin --host https://httpbin.org --auth bearer
-Value for demo/httpbin (hidden):
+Value for demo/httpbin (hidden, paste or type, then Enter):
+Stored a value of 8 characters.
 Added credvalet://demo/httpbin
 ref        credvalet://demo/httpbin
 kind       api-key
@@ -226,6 +229,9 @@ Claude Code
 
 Nothing was changed. Run it without --print to do this.
 ```
+
+Only what changes is shown. What is in your files already is not repeated:
+where a change touches part of a line, `…` stands for the rest of that line.
 
 A file credvalet changes is copied first, into `backups` in the vault folder,
 and changed in one place only. A file credvalet cannot read with certainty is
@@ -406,11 +412,11 @@ credvalet add myapp/resend --ask         # credvalet asks you to type it
 
 ```console
 $ credvalet import .env.local
-Left in the file (not credentials): PORT
-Wrote /Users/sam/Projects/shop/.credvalet.env. Run commands with `credvalet run -- <command>`.
-The values are still in .env.local. Remove them from the file once the vault copy works for you.
 added     credvalet://shop/openai
 added     credvalet://shop/database-url
+Left in the file (not credentials): PORT
+Wrote /Users/sam/Projects/shop/.credvalet.env. Run commands with `credvalet run -- <command>`.
+The values are still in .env.local. Once the vault copy works for you, remove these from the file: OPENAI_API_KEY, DATABASE_URL
 ```
 
 `.credvalet.env` maps each variable to its record. It holds no secrets and can
@@ -423,6 +429,12 @@ DATABASE_URL=credvalet://shop/database-url
 
 With it in place, `credvalet run -- npm run dev` gives the program what it
 needs. `credvalet import --dry-run` shows what would happen first.
+
+Only variables whose value was stored get a line. A `.credvalet.env` that is
+there already keeps every line and comment it has, and new lines go at
+its end. A record that already exists is left as it is and its variable
+is not added: the vault may hold another value than the file. credvalet says
+which those are, and `--overwrite` replaces them.
 
 ### Find things
 
@@ -508,6 +520,13 @@ credvalet run --with myapp/stripe -- npm run sync
 credvalet run -e DATABASE_URL=credvalet://myapp/db -- psql
 credvalet run -- npm start                    # uses .credvalet.env
 ```
+
+`.credvalet.env` is looked for in the current folder and the ones above it, up
+to your home directory. It is used only if the file is yours and nobody
+else can write to it or to its folder, and credvalet says so when it uses one
+from a folder further up or passes one over. A line of plain text in it
+may not set a variable that makes programs load code, such as `PATH` or
+`NODE_OPTIONS`: credvalet then runs nothing and names the line.
 
 When a record says which hosts its secret belongs to, the program gets a
 placeholder and its requests go through credvalet's proxy. This works with
@@ -659,7 +678,7 @@ A use that cannot be written to the log does not happen.
 | `credvalet services` | The services credvalet knows how to authenticate to |
 | `credvalet review` | The keys to replace or delete: expired, expiring, or left unused |
 | `credvalet test` | Ask a service whether a key still works, and what it may do |
-| `credvalet add`, `credvalet set`, `credvalet edit`, `credvalet rm` | Change the vault. Each needs a person. |
+| `credvalet add`, `credvalet set` (also `credvalet rotate`), `credvalet edit`, `credvalet rm` | Change the vault. Each needs a person. |
 | `credvalet import` | Move the secrets of a `.env` file into the vault |
 | `credvalet http` | Make a request with a record's credential |
 | `credvalet run` | Run a command with secrets from the vault |

@@ -1,4 +1,5 @@
 import ArgumentParser
+import CryptoKit
 import Foundation
 import CredValetCore
 
@@ -17,6 +18,12 @@ struct RunCommand: ParsableCommand {
 
             Variables come from, in order: environment variables whose value is a \
             credvalet:// reference, the nearest \(Manifest.fileName), --with, and --env.
+
+            A \(Manifest.fileName) is looked for in this folder and the ones above it, up \
+            to your home directory. It is used only if the file is yours and nobody \
+            else can write to it or to its folder. One that is found further up is \
+            named on standard error. A manifest may not set a variable that makes \
+            programs load code, such as PATH or NODE_OPTIONS, to plain text.
 
             When a record says which hosts its secret belongs to, the command gets a \
             placeholder and its requests go through a local proxy that puts the real \
@@ -65,19 +72,10 @@ struct RunCommand: ParsableCommand {
                 if let pointer = try? SecretPointer(value) { bound[name] = pointer }
             }
             let directory = FileManager.default.currentDirectoryPath
-            if !noManifest {
-                let location = manifest.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-                    ?? Manifest.locate(from: URL(fileURLWithPath: directory))
-                if let location {
-                    guard let text = try? String(contentsOf: location, encoding: .utf8) else {
-                        throw CredValetError.invalid("cannot read \(location.path)")
-                    }
-                    let parsed = try Manifest(parsing: text)
-                    for binding in parsed.bindings { bound[binding.name] = binding.pointer }
-                    for (name, value) in parsed.literals { environment[name] = value }
-                } else if manifest != nil {
-                    throw CredValetError.invalid("no manifest at \(manifest ?? "")")
-                }
+            if !noManifest, let location = try Self.manifestLocation(named: manifest, directory: directory) {
+                let parsed = try Self.readManifest(location)
+                for binding in parsed.bindings { bound[binding.name] = binding.pointer }
+                for (name, value) in parsed.literals { environment[name] = value }
             }
 
             var client: CredValetClient?
@@ -134,6 +132,51 @@ struct RunCommand: ParsableCommand {
         }
         rawMode.restore()
         if exitCode != 0 { throw ExitCode(exitCode) }
+    }
+
+    /// The manifest this run uses: the one that was named, or the nearest
+    /// one that is the person's own.
+    ///
+    /// A manifest decides what the command is started with, and with
+    /// nothing from the vault in it the command starts without the daemon
+    /// ever hearing of it. So a file that was found, not named, is said
+    /// out loud when it is not in the current folder, and so is one that
+    /// was passed over.
+    static func manifestLocation(named: String?, directory: String) throws -> URL? {
+        if let named {
+            let file = URL(fileURLWithPath: (named as NSString).expandingTildeInPath)
+            guard FileManager.default.fileExists(atPath: file.path) else {
+                throw CredValetError.invalid("no manifest at \(Printable.clean(named))")
+            }
+            return file
+        }
+        let here = URL(fileURLWithPath: directory)
+        switch Manifest.search(from: here) {
+        case .none:
+            return nil
+        case .ignored(let file, let reason):
+            warn("\(Brand.cli): ignoring \(Printable.clean(file.path)): \(reason)")
+            return nil
+        case .found(let file):
+            if file.deletingLastPathComponent().path != here.resolvingSymlinksInPath().path {
+                warn("\(Brand.cli): using \(Printable.clean(file.path))")
+            }
+            return file
+        }
+    }
+
+    /// Reads a manifest, and refuses one that would make the command load
+    /// code of the manifest's choosing.
+    static func readManifest(_ file: URL) throws -> Manifest {
+        let parsed = try Manifest(parsing: try Manifest.read(file))
+        let loading = parsed.codeLoadingLiterals
+        if let name = loading.first {
+            throw CredValetError.invalid(
+                "\(Printable.clean(file.path)) sets \(loading.joined(separator: ", ")). "
+                + "A manifest may not set a variable that makes programs load code, and nothing was run. "
+                + "Take the line out. If the command needs it, set it yourself: \(name)=… \(Brand.cli) run -- <command>")
+        }
+        return parsed
     }
 }
 
@@ -515,7 +558,8 @@ struct SSHCommand: ParsableCommand {
               \(Brand.cli) ssh keys/hetzner root@203.0.113.7   (a key record and where to go)
               \(Brand.cli) ssh hetzner/web1 --print            (show the ssh command instead of running it)
 
-            Options for ssh go before `--`, a command for the server after it.
+            Options for ssh go before `--`, a command for the server after it. \
+            `--print` is read before `--` only: after it, the word is part of the command.
             """)
 
     @Argument(help: "A server record, or an SSH key record followed by the destination.")
@@ -533,10 +577,11 @@ struct SSHCommand: ParsableCommand {
 
     func run() throws {
         try attempt {
+            let (rest, asked) = Self.takingPrintFlag(from: rest)
             let info = try connect().call(SSHInfo(ref: ref))
-            let arguments = try Self.arguments(for: info, rest: rest.filter { $0 != "--print" }, ref: ref)
-            if printOnly || rest.contains("--print") {
-                print(arguments.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
+            let arguments = try Self.arguments(for: info, rest: rest, ref: ref)
+            if printOnly || asked {
+                print(Self.shellLine(arguments))
                 return
             }
             var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
@@ -546,14 +591,38 @@ struct SSHCommand: ParsableCommand {
         }
     }
 
+    /// Takes `--print` out of the words that follow the record.
+    ///
+    /// The flag is ours only where ssh's options are, before `--`. After
+    /// it every word belongs to the command for the server, and a command
+    /// that has `--print` among its own arguments must be run, not shown.
+    static func takingPrintFlag(from rest: [String]) -> (rest: [String], asked: Bool) {
+        let end = rest.firstIndex(of: "--") ?? rest.endIndex
+        let options = rest[..<end].filter { $0 != "--print" }
+        return (options + rest[end...], options.count != end)
+    }
+
+    /// The ssh command as a line a person can paste into a shell.
+    ///
+    /// Each word is quoted where a shell would otherwise read it as more
+    /// than a word. Control characters are written out as text, so that
+    /// nothing a record holds can drive the terminal the line is shown on.
+    static func shellLine(_ arguments: [String]) -> String {
+        let plain = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-+:@,")
+        let words = arguments.map { word in
+            !word.isEmpty && word.allSatisfy(plain.contains) ? word : GitSigningCommand.quoted(word)
+        }
+        return Printable.clean(words.joined(separator: " "))
+    }
+
     /// The ssh command line for a record.
     static func arguments(for info: SSHInfo.Reply, rest: [String], ref: Ref) throws -> [String] {
-        var arguments = ["ssh", "-o", "IdentityAgent=\(info.agentSocket)"]
+        var arguments = ["ssh", "-o", "IdentityAgent=" + (try optionValue(info.agentSocket))]
         if let publicKey = info.publicKey {
             // Offer exactly this key. Without it ssh would try every key
             // the agent has, and servers cut that off after a few.
             let file = try writePublicKey(publicKey)
-            arguments += ["-o", "IdentitiesOnly=yes", "-i", file]
+            arguments += ["-o", "IdentitiesOnly=yes", "-o", "IdentityFile=" + (try optionValue(file))]
         }
         if let port = info.port { arguments += ["-p", String(port)] }
         var extra = rest
@@ -568,17 +637,84 @@ struct SSHCommand: ParsableCommand {
                 throw CredValetError.invalid(
                     "\(ref) is a key, not a server. Say where to connect: \(Brand.cli) ssh \(ref.path) user@host")
             }
-        } else {
-            arguments.append(info.user.map { "\($0)@\(info.host)" } ?? info.host)
+            // The destination is among the person's own words. What comes
+            // after `--` is the command for the server, and stays one.
+            return arguments + (remote.isEmpty ? [] : ["--"] + remote)
         }
-        return arguments + remote
+        try checkDestination(info.host, field: "host", ref: ref)
+        var destination = info.host
+        if let user = info.user, !user.isEmpty {
+            try checkDestination(user, field: "user", ref: ref)
+            destination = "\(user)@\(info.host)"
+        }
+        // After `--` ssh reads no more options: the next word is where to
+        // connect, and the rest is the command, whatever they look like.
+        return arguments + ["--", destination] + remote
+    }
+
+    /// Refuses a host or user name that ssh would not read as one.
+    ///
+    /// Both come from a record and end up on ssh's command line. A host
+    /// written `-oProxyCommand=…` would be an option there, and that
+    /// option runs a program on this machine.
+    static func checkDestination(_ text: String, field: String, ref: Ref) throws {
+        let plain = !text.hasPrefix("-")
+            && !text.unicodeScalars.contains(where: \.properties.isWhitespace)
+            && Printable.clean(text) == text
+        guard plain else {
+            throw CredValetError.invalid(
+                "the \(field) of \(ref) is '\(Printable.clean(text, limit: 60))', which ssh cannot be given: "
+                + "a \(field) does not start with '-' and has no spaces or control characters in it. "
+                + "Correct it with: \(Brand.cli) edit \(ref.path) --field \(field)=…")
+        }
+    }
+
+    /// A path as the value of an ssh option.
+    ///
+    /// ssh splits what follows `-o` into words the way it splits a line of
+    /// its configuration file, so a path with a space in it has to stand
+    /// in quotes. Inside them a backslash protects a quote and another
+    /// backslash. ssh also reads `%` in these two options as the start of
+    /// a token, and `%%` as the sign itself.
+    static func optionValue(_ path: String) throws -> String {
+        // `${NAME}` is replaced by an environment variable, and ssh has no
+        // way to write it that keeps it as it is.
+        guard !path.contains("${"), Printable.clean(path) == path else {
+            throw CredValetError.invalid(
+                "ssh cannot be pointed at \(Printable.clean(path)): it reads '${' in a path as a variable, "
+                + "and a path with control characters not at all. Keep the vault in another folder (\(Brand.environmentPrefix)_HOME).")
+        }
+        var escaped = ""
+        for character in path {
+            switch character {
+            case "\"", "\\": escaped += "\\" + String(character)
+            case "%": escaped += "%%"
+            default: escaped.append(character)
+            }
+        }
+        return "\"" + escaped + "\""
+    }
+
+    /// The part of a public key line that is the key: the Base64 text
+    /// after the key type, decoded. The comment that follows is a label
+    /// and can be the same on any number of keys.
+    static func publicKeyBlob(_ line: String) -> Data? {
+        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        guard words.count >= 2, let blob = Data(base64Encoded: String(words[1])), !blob.isEmpty else { return nil }
+        return blob
     }
 
     /// ssh wants the key to offer as a file. Public keys are not secret.
+    ///
+    /// The file is named after the SHA-256 of the key itself, so two keys
+    /// never share one, and ssh is never handed another key than the one
+    /// the record names.
     static func writePublicKey(_ key: String) throws -> String {
         let directory = CredValetPaths.resolve().home.appendingPathComponent("public-keys")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let name = Data(key.utf8).base64URLString.suffix(24)
+        // A line that is not in OpenSSH's form is named after all of it.
+        let digest = SHA256.hash(data: publicKeyBlob(key) ?? Data(key.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
         let file = directory.appendingPathComponent("\(name).pub")
         do {
             try (key + "\n").write(to: file, atomically: true, encoding: .utf8)

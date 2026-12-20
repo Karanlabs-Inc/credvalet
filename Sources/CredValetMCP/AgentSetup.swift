@@ -38,7 +38,8 @@ public struct AgentSetup: Sendable {
         /// The credvalet command the agents are told to run, as a full path.
         public var command: String
         /// A directory for copies of the files as they were. Made when
-        /// the first copy is.
+        /// the first copy is, and for one run only: if something of this
+        /// name is there already, a number is added to the name.
         public var backups: URL
         /// The full path of a program, if it is installed.
         public var locate: @Sendable (String) -> String?
@@ -150,6 +151,8 @@ public struct AgentSetup: Sendable {
         /// it was before the first change, and a file made in this run is
         /// not kept at all.
         var copied: Set<String> = []
+        /// The folder this run keeps its copies in, once it has made it.
+        var backups: URL?
     }
 
     // MARK: - The MCP server
@@ -295,11 +298,12 @@ public struct AgentSetup: Sendable {
 
     private func rules(_ agent: Agent, remove: Bool, run: inout Run) -> [Outcome] {
         let files = locations.instructionFiles(agent)
-        func damaged(_ file: URL) -> Outcome {
-            Outcome(
-                agent: agent, part: .rules, status: .manual,
-                summary: "\(locations.shown(file)) has the start of \(Brand.cli)'s passage but not its end. Remove that line, then run setup again.",
-                details: [])
+        /// The file's markers do not say where the passage is. It is
+        /// left as it is, and the person is told what to put right.
+        func damaged(_ file: URL, _ problem: Error) -> Outcome {
+            let description = (problem as? InstructionBlock.Damaged)?.description
+                ?? "could not be read for \(Brand.cli)'s passage, and was left alone."
+            return Outcome(agent: agent, part: .rules, status: .manual, summary: "\(locations.shown(file)) \(description)", details: [])
         }
         if remove {
             // From every file it could be in: the one Codex reads may have
@@ -312,7 +316,7 @@ public struct AgentSetup: Sendable {
                         guard let result = try InstructionBlock.remove(from: text) else { return .same }
                         return result.contains(where: { !$0.isWhitespace }) ? .write(result) : .delete(orLeave: "")
                     } catch {
-                        return .refuse(damaged(file))
+                        return .refuse(damaged(file, error))
                     }
                 }
                 // One line for the file that had nothing in it is enough.
@@ -328,7 +332,7 @@ public struct AgentSetup: Sendable {
                     guard let result = try InstructionBlock.install(AgentRules.block, in: text) else { return .same }
                     return .write(result)
                 } catch {
-                    return .refuse(damaged(file))
+                    return .refuse(damaged(file, error))
                 }
             },
         ]
@@ -483,31 +487,92 @@ public struct AgentSetup: Sendable {
     private func keep(_ file: URL, named name: String, run: inout Run) throws {
         guard !run.copied.contains(file.path) else { return }
         if FileManager.default.fileExists(atPath: file.path) {
-            try copy(file, named: name)
-            run.report.backups = environment.backups
+            let folder = try run.backups ?? makeBackupFolder()
+            run.backups = folder
+            run.report.backups = folder
+            try copy(file, named: name, into: folder)
         }
         run.copied.insert(file.path)
     }
 
-    private func copy(_ file: URL, named name: String) throws {
-        let manager = FileManager.default
-        try manager.createDirectory(at: environment.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let destination = environment.backups.appendingPathComponent(name)
-        if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
-        try manager.copyItem(at: file, to: destination)
-        // A settings file can hold tokens of its own.
-        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    /// How many names are tried for a folder or a copy before giving up.
+    private static let nameAttempts = 1000
+
+    private static func failure(_ code: Int32, at url: URL) -> Error {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: url.path])
+    }
+
+    /// Makes the folder for this run's copies, which no other run has.
+    ///
+    /// The folder is named for the second the run began in. Two runs in
+    /// one second, a script that sets up and removes for one, used to
+    /// share a folder, and the second wrote its copies over the first's:
+    /// the files as the person had them were gone. So the folder is made
+    /// in one step that fails if anything of that name exists, a folder,
+    /// a file or a link, and the next name is tried then.
+    private func makeBackupFolder() throws -> URL {
+        let wanted = environment.backups
+        let parent = wanted.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for attempt in 1...Self.nameAttempts {
+            let folder = attempt == 1
+                ? wanted : parent.appendingPathComponent("\(wanted.lastPathComponent)-\(attempt)", isDirectory: true)
+            if mkdir(folder.path, 0o700) == 0 {
+                // Whatever the process's mask for new files says: a
+                // settings file can hold tokens of its own.
+                guard chmod(folder.path, 0o700) == 0 else { throw Self.failure(errno, at: folder) }
+                return folder
+            }
+            guard errno == EEXIST else { throw Self.failure(errno, at: folder) }
+        }
+        throw Self.failure(EEXIST, at: wanted)
+    }
+
+    /// Copies a file into this run's folder. A copy that is there is
+    /// never written over and never removed: a second file of the same
+    /// name gets a number.
+    private func copy(_ file: URL, named name: String, into folder: URL) throws {
+        let data = try Data(contentsOf: file)
+        for attempt in 1...Self.nameAttempts {
+            let destination = folder.appendingPathComponent(attempt == 1 ? name : "\(name)-\(attempt)")
+            // Made here or not at all, and never through a link.
+            let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard descriptor >= 0 else {
+                if errno == EEXIST { continue }
+                throw Self.failure(errno, at: destination)
+            }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            do {
+                guard fchmod(descriptor, 0o600) == 0 else { throw Self.failure(errno, at: destination) }
+                try handle.write(contentsOf: data)
+                try handle.close()
+            } catch {
+                // Half a copy is worse than none. This one was made a moment ago, by this call.
+                try? handle.close()
+                unlink(destination.path)
+                throw error
+            }
+            return
+        }
+        throw Self.failure(EEXIST, at: folder.appendingPathComponent(name))
     }
 
     /// Writes a file so that at every moment it is either the old one or
-    /// the new one, and keeps the permissions it had.
+    /// the new one, and keeps the permissions it had. A file that was not
+    /// there is the person's alone.
     static func write(_ text: String, to file: URL) throws {
         let manager = FileManager.default
         let directory = file.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let mode = (try? manager.attributesOfItem(atPath: file.path))?[.posixPermissions] as? NSNumber
+        // Asked of the file itself. A link has permissions of its own,
+        // open to everybody, which mean nothing for it. A link that
+        // leads nowhere used to hand them to the file made in its
+        // place: settings anybody on the machine could read.
+        var status = stat()
+        let isFile = stat(file.path, &status) == 0 && status.st_mode & S_IFMT == S_IFREG
+        let mode = isFile ? Int(status.st_mode & 0o7777) : 0o600
         let temporary = directory.appendingPathComponent(".\(file.lastPathComponent).\(Brand.cli)-\(UUID().uuidString.prefix(8))")
-        guard manager.createFile(atPath: temporary.path, contents: Data(text.utf8), attributes: [.posixPermissions: mode ?? 0o600]) else {
+        guard manager.createFile(atPath: temporary.path, contents: Data(text.utf8), attributes: [.posixPermissions: mode]) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
         }
         guard rename(temporary.path, file.path) == 0 else {
@@ -517,8 +582,18 @@ public struct AgentSetup: Sendable {
         }
     }
 
-    /// The lines that differ between two texts, when the change is in one
-    /// place: `-` for a line that goes, `+` for one that comes.
+    /// What a change does to a text, for a person to read before it is
+    /// made: `-` for what goes, `+` for what comes. The change is in one
+    /// place.
+    ///
+    /// Only what the change itself takes out or puts in is shown. These
+    /// are a person's own files, and a line that is there already can
+    /// hold a token: the `env` block of an agent's settings, written on
+    /// one line with everything else. So where part of a line changes,
+    /// the rest of that line is shown as `…` and never as what it says.
+    ///
+    /// And what is shown is read from a copy of each text in which
+    /// whatever could be a secret has been covered first: see `veiled`.
     static func difference(from old: String, to new: String) -> [String] {
         // Not `split`: it would not break a file written on Windows into lines.
         let before = old.components(separatedBy: "\n")
@@ -530,10 +605,165 @@ public struct AgentSetup: Sendable {
               before[before.count - 1 - suffix] == after[after.count - 1 - suffix] {
             suffix += 1
         }
-        let gone = before[prefix..<(before.count - suffix)].map { "- " + $0 }
-        let come = after[prefix..<(after.count - suffix)].map { "+ " + $0 }
-        return (gone + come).map {
-            Printable.clean($0.replacingOccurrences(of: "\t", with: "    ").replacingOccurrences(of: "\r", with: ""))
+        let leaving = prefix..<(before.count - suffix)
+        let coming = prefix..<(after.count - suffix)
+
+        let shownBefore = veiled(old).components(separatedBy: "\n")
+        let shownAfter = veiled(new).components(separatedBy: "\n")
+        // The copies have a character for every character. If they ever
+        // had not, a place in one would not be that place in the other.
+        guard shownBefore.count == before.count, shownAfter.count == after.count else { return ["…"] }
+        var gone = Array(shownBefore[leaving])
+        var come = Array(shownAfter[coming])
+        if !gone.isEmpty, !come.isEmpty {
+            // Lines that stay, with something put into them or taken out.
+            (gone, come) = parts(
+                of: before[leaving].joined(separator: "\n"), thatAreNotIn: after[coming].joined(separator: "\n"),
+                shownFrom: gone.joined(separator: "\n"), come.joined(separator: "\n"))
         }
+        return (gone.map { "- " + $0 } + come.map { "+ " + $0 }).map {
+            Printable.clean(unveiled($0).replacingOccurrences(of: "\t", with: "    ").replacingOccurrences(of: "\r", with: ""))
+        }
+    }
+
+    /// Of two texts that differ in one place: what only the first has and
+    /// what only the second has, as lines. Where such a part begins or
+    /// ends in the middle of a line, `…` stands for the rest of the line.
+    ///
+    /// The places are found in the texts themselves. The lines are cut
+    /// out of their covered copies.
+    private static func parts(
+        of old: String, thatAreNotIn new: String, shownFrom shownOld: String, _ shownNew: String
+    ) -> (gone: [String], come: [String]) {
+        let was = Array(old.unicodeScalars)
+        let now = Array(new.unicodeScalars)
+        let shownWas = Array(shownOld.unicodeScalars)
+        let shownNow = Array(shownNew.unicodeScalars)
+        guard shownWas.count == was.count, shownNow.count == now.count else { return (["…"], ["…"]) }
+
+        var head = 0
+        while head < was.count, head < now.count, was[head] == now[head] { head += 1 }
+        var tail = 0
+        while tail < was.count - head, tail < now.count - head, was[was.count - 1 - tail] == now[now.count - 1 - tail] { tail += 1 }
+
+        // One value in place of another: `/old/bin/tool` for
+        // `/new/tool` reads better whole than as the letters in which the
+        // two differ. Only then. Where something is put in and nothing
+        // goes, not a letter of what stands next to it is shown.
+        let goes = was.count - head - tail > 0
+        let comes = now.count - head - tail > 0
+        if goes, comes {
+            func isPartOfAWord(_ scalar: Unicode.Scalar) -> Bool {
+                scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "/._-~".unicodeScalars.contains(scalar)
+            }
+            while head > 0, isPartOfAWord(was[head - 1]) { head -= 1 }
+            while tail > 0, isPartOfAWord(was[was.count - tail]) { tail -= 1 }
+        }
+        // White space is no content. The indentation before a part and
+        // the return after it are shown with it.
+        var start = head
+        while start > 0, was[start - 1] == " " || was[start - 1] == "\t" { start -= 1 }
+        if start == 0 || was[start - 1] == "\n" { head = start }
+        var end = was.count - tail
+        while end < was.count, was[end] == " " || was[end] == "\t" || was[end] == "\r" { end += 1 }
+        if end == was.count || was[end] == "\n" { tail = was.count - end }
+
+        let lead = head > 0 && was[head - 1] != "\n" ? "…" : ""
+        let trail = tail > 0 && was[was.count - tail] != "\n" ? "…" : ""
+        func lines(_ part: ArraySlice<Unicode.Scalar>) -> [String] {
+            guard !part.isEmpty else { return [] }
+            var text = String.UnicodeScalarView()
+            text.append(contentsOf: part)
+            var lines = String(text).components(separatedBy: "\n")
+            lines[0] = lead + lines[0]
+            lines[lines.count - 1] += trail
+            return lines
+        }
+        return (goes ? lines(shownWas[head..<(was.count - tail)]) : [], comes ? lines(shownNow[head..<(now.count - tail)]) : [])
+    }
+
+    // MARK: - What is not shown
+
+    /// Stands in a covered copy for one character of what could be a
+    /// secret. From the range Unicode leaves to private use.
+    private static let cover: Unicode.Scalar = "\u{F8FF}"
+
+    /// The longest value of an `env` object that is still shown.
+    private static let shownValueLength = 12
+
+    /// The members of a settings file whose values are credentials more
+    /// often than not: what a program is given in its environment, and
+    /// what is sent along with a request.
+    private static let coveredMembers: Set<String> = ["env", "headers"]
+
+    /// A copy of a text with a stand-in for every character of what could
+    /// be a secret: whatever the detector for pasted secrets reports,
+    /// and in a JSON file the longer values of `env` and `headers`
+    /// objects, which is where settings files keep tokens.
+    ///
+    /// The whole text is read for this, not the piece of it that will be
+    /// shown: where a value begins and ends can only be told from the
+    /// file's beginning. The copy has a character for every character
+    /// and its line breaks where they were, so a piece cut out of it is
+    /// the same piece.
+    private static func veiled(_ text: String) -> String {
+        let bytes = Array(text.utf8)
+        var ranges = SecretDetector.scan(text, limit: 1000).map(\.range)
+        if let root = try? JSONParser.parse(bytes) {
+            func look(_ node: JSONNode, covered: Bool) {
+                switch node.content {
+                case .scalar(let value):
+                    // Between its quotes.
+                    if covered, let string = value.string, string.count > shownValueLength, node.range.count >= 2 {
+                        ranges.append((node.range.lowerBound + 1)..<(node.range.upperBound - 1))
+                    }
+                case .array(let elements):
+                    for element in elements { look(element, covered: covered) }
+                case .object(let entries):
+                    for entry in entries {
+                        look(entry.value, covered: covered || (coveredMembers.contains(entry.key) && entry.value.entries != nil))
+                    }
+                }
+            }
+            look(root, covered: false)
+        }
+        guard !ranges.isEmpty else { return text }
+
+        var hidden = [Bool](repeating: false, count: bytes.count)
+        for range in ranges {
+            for index in range.clamped(to: 0..<bytes.count) { hidden[index] = true }
+        }
+        var result = String.UnicodeScalarView()
+        var offset = 0
+        for scalar in text.unicodeScalars {
+            let width = UTF8.width(scalar)
+            let isBreak = scalar == "\n" || scalar == "\r"
+            result.append(!isBreak && offset < hidden.count && hidden[offset] ? cover : scalar)
+            offset += width
+        }
+        return String(result)
+    }
+
+    /// A piece of a covered copy as a person is shown it: `…` for each
+    /// stretch that is covered.
+    private static func unveiled(_ text: String) -> String {
+        guard text.unicodeScalars.contains(cover) else { return text }
+        var result = String.UnicodeScalarView()
+        var covering = false
+        for scalar in text.unicodeScalars {
+            if scalar == cover {
+                if !covering { result.append("…") }
+                covering = true
+            } else {
+                result.append(scalar)
+                covering = false
+            }
+        }
+        return String(result)
+    }
+
+    /// A text as it may be shown.
+    static func masked(_ text: String) -> String {
+        unveiled(veiled(text))
     }
 }

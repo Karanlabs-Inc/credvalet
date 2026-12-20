@@ -374,9 +374,10 @@ final class SetupTests: XCTestCase {
 
     func testAnAgentsCommandIsNotRunWhenItsFileCannotBeKept() throws {
         try machine.write("{}\n", to: ".gemini/settings.json")
-        // Something that is not a folder stands where the copies go.
-        try FileManager.default.createDirectory(at: machine.backups.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data().write(to: machine.backups)
+        // Something that is not a folder stands where the folders of copies go.
+        let parent = machine.backups.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: parent)
 
         let report = machine.setup().apply(agents: [.gemini], parts: [.mcp])
         let outcome = try outcome(report, .gemini, .mcp)
@@ -384,6 +385,55 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(outcome.summary.hasPrefix("~/.gemini/settings.json could not be copied before `gemini mcp add"), outcome.summary)
         XCTAssertEqual(machine.changes, [], "the command would have changed a file that was not kept")
         XCTAssertEqual(machine.read(".gemini/settings.json"), "{}\n")
+    }
+
+    func testCopiesOfOneRunAreNeverWrittenOverByAnother() throws {
+        // Every run of this machine is given the same folder name, as two
+        // runs in one second are.
+        let mine = "{\n  \"ui\": {\"theme\": \"GitHub\"}\n}\n"
+        try machine.write(mine, to: ".gemini/settings.json")
+        func copy(in folder: URL) -> String? {
+            try? String(contentsOf: folder.appendingPathComponent("gemini-settings.json"), encoding: .utf8)
+        }
+        func folder(_ number: Int) -> URL {
+            machine.backups.deletingLastPathComponent().appendingPathComponent("stamp-\(number)", isDirectory: true)
+        }
+
+        let first = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(first.backups?.path, machine.backups.path)
+        XCTAssertEqual(copy(in: machine.backups), mine)
+        let installed = try XCTUnwrap(machine.read(".gemini/settings.json"))
+        XCTAssertNotEqual(installed, mine)
+
+        // The second run kept its copy in the same folder, under the same
+        // name: the file as the person had it was gone.
+        let second = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard], remove: true)
+        XCTAssertEqual(second.backups?.path, folder(2).path)
+        XCTAssertEqual(copy(in: machine.backups), mine)
+        XCTAssertEqual(copy(in: folder(2)), installed)
+        XCTAssertEqual(machine.read(".gemini/settings.json"), mine)
+
+        // Whatever stands where the next folder would go is left as it is:
+        // a file, and a link to a folder somewhere else.
+        try Data("not a folder".utf8).write(to: folder(3))
+        let elsewhere = machine.file("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder(4), withDestinationURL: elsewhere)
+        let third = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(try outcome(third, .gemini, .pasteGuard).status, .changed)
+        XCTAssertEqual(third.backups?.path, folder(5).path)
+        XCTAssertEqual(copy(in: folder(5)), mine)
+        XCTAssertEqual(try String(contentsOf: folder(3), encoding: .utf8), "not a folder")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), [])
+        XCTAssertEqual(copy(in: machine.backups), mine)
+        XCTAssertEqual(copy(in: folder(2)), installed)
+
+        // Each folder is the person's alone, and so is each copy.
+        for folder in [machine.backups, folder(2), folder(5)] {
+            XCTAssertEqual(machine.mode(folder), 0o700, folder.path)
+            XCTAssertEqual(machine.mode(folder.appendingPathComponent("gemini-settings.json")), 0o600, folder.path)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["gemini-settings.json"])
+        }
     }
 
     func testASecondRunChangesNothing() throws {
@@ -523,6 +573,37 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: machine.file(".claude").path).sorted(), ["CLAUDE.md", "settings.json"])
     }
 
+    func testAFileMadeWhereALinkLedNowhereIsPrivate() throws {
+        // Links to files that are not there: a repository of dotfiles
+        // that has not been checked out on this machine yet.
+        for path in [".claude/settings.json", ".claude/CLAUDE.md"] {
+            try FileManager.default.createDirectory(at: machine.file(".claude"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: machine.file(path), withDestinationURL: machine.file("dotfiles/\(path)"))
+            // What every link has for permissions, and what means nothing for it.
+            XCTAssertEqual(machine.mode(machine.file(path)), 0o755)
+        }
+        let report = machine.setup().apply(agents: [.claude], parts: [.rules, .pasteGuard])
+        XCTAssertEqual(report.outcomes.map(\.status), [.changed, .changed])
+        for path in [".claude/settings.json", ".claude/CLAUDE.md"] {
+            var status = stat()
+            XCTAssertEqual(lstat(machine.file(path).path, &status), 0, path)
+            XCTAssertEqual(status.st_mode & S_IFMT, S_IFREG, "\(path) is a file now")
+            // The file made in the link's place had the link's
+            // permissions: anybody on the machine could read it, and run it.
+            XCTAssertEqual(Int(status.st_mode & 0o7777), 0o600, path)
+        }
+        XCTAssertEqual(try hookCommands(".claude/settings.json", "UserPromptSubmit"), ["/opt/credvalet/bin/credvalet hook paste-guard --agent claude"])
+        XCTAssertFalse(machine.exists("dotfiles"))
+
+        // A file that is there keeps what it has, reached through a link or not.
+        try machine.write("{}\n", to: "dotfiles/gemini.json", mode: 0o640)
+        try FileManager.default.createDirectory(at: machine.file(".gemini"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: machine.file(".gemini/settings.json"), withDestinationURL: machine.file("dotfiles/gemini.json"))
+        _ = machine.setup().apply(agents: [.gemini], parts: [.pasteGuard])
+        XCTAssertEqual(machine.mode(machine.file("dotfiles/gemini.json")), 0o640)
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: machine.file(".gemini/settings.json").path))
+    }
+
     func testALinkedFileStaysALink() throws {
         // Settings kept in a repository of dotfiles and linked into place.
         try machine.write("# Mine\n", to: "dotfiles/CLAUDE.md")
@@ -651,6 +732,57 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(machine.read(".gemini/settings.json"), commented)
     }
 
+    func testANameThatStandsTwiceIsNotGuessedAt() throws {
+        // JSON does not say which of two members of one name counts. An
+        // agent reads the last, and setup changed the first.
+        let ours = "/opt/credvalet/bin/credvalet hook paste-guard --agent claude"
+        let files: [(text: String, problem: String)] = [
+            (
+                "{\n  \"hooks\": {\"Stop\": []},\n  \"model\": \"opus\",\n  \"hooks\": {\"UserPromptSubmit\": []}\n}\n",
+                "its \"hooks\" is there more than once"),
+            (
+                "{\"hooks\": {\"UserPromptSubmit\": [], \"Stop\": [], \"UserPromptSubmit\": []}}",
+                "its \"hooks.UserPromptSubmit\" is there more than once"),
+            (
+                "{\"hooks\": {\"UserPromptSubmit\": [{\"hooks\": [], \"hooks\": [{\"type\": \"command\", \"command\": \"\(ours)\"}]}]}}",
+                "the \"hooks\" of an entry in its \"hooks.UserPromptSubmit\" is there more than once"),
+            (
+                "{\"hooks\": {\"UserPromptSubmit\": [{\"hooks\": [{\"command\": \"~/bin/log.sh\", \"type\": \"command\", \"command\": \"\(ours)\"}]}]}}",
+                "the \"command\" of a hook in its \"hooks.UserPromptSubmit\" is there more than once"),
+        ]
+        for (text, problem) in files {
+            try machine.write(text, to: ".claude/settings.json")
+            let report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard])
+            let added = try outcome(report, .claude, .pasteGuard)
+            XCTAssertEqual(added.status, .manual, problem)
+            XCTAssertEqual(
+                added.summary,
+                "~/.claude/settings.json was left alone: \(problem), and programs differ in which one they read. To add the hook yourself, merge this into it:")
+            // What to add is shown, as for any file that cannot be read with certainty.
+            XCTAssertEqual(
+                try JSON.parse(added.details.joined(separator: "\n"))["hooks"]?["UserPromptSubmit"]?.array?.first?["hooks"]?.array?.first?["command"],
+                .string(ours))
+            XCTAssertEqual(machine.read(".claude/settings.json"), text, problem)
+
+            let removal = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true)
+            XCTAssertEqual(removal.outcomes.map(\.status), [.manual], problem)
+            XCTAssertEqual(
+                removal.outcomes.first?.summary,
+                "~/.claude/settings.json was left alone: \(problem), and programs differ in which one they read.")
+            XCTAssertEqual(machine.read(".claude/settings.json"), text, problem)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: machine.backups.path))
+        }
+
+        // The same name in different objects is nothing unusual, and a
+        // name twice somewhere setup does not go is not its business.
+        let fine = "{\"env\": {\"A\": \"1\", \"A\": \"2\"}, \"hooks\": {\"Stop\": [{\"hooks\": [], \"hooks\": []}], \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/bin/log.sh\"}]}]}}"
+        try machine.write(fine, to: ".claude/settings.json")
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.pasteGuard]), .claude, .pasteGuard).status, .changed)
+        XCTAssertEqual(try hookCommands(".claude/settings.json", "UserPromptSubmit"), ["~/bin/log.sh", ours])
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true), .claude, .pasteGuard).status, .changed)
+        XCTAssertEqual(machine.read(".claude/settings.json"), fine)
+    }
+
     func testRulesThatLostTheirEndAreNotGuessedAt() throws {
         let damaged = "# Mine\n\n<!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->\n## Credentials\n\n# My own section, which must not be cut\n"
         try machine.write(damaged, to: ".claude/CLAUDE.md")
@@ -662,6 +794,125 @@ final class SetupTests: XCTestCase {
                 "~/.claude/CLAUDE.md has the start of credvalet's passage but not its end. Remove that line, then run setup again.")
             XCTAssertEqual(machine.read(".claude/CLAUDE.md"), damaged)
         }
+    }
+
+    func testAMarkerThatIsQuotedIsNoMarker() throws {
+        let block = AgentRules.block
+        let start = "<!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->"
+        let end = "<!-- credvalet:end -->"
+        let older = "<!-- credvalet:start: an older wording -->\nUse credvalet.\n\(end)"
+
+        // A file that explains the marker in a code block, above the
+        // passage itself. Everything from the quoted line to the real end
+        // was taken for the passage: replaced by setup, deleted by --remove.
+        let explained = "# How this file works\n\n```md\n\(start)\n```\n\nNever force-push.\n\n"
+        try machine.write(explained + older + "\n\n# After\n", to: ".claude/CLAUDE.md")
+        var report = machine.setup().apply(agents: [.claude], parts: [.rules])
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .changed)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), explained + block + "\n\n# After\n")
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.rules]), .claude, .rules).status, .unchanged)
+        report = machine.setup().apply(agents: [.claude], parts: [.rules], remove: true)
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .changed)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), "# How this file works\n\n```md\n\(start)\n```\n\nNever force-push.\n\n# After\n")
+
+        // An example of the whole passage in a code block, and no passage:
+        // the example was replaced, or deleted.
+        let example = "# Notes\n\n~~~\n\(start)\nwhat setup writes\n\(end)\n~~~\n"
+        try machine.write(example, to: ".claude/CLAUDE.md")
+        report = machine.setup().apply(agents: [.claude], parts: [.rules], remove: true)
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .unchanged)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), example)
+        report = machine.setup().apply(agents: [.claude], parts: [.rules])
+        XCTAssertEqual(try outcome(report, .claude, .rules).status, .changed)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), example + "\n" + block + "\n")
+        XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.rules]), .claude, .rules).status, .unchanged)
+        _ = machine.setup().apply(agents: [.claude], parts: [.rules], remove: true)
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), example)
+
+        // A code block inside a longer one, and one that is called something.
+        let nested = "````markdown\n```\n\(start)\n```\n\(end)\n````\n"
+        XCTAssertNil(try InstructionBlock.remove(from: nested))
+        XCTAssertEqual(try InstructionBlock.install(block, in: nested), nested + "\n" + block + "\n")
+        XCTAssertEqual(try InstructionBlock.remove(from: nested + "\n" + block + "\n"), nested)
+        // Three backticks with code after them on the line open nothing.
+        XCTAssertEqual(try InstructionBlock.remove(from: "```x``` is code\n\(older)\n"), "```x``` is code\n")
+
+        // In the middle of a sentence, or with words after it, it is no marker either.
+        for line in ["The line \(start) begins it.", "\(start) begins it.", "<!-- credvalet:started -->", "<!-- credvalet:start: a --> <!-- b -->"] {
+            XCTAssertFalse(InstructionBlock.isStart(line), line)
+            XCTAssertNil(try InstructionBlock.remove(from: "a\n\(line)\nmine\n\(end)\n"), line)
+        }
+        // The same for the line that ends it: this passage has no end.
+        XCTAssertThrowsError(try InstructionBlock.remove(from: "a\n\(start)\nmine\nThe end is \(end)\n\(end) and more\n```\n\(end)\n```\n")) {
+            XCTAssertEqual($0 as? InstructionBlock.Damaged, .noEnd)
+        }
+        for line in [start, "<!-- credvalet:start -->", "<!-- credvalet:start: old -->"] {
+            XCTAssertTrue(InstructionBlock.isStart(line), line)
+        }
+    }
+
+    func testMarkersThatDoNotMakeOnePassageAreNotGuessedAt() throws {
+        let block = AgentRules.block
+        let start = "<!-- credvalet:start: written by `credvalet setup`, which replaces it when run again -->"
+        let end = "<!-- credvalet:end -->"
+        let older = "<!-- credvalet:start: an older wording -->\nUse credvalet.\n\(end)"
+
+        // Two passages, as after a merge of two copies of the file. The
+        // first was brought up to date and the second left as it was, for
+        // ever; --remove took one and left the other.
+        let twice = "# Mine\n\n\(older)\n\nBetween them.\n\n\(block)\n"
+        try machine.write(twice, to: ".claude/CLAUDE.md")
+        for remove in [false, true] {
+            let report = machine.setup().apply(agents: [.claude], parts: [.rules], remove: remove)
+            XCTAssertEqual(report.outcomes.map(\.status), [.manual])
+            XCTAssertEqual(
+                report.outcomes.first?.summary,
+                "~/.claude/CLAUDE.md has more than one start or end of credvalet's passage, and credvalet cannot tell which belong together. "
+                    + "Take out all of them but one passage, then run setup again.")
+            XCTAssertEqual(machine.read(".claude/CLAUDE.md"), twice)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: machine.backups.path))
+        }
+
+        func assertRefused(_ text: String, _ problem: InstructionBlock.Damaged, adding: Bool = true, removing: Bool = true, line: UInt = #line) {
+            if adding {
+                XCTAssertThrowsError(try InstructionBlock.install(block, in: text), line: line) { XCTAssertEqual($0 as? InstructionBlock.Damaged, problem, line: line) }
+            }
+            if removing {
+                XCTAssertThrowsError(try InstructionBlock.remove(from: text), line: line) { XCTAssertEqual($0 as? InstructionBlock.Damaged, problem, line: line) }
+            }
+        }
+        assertRefused("\(start)\na\n\(start)\nb\n\(end)\n", .several)
+        assertRefused("\(start)\na\n\(end)\nmine\n\(end)\n", .several)
+        assertRefused("\(end)\nmine\n\(start)\nb\n\(end)\n", .several)
+        assertRefused("a\n\(start)\nno end\n", .noEnd)
+        assertRefused("\(end)\nmine\n\(start)\n", .outOfOrder)
+        // An end with no start is somebody's own line. There is nothing
+        // to take out, but a passage after it would make two ends.
+        assertRefused("a\n\(end)\n", .noStart, removing: false)
+        XCTAssertNil(try InstructionBlock.remove(from: "a\n\(end)\n"))
+
+        // A code block that is never closed: the rest of the file is code.
+        assertRefused("a\n```\n\(older)\n", .openCodeBlock)
+        assertRefused("a\n```\ncode\n", .openCodeBlock, removing: false)
+        XCTAssertNil(try InstructionBlock.remove(from: "a\n```\ncode\n"))
+        // The passage stands before it, whole: that much is certain.
+        XCTAssertEqual(try InstructionBlock.install(block, in: "\(older)\n\n```\ncode\n"), "\(block)\n\n```\ncode\n")
+        XCTAssertEqual(try InstructionBlock.remove(from: "a\n\(older)\n```\ncode\n"), "a\n```\ncode\n")
+
+        // Each is said in words a person can act on.
+        try machine.write("```\n\(older)\n", to: ".claude/CLAUDE.md")
+        XCTAssertEqual(
+            machine.setup().apply(agents: [.claude], parts: [.rules]).outcomes.first?.summary,
+            "~/.claude/CLAUDE.md has a code block that is opened (``` or ~~~) and never closed, so credvalet cannot tell what in it is text. Close it, then run setup again.")
+        try machine.write("\(end)\n\n\(start)\n", to: ".claude/CLAUDE.md")
+        XCTAssertEqual(
+            machine.setup().apply(agents: [.claude], parts: [.rules], remove: true).outcomes.first?.summary,
+            "~/.claude/CLAUDE.md has the end of credvalet's passage before its start. Remove both lines, then run setup again.")
+        try machine.write("mine\n\(end)\n", to: ".claude/CLAUDE.md")
+        XCTAssertEqual(
+            machine.setup().apply(agents: [.claude], parts: [.rules]).outcomes.first?.summary,
+            "~/.claude/CLAUDE.md has the end of credvalet's passage (`<!-- credvalet:end -->`) but not its start. Remove that line, then run setup again.")
+        XCTAssertEqual(machine.read(".claude/CLAUDE.md"), "mine\n\(end)\n")
     }
 
     func testAServerOfTheSameNameThatIsNotOursIsLeftAlone() throws {
@@ -882,6 +1133,136 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(AgentSetup.difference(from: "a\r\nb\r\n", to: "a\r\nX\r\nb\r\n"), ["+ X"])
         // What is shown cannot drive the terminal it is shown on.
         XCTAssertEqual(AgentSetup.difference(from: "", to: "\tx\u{1B}[2J\n"), ["+     x\\u{1B}[2J"])
+    }
+
+    func testOfALineThatStaysOnlyWhatChangesIsShown() {
+        // Made up, and put together here so that no scanner takes them for real ones.
+        let token = "ghp_" + String(repeating: "F4k3", count: 9)
+        let line = "{\"env\": {\"GITHUB_TOKEN\": \"\(token)\"}"
+
+        // Something joins the members of a line: the line is not repeated.
+        XCTAssertEqual(AgentSetup.difference(from: line + "}\n", to: line + ", \"b\": [1]}\n"), ["+ …, \"b\": [1]…"])
+        // The last member of an object gets a comma, and new lines follow.
+        XCTAssertEqual(
+            AgentSetup.difference(from: "{\n  \"a\": \"\(token)\"\n}\n", to: "{\n  \"a\": \"\(token)\",\n  \"b\": {\n    \"c\": 1\n  }\n}\n"),
+            ["+ …,", "+   \"b\": {", "+     \"c\": 1", "+   }"])
+        // Something leaves a line.
+        XCTAssertEqual(AgentSetup.difference(from: line + ", \"b\": [1]}\n", to: line + "}\n"), ["- …, \"b\": [1]…"])
+        // One value in place of another is shown whole, and nothing around it.
+        XCTAssertEqual(
+            AgentSetup.difference(
+                from: "\(line), \"command\": \"/old/bin/credvalet hook\"}", to: "\(line), \"command\": \"/new/credvalet hook\"}"),
+            ["- …/old/bin/credvalet…", "+ …/new/credvalet…"])
+        // Indentation is shown as it is: it says nothing.
+        XCTAssertEqual(AgentSetup.difference(from: "a\n    x: 1\nb\n", to: "a\n    y: 22\nb\n"), ["-     x: 1", "+     y: 22"])
+        XCTAssertEqual(AgentSetup.difference(from: "a\r\n  x\r\nb\r\n", to: "a\r\n  x, y\r\nb\r\n"), ["+ …, y"])
+
+        // A line that goes is one the person had. What could be a secret in it is not shown.
+        let leaving = AgentSetup.difference(from: "a\nexport GITHUB_TOKEN=\(token)\nb\n", to: "a\nb\n")
+        XCTAssertEqual(leaving.count, 1)
+        XCTAssertFalse(leaving[0].contains(token), leaving[0])
+        XCTAssertTrue(leaving[0].hasPrefix("- export GITHUB_TOKEN="), leaving[0])
+        // Nor the longer values of an `env` object, whatever they look like.
+        let plain = "correct-horse-battery-staple"
+        XCTAssertEqual(
+            AgentSetup.masked("{\"env\": {\"A\": \"\(plain)\", \"B\": \"short\", \"C\": [\"\(plain)\"], \"D\": {\"E\": \"\(plain)\"}}, \"note\": \"\(plain)\"}"),
+            "{\"env\": {\"A\": \"…\", \"B\": \"short\", \"C\": [\"…\"], \"D\": {\"E\": \"…\"}}, \"note\": \"\(plain)\"}")
+        XCTAssertEqual(AgentSetup.masked("{\n  \"env\" : {\n    \"A\": \"\(plain)\\\"x\"\n  }\n}"), "{\n  \"env\" : {\n    \"A\": \"…\"\n  }\n}")
+        XCTAssertEqual(AgentSetup.masked("nothing of the kind"), "nothing of the kind")
+        XCTAssertEqual(AgentSetup.masked("{\"mcpServers\": {\"x\": {\"headers\": {\"X-Api-Key\": \"\(plain)\"}}}}"), "{\"mcpServers\": {\"x\": {\"headers\": {\"X-Api-Key\": \"…\"}}}}")
+
+        // Where a value begins is told from the beginning of the file, not
+        // from the piece that is shown. Here the piece that leaves begins
+        // inside a name, with its quotes out of step from there on.
+        let ours = "\"hooks\":{\"env\":{\"A\":\"\(plain)\"},\"b\":\"\(plain)-shown\"}"
+        let piece = AgentSetup.difference(from: "{\(ours),\"x\":1}", to: "{\"x\":1}")
+        XCTAssertEqual(piece, ["- …hooks\":{\"env\":{\"A\":\"…\"},\"b\":\"\(plain)-shown\"},\"…"])
+        // And the same for what comes.
+        XCTAssertEqual(
+            AgentSetup.difference(from: "{\"x\":1}", to: "{\(ours),\"x\":1}"),
+            ["+ …hooks\":{\"env\":{\"A\":\"…\"},\"b\":\"\(plain)-shown\"},\"…"])
+    }
+
+    func testWhatSetupShowsHasNoneOfThePersonsSecrets() throws {
+        // Made up, and put together here so that no scanner takes them for real ones.
+        let anthropic = "sk-ant-" + "api03-" + String(repeating: "Fake0", count: 19)
+        let github = "ghp_" + String(repeating: "F4k3", count: 9)
+        let password = "correct-horse-battery-staple"
+        let secrets = [anthropic, github, password]
+        func shown(_ report: AgentSetup.Report) -> String {
+            report.outcomes.flatMap { [$0.summary] + $0.details }.joined(separator: "\n")
+        }
+        func assertNoSecret(_ report: AgentSetup.Report, file: StaticString = #filePath, line: UInt = #line) {
+            let text = shown(report)
+            for secret in secrets { XCTAssertFalse(text.contains(secret), text, file: file, line: line) }
+            XCTAssertFalse(text.contains("sk-ant"), text, file: file, line: line)
+        }
+        let environment = "\"env\":{\"ANTHROPIC_API_KEY\":\"\(anthropic)\",\"GITHUB_TOKEN\":\"\(github)\",\"DB\":\"\(password)\"}"
+
+        // Settings on one line, as a program writes them. The hook joins
+        // that line, and the line was printed whole, before and after.
+        let oneLine = "{\(environment),\"model\":\"opus\"}"
+        try machine.write(oneLine, to: ".claude/settings.json")
+        var report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], dryRun: true)
+        var hook = try outcome(report, .claude, .pasteGuard)
+        XCTAssertEqual(hook.status, .changed)
+        assertNoSecret(report)
+        XCTAssertEqual(hook.details.count, 1, "\(hook.details)")
+        XCTAssertTrue(hook.details[0].hasPrefix("+ …, \"hooks\": {\"UserPromptSubmit\": "), hook.details[0])
+        XCTAssertTrue(hook.details[0].contains("/opt/credvalet/bin/credvalet hook paste-guard --agent claude"), hook.details[0])
+        XCTAssertTrue(hook.details[0].hasSuffix("…"), hook.details[0])
+        XCTAssertEqual(machine.read(".claude/settings.json"), oneLine)
+
+        // Settings a person wrote, with the secrets in the last member:
+        // that line gets a comma, and was printed for it.
+        let pretty = "{\n  \"model\": \"opus\",\n  \(environment)\n}\n"
+        try machine.write(pretty, to: ".claude/settings.json")
+        report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], dryRun: true)
+        hook = try outcome(report, .claude, .pasteGuard)
+        assertNoSecret(report)
+        XCTAssertEqual(Array(hook.details.prefix(3)), ["+ …,", "+   \"hooks\": {", "+     \"UserPromptSubmit\": ["])
+        XCTAssertTrue(hook.details.allSatisfy { $0.hasPrefix("+ ") }, "\(hook.details)")
+
+        // A rules file whose last line has no line break after it.
+        try machine.write("# Mine\n\nThe deploy token is \(github)", to: ".claude/CLAUDE.md")
+        report = machine.setup().apply(agents: [.claude], parts: [.rules], dryRun: true)
+        assertNoSecret(report)
+        XCTAssertTrue(try outcome(report, .claude, .rules).details.contains("+ ## Credentials: use credvalet"))
+
+        // The same when it is taken out again, and when the command has moved.
+        for settings in [oneLine, pretty] {
+            try machine.write(settings, to: ".claude/settings.json")
+            XCTAssertEqual(try outcome(machine.setup().apply(agents: [.claude], parts: [.pasteGuard]), .claude, .pasteGuard).status, .changed)
+
+            report = machine.setup(command: "/somewhere/else/credvalet").apply(agents: [.claude], parts: [.pasteGuard], dryRun: true)
+            assertNoSecret(report)
+            hook = try outcome(report, .claude, .pasteGuard)
+            XCTAssertTrue(hook.details.contains { $0.hasPrefix("- ") && $0.contains("/opt/credvalet/bin/credvalet") }, "\(hook.details)")
+            XCTAssertTrue(hook.details.contains { $0.hasPrefix("+ ") && $0.contains("/somewhere/else/credvalet") }, "\(hook.details)")
+
+            report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true, dryRun: true)
+            assertNoSecret(report)
+            hook = try outcome(report, .claude, .pasteGuard)
+            XCTAssertEqual(hook.status, .changed)
+            XCTAssertTrue(hook.details.allSatisfy { $0.hasPrefix("- ") }, "\(hook.details)")
+            XCTAssertTrue(hook.details.contains { $0.contains("hook paste-guard --agent claude") }, "\(hook.details)")
+        }
+
+        // Somebody added to the entry setup wrote. It goes with the entry,
+        // and is shown going, but not what it says.
+        let added = "{\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/opt/credvalet/bin/credvalet hook paste-guard --agent claude\",\(environment)}]}]}}"
+        try machine.write(added, to: ".claude/settings.json")
+        report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true, dryRun: true)
+        XCTAssertEqual(try outcome(report, .claude, .pasteGuard).status, .changed)
+        assertNoSecret(report)
+        XCTAssertTrue(shown(report).contains("\"ANTHROPIC_API_KEY\":\"…\""), shown(report))
+        // With something of the person's own beside it, the file stays, and
+        // what leaves it is a piece from the middle of its one line.
+        try machine.write("{\"model\":\"opus\"," + added.dropFirst(), to: ".claude/settings.json")
+        report = machine.setup().apply(agents: [.claude], parts: [.pasteGuard], remove: true, dryRun: true)
+        XCTAssertEqual(try outcome(report, .claude, .pasteGuard).status, .changed)
+        assertNoSecret(report)
+        XCTAssertTrue(shown(report).contains("\"DB\":\"…\""), shown(report))
     }
 
     func testWordsForAShell() {
