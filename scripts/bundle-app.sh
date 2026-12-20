@@ -4,6 +4,7 @@
 #
 #   scripts/bundle-app.sh
 #   SIGN_IDENTITY="Developer ID Application: Example (TEAMID)" scripts/bundle-app.sh
+#   ARCHS="arm64 x86_64" scripts/bundle-app.sh
 #
 # The result is build/<Name>.app. Nothing is installed anywhere else.
 #
@@ -41,10 +42,26 @@ for value in "$name" "$cli" "$identifier" "$version"; do
     esac
 done
 
-echo "Building $name $version ($configuration)"
-swift build -c "$configuration" --product CredValetApp
-swift build -c "$configuration" --product "$cli"
-bin="$(swift build -c "$configuration" --show-bin-path)"
+# ARCHS="arm64 x86_64" builds each program for both kinds of Mac, which is
+# what a release is. Without it they are built for this Mac only.
+architectures=""
+for architecture in ${ARCHS:-}; do
+    case "$architecture" in
+        arm64 | x86_64)
+            architectures="$architectures --arch $architecture"
+            ;;
+        *)
+            echo "bundle-app: ARCHS can hold arm64 and x86_64, not $architecture" >&2
+            exit 1
+            ;;
+    esac
+done
+
+# $architectures is a list of words on purpose, and is not quoted.
+echo "Building $name $version ($configuration${ARCHS:+, $ARCHS})"
+swift build -c "$configuration" $architectures --product CredValetApp
+swift build -c "$configuration" $architectures --product "$cli"
+bin="$(swift build -c "$configuration" $architectures --show-bin-path)"
 
 app="build/$name.app"
 rm -rf "$app"

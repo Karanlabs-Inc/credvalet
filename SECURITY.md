@@ -274,6 +274,31 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   `credvalet service install` says so when the daemon it is about to hand
   to macOS is not signed with the hardened runtime. It sets the service
   up all the same.
+- `scripts/release.sh` makes the files of a release: the app and the two
+  programs, for Apple silicon and Intel, signed with a Developer ID and
+  the hardened runtime, and notarized. No release has been published yet.
+  On 2026-12-20 the script was run to the end with a Developer ID and
+  without notarizing or uploading, and once signed ad hoc. What it built
+  was started on a throwaway vault and served it, in both halves, the
+  Intel one under Rosetta: the daemon and the tool as built, the app as a
+  copy under another bundle identifier, signed ad hoc. Notarizing and
+  uploading have not been run.
+- `install.sh` installs a release. It compares what it downloaded with
+  the release's list of checksums. That list comes from the same place as
+  the files, so it shows that a file arrived whole and nothing more. What
+  stands between you and a file that somebody swapped is the second
+  check: each program has to be signed with this project's Developer ID,
+  and built with the hardened runtime, or nothing is installed. Only a
+  build of your own, from `--build` or from a folder on your Mac, may be
+  signed ad hoc. Tried on the same day: a damaged archive, a program
+  changed after signing, a program without a signature, a link in the
+  place of a program, a download signed ad hoc, and an installer that
+  expects another team were all refused, and nothing was installed.
+- Nothing checks the installer itself. It comes over HTTPS from GitHub,
+  and whoever can change this repository can change it. If that matters
+  to you, download it, read it, and then run it. It does not ask whether
+  a release is notarized. It was not tried with the real `sudo`, only
+  with a stand-in.
 - With `--insecure-file-key` any program running as you can read the key.
 - The first start is a moment of trust. If there is no vault yet and a
   master key is already waiting in the keychain, credvalet refuses to start

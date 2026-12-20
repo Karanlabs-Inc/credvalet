@@ -105,7 +105,42 @@ scripts/bundle-app.sh
 ```
 
 The result is `build/CredValet.app`, signed for your Mac only. Nothing is
-installed anywhere else.
+installed anywhere else. `scripts/build-cli.sh` does the same for
+`credvalet` and `credvaletd`, in `build/cli`.
+
+To install what you built, as a person would have it:
+
+```sh
+./install.sh --build --app   # the app
+./install.sh --build         # or the two programs, with the daemon in the background
+```
+
+Give it `--prefix` and `--applications` to keep it away from an install
+you use. `./install.sh --help` lists the rest.
+
+## Making a release
+
+The version is `Brand.version` in `Sources/CredValetCore/Brand.swift`.
+Raise it, commit, and push. Then, on a Mac that has the Developer ID of
+the team `install.sh` names:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=<name> scripts/release.sh --upload
+```
+
+This builds the app and the two programs for Apple silicon and Intel,
+signs them, has Apple notarize them, makes the files in `dist/`, has
+`install.sh` install them into a folder it throws away, and uploads them
+as a draft release named `v<version>`. Look at the draft on GitHub and
+publish it there. `install.sh` downloads from the latest published
+release, so nothing changes for anybody before that.
+
+Without `--upload` nothing is uploaded. `--adhoc` tries the script without
+an identity. The head of the script says the rest, with how the profile
+for notarizing is made, once.
+
+After the first release, take the note that there is none out of the
+README's Install section, and change the status line at its top.
 
 ## Where things are
 

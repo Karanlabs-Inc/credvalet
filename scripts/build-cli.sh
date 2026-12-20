@@ -4,6 +4,7 @@
 #
 #   scripts/build-cli.sh
 #   SIGN_IDENTITY="Developer ID Application: Example (TEAMID)" scripts/build-cli.sh
+#   ARCHS="arm64 x86_64" scripts/build-cli.sh
 #
 # The result is build/cli/<tool> and build/cli/<tool>d, side by side: the
 # tool looks for the daemon next to itself when it sets up the background
@@ -47,10 +48,26 @@ for value in "$cli" "$version"; do
 done
 daemon="${cli}d"
 
-echo "Building $cli and $daemon $version ($configuration)"
-swift build -c "$configuration" --product "$cli"
-swift build -c "$configuration" --product "$daemon"
-bin="$(swift build -c "$configuration" --show-bin-path)"
+# ARCHS="arm64 x86_64" builds each program for both kinds of Mac, which is
+# what a release is. Without it they are built for this Mac only.
+architectures=""
+for architecture in ${ARCHS:-}; do
+    case "$architecture" in
+        arm64 | x86_64)
+            architectures="$architectures --arch $architecture"
+            ;;
+        *)
+            echo "build-cli: ARCHS can hold arm64 and x86_64, not $architecture" >&2
+            exit 1
+            ;;
+    esac
+done
+
+# $architectures is a list of words on purpose, and is not quoted.
+echo "Building $cli and $daemon $version ($configuration${ARCHS:+, $ARCHS})"
+swift build -c "$configuration" $architectures --product "$cli"
+swift build -c "$configuration" $architectures --product "$daemon"
+bin="$(swift build -c "$configuration" $architectures --show-bin-path)"
 
 out="build/cli"
 rm -rf "$out"

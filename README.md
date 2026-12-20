@@ -93,30 +93,35 @@ CredValet lives in your macOS menu bar with System, Light, and Dark modes, a `âŒ
 
 ## Install
 
-Built and tested on macOS 27 with **Xcode 27 (Swift 6.4)**; targets macOS 14+ (Xcode 26 may work; older Swift versions below 6.2 will not build `Package.resolved`).
+Needs macOS 14 or later, on Apple silicon or Intel.
+
+**The app** *(recommended)*: the menu bar app, approvals with Touch ID, and the `credvalet` command.
 
 ```sh
-git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
+curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.sh | bash -s -- --app
 ```
 
-**Option A: macOS App + bundled CLI** *(recommended)*
+**Command line only**: no app and no window. macOS starts the daemon at every login, so nothing has to stay open. A request that needs you comes up as a system dialog, and a yes is confirmed with Touch ID or your password.
 
 ```sh
-scripts/bundle-app.sh
-open build/CredValet.app
-sudo mkdir -p /usr/local/bin
-sudo ln -sf "$PWD/build/CredValet.app/Contents/Helpers/credvalet" /usr/local/bin/credvalet
+curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.sh | bash
 ```
 
-> Because `bundle-app.sh` signs locally for your Mac, macOS treats each rebuild as a new binary and asks for your login password once for the Keychain item. See [SECURITY.md](SECURITY.md#known-limits).
+Use one or the other: one vault has one daemon. Both lines take the latest [release](https://github.com/yusufkaran/credvalet/releases), compare it with the release's checksums, and install only programs signed with this project's Developer ID. Writing in `/usr/local/bin` asks for your password; `--prefix ~/.local` does without. `--uninstall` takes out what was installed and leaves your vault and its key. `--help` lists the rest, and [SECURITY.md](SECURITY.md#known-limits) says what the installer does and does not check.
 
-**Option B: CLI & headless daemon only**
+> **No release has been published yet.** Until one is, the same script builds from source, which needs **Xcode 27 (Swift 6.4)**:
+>
+> ```sh
+> git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
+> ./install.sh --build --app   # the app
+> ./install.sh --build         # or: command line only
+> ```
+>
+> A build of your own is signed for your Mac only, and anew each time: after a rebuild macOS asks once for your login password, for the vault's key. See [SECURITY.md](SECURITY.md#known-limits).
 
-```sh
-swift build -c release
-# binaries are in .build/release/credvalet and .build/release/credvaletd
-# run either the app or credvaletd, not both against the same vault
-```
+With the command line setup, `credvalet service status` shows how the daemon stands and `credvalet service remove` takes it out again.
+
+For development, `swift build -c release` leaves `credvalet` and `credvaletd` in `.build/release`, without the hardened runtime. Run `credvaletd` in a terminal and it asks there. `scripts/bundle-app.sh` and `scripts/build-cli.sh` make the app and the two programs in `build/` and install nothing.
 
 <details>
 <summary>Try it in a throwaway vault (never touches your Keychain)</summary>
