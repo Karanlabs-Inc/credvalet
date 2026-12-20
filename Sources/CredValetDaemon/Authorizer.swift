@@ -33,6 +33,9 @@ extension Daemon {
     ) throws -> AuditEntry.Outcome {
         let settings = state.read { $0.contents.settings }
         let refs = uses.map(\.record.ref.path)
+        // For the log: the records themselves, and not whichever records
+        // have these names by the time an entry is written.
+        let subjects = uses.map(\.record)
         // A place under each limit the uses fall under, taken when the
         // limit is looked at and given back unless the uses go ahead.
         // One action counts once against a limit, whatever the number of
@@ -63,7 +66,7 @@ extension Daemon {
             case .deny(let reason):
                 state.record(AuditEntry(
                     requester: requester.summary, processID: requester.processID, operation: operation,
-                    records: refs, target: target, outcome: .denied, detail: reason))
+                    records: refs, target: target, outcome: .denied, detail: reason), about: subjects)
                 throw CredValetError.denied(reason)
             }
         }
@@ -93,7 +96,7 @@ extension Daemon {
             case .denied(let reason):
                 state.record(AuditEntry(
                     requester: requester.summary, processID: requester.processID, operation: operation,
-                    records: refs, target: target, outcome: .denied, detail: reason))
+                    records: refs, target: target, outcome: .denied, detail: reason), about: subjects)
                 throw CredValetError.denied("not approved: \(reason)")
             }
         }
@@ -105,7 +108,7 @@ extension Daemon {
             AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: operation,
                 records: refs, target: target, outcome: outcome),
-            of: uses.map(\.record.id))
+            of: uses.map(\.record.id), about: subjects)
         for use in remembered {
             // The approval covers what was asked for and no more: saying
             // yes to a request the daemon sends is not saying yes to
@@ -137,14 +140,20 @@ extension Daemon {
     ///   - notice: why the change will not be made whatever the person
     ///     says, for a client's request. With it this always throws, in
     ///     the words of a no. See `ApprovalRequest.notice`.
+    ///   - subjects: the records the change is about, for the log, where
+    ///     they are not the ones that have the names in `records` now: a
+    ///     record that is about to be added. See `ClosedRecords.mark`.
     func approveChange(
         requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref],
-        origin: ChangeOrigin = .client, ownerReason: String? = nil, notice: String? = nil
+        origin: ChangeOrigin = .client, ownerReason: String? = nil, notice: String? = nil,
+        about subjects: [Record]? = nil
     ) throws {
         func refused(_ reason: String) {
-            state.record(AuditEntry(
-                requester: requester.summary, processID: requester.processID, operation: operation,
-                records: records.map(\.path), target: action, outcome: .denied, detail: reason))
+            state.record(
+                AuditEntry(
+                    requester: requester.summary, processID: requester.processID, operation: operation,
+                    records: records.map(\.path), target: action, outcome: .denied, detail: reason),
+                about: subjects)
         }
         switch origin {
         case .client:
@@ -171,10 +180,17 @@ extension Daemon {
     }
 
     /// Notes a change that was made.
-    func recordChange(requester: Requester, operation: String, records: [Ref], detail: String? = nil) {
-        state.record(AuditEntry(
-            requester: requester.summary, processID: requester.processID, operation: operation,
-            records: records.map(\.path), outcome: .changed, detail: detail))
+    ///
+    /// - Parameter subjects: as for `approveChange`: a record that was
+    ///   just removed.
+    func recordChange(
+        requester: Requester, operation: String, records: [Ref], detail: String? = nil, about subjects: [Record]? = nil
+    ) {
+        state.record(
+            AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: operation,
+                records: records.map(\.path), outcome: .changed, detail: detail),
+            about: subjects)
     }
 
     /// The record as it is now, for use after a person was asked.

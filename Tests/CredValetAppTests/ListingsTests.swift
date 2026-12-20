@@ -128,6 +128,28 @@ final class ListingsTests: XCTestCase {
             "The log has been altered: line 3 was changed")
     }
 
+    /// An entry about a record that is closed to agents is sealed in the
+    /// file, which any program can read. The app reads the log as its
+    /// owner, so the page shows such an entry in full, and the record is
+    /// among the ones that were used last.
+    func testAnEntryAboutAClosedRecordIsShownInFull() throws {
+        let vault = try TestVault()
+        defer { vault.stop() }
+        let name = "vault/root-password"
+        try vault.add(name, kind: .login, level: .offLimits)
+        _ = try vault.settled { try await $0.reveal(try Ref(name)) }
+
+        let rows = ActivityListing.rows(vault.owner.auditEntries(limit: ActivityListing.limit))
+        XCTAssertEqual(rows.map(\.operation), ["reveal", "add"])
+        XCTAssertEqual(rows.map(\.records), [name, name])
+        XCTAssertEqual(rows.first?.what, "field password")
+        XCTAssertEqual(RecentRecords.names(in: vault.owner.auditEntries(limit: RecentRecords.window)), [name])
+        XCTAssertEqual(
+            ActivityListing.verificationLine(vault.owner.verifyAudit()),
+            "The log is intact: 2 entries, none changed or removed.")
+        XCTAssertNil(try Data(contentsOf: vault.paths.auditLog).range(of: Data("root-password".utf8)))
+    }
+
     func testEveryOutcomeHasAWordAndAnIcon() {
         let outcomes: [AuditEntry.Outcome] = [.allowed, .approved, .denied, .failed, .changed]
         XCTAssertEqual(Set(outcomes.map(ActivityListing.title)).count, outcomes.count)

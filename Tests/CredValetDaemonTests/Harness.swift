@@ -98,9 +98,11 @@ final class Harness {
     ///   the person is there. Nobody is ever asked for a fingerprint.
     /// - Parameter sshAgent: whether the daemon serves SSH keys.
     /// - Parameter proxy: whether the daemon runs its proxy.
-    init(present: Bool = true, sshAgent: Bool = false, proxy: Bool = false) throws {
+    /// - Parameter home: the folder of an earlier harness whose daemon was
+    ///   stopped, to start a daemon on the vault and the log it left.
+    init(present: Bool = true, sshAgent: Bool = false, proxy: Bool = false, home existing: URL? = nil) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
-        home = URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
+        home = existing ?? URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = CredValetPaths(home: home)
