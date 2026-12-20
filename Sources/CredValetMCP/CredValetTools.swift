@@ -307,7 +307,9 @@ struct CredValetTools {
             }
             return ToolOutput(payload: [
                 "granted": .array(grants),
-                "note": "Until then, uses of these credentials by you go through without asking. The person can end the session at any time.",
+                "note": .string(
+                    "Until then, uses of these credentials by you go through without asking. The person can end the session at any time. "
+                        + "A request to a plain-http port on this machine is still asked about when another program holds the port than the one the person was shown."),
             ])
         }
     }

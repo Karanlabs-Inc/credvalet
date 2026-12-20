@@ -10,6 +10,11 @@ import CredValetCore
 /// request itself. Redirects are not followed: the next hop might be a host
 /// the secret must not reach. Any echo of the secret in the response is
 /// removed before the client sees it.
+///
+/// A plain-http host is on this machine, and is whichever program holds
+/// the port. For such a request the broker first finds out which program
+/// that is, so the person can be told, and sends only over a connection
+/// that this program has taken (`LocalListener`, `LoopbackHTTP`).
 struct HTTPBroker {
     let daemon: Daemon
 
@@ -113,8 +118,30 @@ struct HTTPBroker {
             throw CredValetError.invalid("the request body is too large")
         }
 
+        func note(_ outcome: AuditEntry.Outcome, _ reason: String) {
+            daemon.state.record(AuditEntry(
+                requester: requester.summary, processID: requester.processID, operation: "http",
+                records: [record.ref.path], target: parsed.shape.summary, outcome: outcome, detail: reason))
+        }
+
+        // A plain-http host is on this machine, and is whichever program
+        // holds the port. Who that is comes before anyone is asked: the
+        // person is told, and a request that would go to nobody, or to
+        // one of two programs, is not put to them at all. A host the
+        // record does not list is refused below, as it always was, and
+        // is not looked at.
+        var local: LocalDestination?
+        if record.allowsHost(scheme: parsed.shape.scheme, host: parsed.shape.host, port: parsed.shape.port) {
+            do {
+                local = try LocalListener.look(at: parsed.shape, requester: requester, commands: daemon.commands)
+            } catch let error as CredValetError {
+                note(error.code == .denied ? .denied : .failed, error.message)
+                throw error
+            }
+        }
+
         try daemon.authorize(
-            [IntendedUse(record: record, use: .http, request: parsed.shape)],
+            [IntendedUse(record: record, use: .http, request: parsed.shape, local: local)],
             requester: requester, operation: "http", action: "send \(parsed.shape.summary)",
             target: parsed.shape.summary)
 
@@ -122,16 +149,35 @@ struct HTTPBroker {
         let current = try daemon.current(record)
         let prepared = try prepare(call, parsed: parsed, record: current, recipe: recipe)
         let timeout = min(max(call.timeout ?? Self.defaultTimeout, 1), Self.maximumTimeout)
+        // The port may have changed hands while the person read the
+        // prompt. The connection is made to the address that was looked
+        // at, and the request is written only once the program that was
+        // named has taken it.
+        var connection: Int32?
+        if let local {
+            do {
+                connection = try LocalListener.connect(to: local, timeout: min(timeout, LocalListener.connectTimeout))
+            } catch let error as CredValetError {
+                note(error.code == .denied ? .denied : .failed, error.message)
+                throw error
+            }
+        }
+        defer { if let connection { close(connection) } }
         let outcome: Collector.Outcome
         do {
-            outcome = try Self.send(prepared.request, timeout: timeout)
+            if let connection {
+                outcome = try LoopbackHTTP.exchange(
+                    prepared.request, host: Self.hostHeader(parsed.shape), over: connection, timeout: timeout,
+                    limit: Self.maximumBodySize)
+            } else {
+                outcome = try Self.send(prepared.request, timeout: timeout)
+            }
         } catch {
             // Describe the failure without the request: its URL may hold
             // the secret as a query parameter or a path prefix.
-            let reason = prepared.redactor.redacting((error as NSError).localizedDescription)
-            daemon.state.record(AuditEntry(
-                requester: requester.summary, processID: requester.processID, operation: "http",
-                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason))
+            let text = (error as? CredValetError)?.message ?? (error as NSError).localizedDescription
+            let reason = prepared.redactor.redacting(text)
+            note(.failed, reason)
             throw CredValetError.failed("the request failed: \(reason)")
         }
 
@@ -160,8 +206,8 @@ struct HTTPBroker {
         var headers: [HeaderField] = []
         for (name, value) in outcome.headers {
             let lower = name.lowercased()
-            // URLSession has already decoded the body, so these two no
-            // longer describe it.
+            // The body has been decoded by now, by URLSession or by
+            // `LoopbackHTTP`, so these two no longer describe it.
             if lower == "content-encoding" || lower == "content-length" { continue }
             headers.append(HeaderField(name: name, value: prepared.redactor.redacting(value)))
         }
@@ -216,11 +262,12 @@ struct HTTPBroker {
 
     /// Whether a response body is, or may be, still in a content coding.
     ///
-    /// URLSession undoes gzip and leaves the header in place, so the header
-    /// alone does not say. This does not take its word for it: a body that
-    /// is said to be gzip counts as decoded only if it no longer starts the
-    /// way gzip data does. Any other coding was not asked for and cannot be
-    /// told apart from its decoded form, so it always counts as encoded.
+    /// URLSession undoes gzip and leaves the header in place, and so does
+    /// `LoopbackHTTP`, so the header alone does not say. This does not
+    /// take its word for it: a body that is said to be gzip counts as
+    /// decoded only if it no longer starts the way gzip data does. Any
+    /// other coding was not asked for and cannot be told apart from its
+    /// decoded form, so it always counts as encoded.
     static func isStillEncoded(_ outcome: Collector.Outcome) -> Bool {
         let codings = outcome.headers.filter { $0.0.lowercased() == "content-encoding" }
             .flatMap { $0.1.lowercased().split(separator: ",") }
@@ -354,6 +401,13 @@ struct HTTPBroker {
     }()
 
     // MARK: Sending
+
+    /// The `Host` header of a request: the name the client wrote, with
+    /// the port when it is not the scheme's own.
+    static func hostHeader(_ shape: RequestShape) -> String {
+        guard let port = shape.port, port != HostPattern.defaultPort(for: shape.scheme) else { return shape.host }
+        return "\(shape.host):\(port)"
+    }
 
     /// Sends a request and waits for the whole response.
     static func send(_ request: URLRequest, timeout: TimeInterval) throws -> Collector.Outcome {

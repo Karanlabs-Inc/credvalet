@@ -185,6 +185,17 @@ final class VaultState: @unchecked Sendable {
         }
     }
 
+    /// The program an approval that covers this use was given for, at one
+    /// address of this machine (`127.0.0.1:3000`). Nil if no approval
+    /// that covers the use names a program there.
+    func approvedListener(
+        recordID: UUID, scope: String, use: SecretUse, purpose: String? = nil, at address: String, now: Date = Date()
+    ) -> ApprovedListener? {
+        activeGrants(now: now).lazy.filter {
+            $0.recordID == recordID && $0.requesterScope == scope && $0.covers(use, purpose: purpose)
+        }.compactMap { $0.listeners?[address] }.first
+    }
+
     func noteUse(recordID: UUID, scope: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -193,22 +204,61 @@ final class VaultState: @unchecked Sendable {
         }
     }
 
+    /// Notes the programs on this machine a person said yes to, on the
+    /// approvals in effect that cover the use otherwise.
+    ///
+    /// Such an approval is left as it is in everything else: a yes to one
+    /// program on a port does not turn an approval for a session into a
+    /// shorter or a lesser one.
+    ///
+    /// - Returns: false if no approval in effect covers the use, so
+    ///   there was nothing to note them on.
+    func noteListeners(
+        _ listeners: [String: ApprovedListener], record: Record, requester: Requester, use: SecretUse,
+        purpose: String? = nil, now: Date = Date()
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let covering = grants.indices.filter {
+            grants[$0].isActive(at: now) && grants[$0].recordID == record.id
+                && grants[$0].requesterScope == requester.scope && grants[$0].covers(use, purpose: purpose)
+        }
+        guard !covering.isEmpty else { return false }
+        for index in covering {
+            grants[index].listeners = (grants[index].listeners ?? [:]).merging(listeners) { _, new in new }
+        }
+        onChange()
+        return true
+    }
+
     /// Adds a grant, replacing an earlier one for the same record,
     /// requester and purpose.
+    ///
+    /// - Parameter listeners: the programs on this machine the approval
+    ///   was given for, by address.
     @discardableResult
     func addGrant(
         record: Record, requester: Requester, duration: TimeInterval, session: String? = nil, handsOver: Bool,
-        purpose: String? = nil
+        purpose: String? = nil, listeners: [String: ApprovedListener] = [:]
     ) -> Grant {
         lock.lock()
         defer { lock.unlock() }
-        grants.removeAll {
-            $0.recordID == record.id && $0.requesterScope == requester.scope && $0.purpose == purpose
+        let now = Date()
+        func isReplaced(_ grant: Grant) -> Bool {
+            grant.recordID == record.id && grant.requesterScope == requester.scope && grant.purpose == purpose
         }
+        // The programs the earlier approval named stay named: the person
+        // said yes to them, and a yes to more does not take that back.
+        var named: [String: ApprovedListener] = [:]
+        for grant in grants where isReplaced(grant) && grant.isActive(at: now) {
+            named.merge(grant.listeners ?? [:]) { _, new in new }
+        }
+        named.merge(listeners) { _, new in new }
+        grants.removeAll(where: isReplaced)
         let grant = Grant(
             recordID: record.id, ref: record.ref, requesterScope: requester.scope,
-            requesterLabel: requester.summary, expiresAt: Date().addingTimeInterval(duration), session: session,
-            handsOver: handsOver, purpose: purpose)
+            requesterLabel: requester.summary, expiresAt: now.addingTimeInterval(duration), session: session,
+            handsOver: handsOver, purpose: purpose, listeners: named.isEmpty ? nil : named)
         grants.append(grant)
         onChange()
         return grant

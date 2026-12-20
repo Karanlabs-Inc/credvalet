@@ -51,6 +51,45 @@ public struct Requester: Codable, Sendable, Hashable {
     public var summary: String { "\(label) (pid \(rootProcessID))" }
 }
 
+/// The program an approval was given for, where a secret goes to whichever
+/// program holds a port: a plain-http host on this machine.
+///
+/// A process id is a number that is given out again, so the program is
+/// known by its id together with the time it started.
+public struct ApprovedListener: Codable, Sendable, Equatable {
+    public var processID: Int32
+    public var startTime: Double
+    /// Path of the program, for telling the person what it was.
+    public var executable: String
+
+    public init(processID: Int32, startTime: Double, executable: String) {
+        self.processID = processID
+        self.startTime = startTime
+        self.executable = executable
+    }
+
+    /// `/usr/bin/python3 (pid 4242)`
+    public var summary: String { "\(Self.shown(executable)) (pid \(processID))" }
+
+    /// A path as a line of a prompt can carry it.
+    ///
+    /// A path is whatever its owner called it, brackets and commas and
+    /// all, and the line it stands in goes on to say things about the
+    /// program: its process id, who started it. A path that could be read
+    /// as part of those is put in quotes, so it is seen to be one name.
+    public static func shown(_ path: String) -> String {
+        guard !path.isEmpty else { return "a program whose path cannot be read" }
+        let plain = path.unicodeScalars.allSatisfy { scalar in
+            switch scalar {
+            case "a"..."z", "A"..."Z", "0"..."9", "/", ".", "_", "-", "+", "@", " ": return true
+            default: return false
+            }
+        }
+        guard !plain else { return path }
+        return "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}
+
 /// An approval a person gave: this requester may use this record until it
 /// expires.
 public struct Grant: Codable, Sendable, Equatable, Identifiable {
@@ -73,11 +112,20 @@ public struct Grant: Codable, Sendable, Equatable, Identifiable {
     /// not thereby approved for logging in to servers. In words, as shown
     /// to the person: "SSH logins as 'deploy'". Nil covers every purpose.
     public var purpose: String?
+    /// The programs the approval reaches on this machine, by the address
+    /// they listen on (`127.0.0.1:3000`).
+    ///
+    /// A plain-http host on this machine is whoever holds the port, so an
+    /// approval for one is an approval for the program that held it when
+    /// the person said yes, and for no other. An address that is not in
+    /// here has not been approved, whatever else the approval covers.
+    public var listeners: [String: ApprovedListener]?
 
     public init(
         id: String = Grant.makeID(), recordID: UUID, ref: Ref, requesterScope: String,
         requesterLabel: String, createdAt: Date = Date(), expiresAt: Date,
-        session: String? = nil, uses: Int = 0, handsOver: Bool = false, purpose: String? = nil
+        session: String? = nil, uses: Int = 0, handsOver: Bool = false, purpose: String? = nil,
+        listeners: [String: ApprovedListener]? = nil
     ) {
         self.id = id
         self.recordID = recordID
@@ -90,6 +138,7 @@ public struct Grant: Codable, Sendable, Equatable, Identifiable {
         self.uses = uses
         self.handsOver = handsOver
         self.purpose = purpose
+        self.listeners = listeners
     }
 
     /// Whether this approval is enough for the given kind of use, for the

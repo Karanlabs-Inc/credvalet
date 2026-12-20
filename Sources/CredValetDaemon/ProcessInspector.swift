@@ -81,7 +81,10 @@ enum ProcessInspector {
         Requester(label: "unknown", isAgent: true, processID: pid, rootProcessID: pid)
     }
 
-    static func info(_ pid: pid_t) -> ProcessInfo? {
+    /// - Parameter withArguments: false leaves the command line out, for
+    ///   a caller that asks about many processes and wants only who they
+    ///   are and where they come from.
+    static func info(_ pid: pid_t, withArguments: Bool = true) -> ProcessInfo? {
         var bsd = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, size) == size else { return nil }
@@ -91,7 +94,7 @@ enum ProcessInspector {
         return ProcessInfo(
             pid: pid, parent: pid_t(bsd.pbi_ppid),
             startTime: Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000,
-            path: path, arguments: arguments(of: pid))
+            path: path, arguments: withArguments ? arguments(of: pid) : [])
     }
 
     /// The command line of a process, from `KERN_PROCARGS2`.
