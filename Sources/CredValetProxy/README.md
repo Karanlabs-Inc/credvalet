@@ -63,7 +63,8 @@ pointed at `certificatePEM` accepts the proxy's certificates.
    6. Request and response bodies are relayed as they arrive. Each side is
       read only while the other can take more.
    7. If the verdict carries byte strings to redact, they are removed from
-      the response head, body and trailers (`StreamRedactor`).
+      the response head, body and trailers (`StreamRedactor`). The verdict's
+      `found` is told which of them turned up.
    8. `completed` is called with the origin's status, or nil.
 4. **After a WebSocket upgrade** the connection is no longer HTTP. See
    below.
@@ -141,6 +142,18 @@ When a verdict lists byte strings in `redact`:
 
 A WebSocket upgrade is not offered to the origin while values have to be
 redacted (see below).
+
+A verdict can carry `found`, a function that is told what was taken out.
+It gets positions in `redact`, each position at most once for a request,
+the first time that byte string is replaced in the response's headers, body
+or trailers. It is called before the part of the response that held the
+value is passed on to the client, on an I/O thread, so it must be quick. A
+header value that was replaced as a whole because it lost bytes names no
+position: what stood in it is not known. The proxy does nothing else with
+the fact. What an echoed secret means, and what follows from it, is the
+policy's to decide: masking tells the client that the value was there, and
+a client that wrote a guess into its request learns from the mask whether
+the guess was right.
 
 The proxy removes exactly the byte strings it is given. Other encodings of
 a secret (URL-encoded, base64) are found only if the policy lists them. An

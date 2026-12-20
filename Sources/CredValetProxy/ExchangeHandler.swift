@@ -70,6 +70,8 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         /// Method of the request as sent to the origin.
         var originMethod: HTTPMethod = .GET
         var redactor: StreamRedactor?
+        /// Who is told which of the values to redact were found.
+        var onRedaction: (@Sendable ([Int]) -> Void)?
         var deadline: Scheduled<Void>?
         var originWasReused = false
         /// The end of the request has been read from the client.
@@ -470,7 +472,8 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         case .deny(let status, let reason):
             self.answer(status: (400...599).contains(status) ? status : 403, reason: reason)
 
-        case .forward(let rewritten, let redact):
+        case .forward(let rewritten, let redact, let found):
+            exchange.onRedaction = found
             guard let request = self.originRequest(from: rewritten, redact: redact, for: exchange) else {
                 return self.answer(
                     status: 502,
@@ -705,8 +708,10 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
                 // any client as if it had one.
                 interim.headers.remove(name: "content-length")
                 interim.headers.remove(name: "transfer-encoding")
-                if let redactor = exchange.redactor {
-                    interim.headers = Self.redacted(interim.headers, with: redactor)
+                if var redactor = exchange.redactor {
+                    interim.headers = Self.redacted(interim.headers, with: &redactor)
+                    exchange.redactor = redactor
+                    self.reportRedactions(of: exchange)
                 }
                 context.write(self.wrapOutboundOut(.head(interim, framing: .none)), promise: nil)
                 context.flush()
@@ -723,6 +728,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             }
             if exchange.redactor != nil {
                 let output = exchange.redactor?.process(buffer, allocator: context.channel.allocator)
+                self.reportRedactions(of: exchange)
                 if let output, output.readableBytes > 0 {
                     context.write(self.wrapOutboundOut(.body(output)), promise: nil)
                 }
@@ -896,8 +902,10 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
             close = true
         }
 
-        if let redactor = exchange.redactor {
-            head.headers = Self.redacted(head.headers, with: redactor)
+        if var redactor = exchange.redactor {
+            head.headers = Self.redacted(head.headers, with: &redactor)
+            exchange.redactor = redactor
+            self.reportRedactions(of: exchange)
         }
         if close {
             head.headers.remove(name: "keep-alive")
@@ -913,12 +921,15 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
 
     private func endResponse(trailers: HTTPHeaders?, for exchange: Exchange, context: ChannelHandlerContext) {
         var trailers = trailers
-        if exchange.redactor != nil {
-            if let rest = exchange.redactor?.finish(allocator: context.channel.allocator), rest.readableBytes > 0 {
-                context.write(self.wrapOutboundOut(.body(rest)), promise: nil)
+        if var redactor = exchange.redactor {
+            let rest = redactor.finish(allocator: context.channel.allocator)
+            if let fields = trailers {
+                trailers = Self.redacted(fields, with: &redactor)
             }
-            if let redactor = exchange.redactor, let fields = trailers {
-                trailers = Self.redacted(fields, with: redactor)
+            exchange.redactor = redactor
+            self.reportRedactions(of: exchange)
+            if rest.readableBytes > 0 {
+                context.write(self.wrapOutboundOut(.body(rest)), promise: nil)
             }
         }
         context.write(self.wrapOutboundOut(.end(trailers)), promise: nil)
@@ -1015,13 +1026,25 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     /// Header fields with redacted values. A field whose name contains a
-    /// value to redact is dropped: the marker is not a valid name.
-    private static func redacted(_ headers: HTTPHeaders, with redactor: StreamRedactor) -> HTTPHeaders {
+    /// value to redact is dropped: the marker is not a valid name. What
+    /// was found is kept by the redactor, for `reportRedactions`.
+    private static func redacted(_ headers: HTTPHeaders, with redactor: inout StreamRedactor) -> HTTPHeaders {
         var result = HTTPHeaders()
-        for (name, value) in headers where !redactor.matches(name) {
-            result.add(name: name, value: redactor.redact(value))
+        for (name, value) in headers where !redactor.matchesAndNote(name) {
+            result.add(name: name, value: redactor.redactAndNote(value))
         }
         return result
+    }
+
+    /// Tells the policy which of the values it wanted redacted have turned
+    /// up in the response since it was last told. Called after a part of
+    /// the response has been searched and before it is written, so the
+    /// policy knows by the time the client can.
+    private func reportRedactions(of exchange: Exchange) {
+        guard let report = exchange.onRedaction, let found = exchange.redactor?.takeFound(), !found.isEmpty else {
+            return
+        }
+        report(found)
     }
 
     // MARK: Failures and local answers

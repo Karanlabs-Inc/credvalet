@@ -273,6 +273,84 @@ final class StreamRedactorTests: XCTestCase {
         XCTAssertEqual(textOnly.redact("un caf\u{00E9}"), "un [X]")
         XCTAssertEqual(textOnly.redact("\u{FFFD}!"), "[X]")
     }
+
+    // MARK: What was found
+
+    private func buffer(_ text: String) -> ByteBuffer {
+        var buffer = self.allocator.buffer(capacity: text.utf8.count)
+        buffer.writeString(text)
+        return buffer
+    }
+
+    private func redactor(_ needles: [String]) throws -> StreamRedactor {
+        try XCTUnwrap(StreamRedactor(needles: needles.map { Data($0.utf8) }, marker: "[X]"))
+    }
+
+    /// Taking a value out says nothing to whoever has to know it was there.
+    func testItSaysWhichNeedlesWereFoundAndEachOnce() throws {
+        var redactor = try self.redactor(["first", "second", "third"])
+        XCTAssertEqual(redactor.takeFound(), [])
+        _ = redactor.process(self.buffer("a second and\n"), allocator: self.allocator)
+        XCTAssertEqual(redactor.takeFound(), [1])
+        // Told once, however often it is asked or the value comes again.
+        XCTAssertEqual(redactor.takeFound(), [])
+        _ = redactor.process(self.buffer("the second again, the first too\n"), allocator: self.allocator)
+        XCTAssertEqual(redactor.takeFound(), [0])
+        _ = redactor.finish(allocator: self.allocator)
+        XCTAssertEqual(redactor.takeFound(), [])
+    }
+
+    func testANeedleIsFoundOnceItsReplacementIsPassedOn() throws {
+        var redactor = try self.redactor(["secret"])
+        // The end of a piece waits, so nothing is decided about it yet.
+        XCTAssertEqual(String(buffer: redactor.process(self.buffer("a secret"), allocator: self.allocator)), "")
+        XCTAssertEqual(redactor.takeFound(), [])
+        XCTAssertEqual(String(buffer: redactor.process(self.buffer(" b\n"), allocator: self.allocator)), "a [X] b\n")
+        XCTAssertEqual(redactor.takeFound(), [0])
+
+        // Cut in two by the pieces, and found at the end of the stream.
+        var last = try self.redactor(["secret"])
+        _ = last.process(self.buffer("sec"), allocator: self.allocator)
+        _ = last.process(self.buffer("ret"), allocator: self.allocator)
+        XCTAssertEqual(last.takeFound(), [])
+        XCTAssertEqual(String(buffer: last.finish(allocator: self.allocator)), "[X]")
+        XCTAssertEqual(last.takeFound(), [0])
+
+        // What only begins like a needle was never there.
+        var none = try self.redactor(["secret"])
+        _ = none.process(self.buffer("a secre"), allocator: self.allocator)
+        _ = none.finish(allocator: self.allocator)
+        XCTAssertEqual(none.takeFound(), [])
+    }
+
+    func testEveryNeedleThatStoodThereIsNamedByItsPlaceInTheList() throws {
+        // The same bytes twice, nothing at all, one needle that begins
+        // another, one that begins inside another, and one that is absent.
+        var redactor = try self.redactor(["abcdef", "", "abc", "abcdef", "cdefgh", "zzz"])
+        XCTAssertEqual(
+            String(buffer: redactor.process(self.buffer("x abcdefgh y\n"), allocator: self.allocator)), "x [X] y\n")
+        XCTAssertEqual(redactor.takeFound(), [0, 2, 3, 4])
+    }
+
+    func testHeaderValuesAreNotedWhenAskedTo() throws {
+        var redactor = try self.redactor(["secret", "other"])
+        XCTAssertEqual(redactor.redact("Bearer secret"), "Bearer [X]")
+        XCTAssertTrue(redactor.matches("x-other-header"))
+        XCTAssertEqual(redactor.takeFound(), [])
+
+        XCTAssertEqual(redactor.redactAndNote("Bearer secret"), "Bearer [X]")
+        XCTAssertEqual(redactor.redactAndNote("nothing here"), "nothing here")
+        XCTAssertFalse(redactor.matchesAndNote("x-plain"))
+        XCTAssertEqual(redactor.takeFound(), [0])
+        XCTAssertTrue(redactor.matchesAndNote("x-other-header"))
+        XCTAssertEqual(redactor.takeFound(), [1])
+
+        // A value that goes as a whole because it cannot be read names no
+        // needle: nobody knows that one was in it.
+        var binary = try XCTUnwrap(StreamRedactor(needles: [Data([0x41, 0xFF, 0x42])], marker: "[X]"))
+        XCTAssertEqual(binary.redactAndNote("x A\u{FFFD}B y"), "[X]")
+        XCTAssertEqual(binary.takeFound(), [])
+    }
 }
 
 /// A small deterministic generator, so that a failure can be reproduced.

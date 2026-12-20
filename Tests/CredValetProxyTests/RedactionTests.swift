@@ -171,4 +171,58 @@ final class RedactionTests: ProxyTestCase {
                 + "hello from the origin\n200 0\n"
         )
     }
+
+    // MARK: The policy is told
+
+    /// What a policy was told was found, call by call.
+    private final class Found: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [[Int]] = []
+
+        var calls: [[Int]] { self.lock.withLock { self.seen } }
+        func add(_ places: [Int]) { self.lock.withLock { self.seen.append(places) } }
+    }
+
+    private func tellFound(to found: Found, redact others: [String] = []) {
+        let placeholder = self.placeholder
+        let secret = self.secret
+        self.policy.onRequest { head, _ in
+            let rewritten = head.setting(
+                "Authorization",
+                to: (head.values(of: "authorization").first ?? "").replacingOccurrences(of: placeholder, with: secret)
+            )
+            return .forward(
+                rewritten, redact: others.map { Data($0.utf8) } + [Data(secret.utf8)], found: { found.add($0) })
+        }
+    }
+
+    func testThePolicyIsToldOncePerRequestThatAValueCameBack() throws {
+        let found = Found()
+        self.tellFound(to: found, redact: ["a-value-that-never-comes-back"])
+        // In an interim response, the head, the body and the trailers of
+        // one answer: said once, by the value's place in the list.
+        let result = try self.request("/echo-everywhere")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertFalse(result.text.contains(self.secret), result.text)
+        XCTAssertEqual(found.calls, [[1]])
+
+        // The next request is another answer.
+        XCTAssertEqual(try self.request("/echo").exitCode, 0)
+        XCTAssertEqual(found.calls, [[1], [1]])
+        // In the headers alone, of an answer without a body.
+        XCTAssertEqual(try self.request("/echo", ["--head"]).exitCode, 0)
+        XCTAssertEqual(found.calls, [[1], [1], [1]])
+        // Cut in two by the chunks it came in.
+        XCTAssertEqual(try self.request("/echo-split").exitCode, 0)
+        XCTAssertEqual(found.calls, [[1], [1], [1], [1]])
+    }
+
+    func testAnAnswerWithoutTheValueTellsThePolicyNothing() throws {
+        let found = Found()
+        self.tellFound(to: found)
+        let result = try self.request("/hello")
+        XCTAssertEqual(result.exitCode, 0, result.errors)
+        XCTAssertEqual(self.origin.requests.first?.values(of: "authorization"), ["Bearer \(self.secret)"])
+        XCTAssertEqual(found.calls, [])
+    }
 }

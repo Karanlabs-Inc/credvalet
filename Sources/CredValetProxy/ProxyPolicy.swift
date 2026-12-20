@@ -82,7 +82,18 @@ public enum ProxyRequestVerdict: Sendable {
     /// 101 and the connection becomes a blind relay to that origin: nothing
     /// sent over it afterwards is evaluated or redacted. To refuse an
     /// upgrade, deny the request or remove the `Upgrade` header.
-    case forward(ProxyRequestHead, redact: [Data])
+    ///
+    /// `found` is called when byte strings of `redact` have turned up in
+    /// the response and been replaced, with their positions in `redact`.
+    /// A service that sends back what it was sent is something a policy
+    /// may want to know about, and the response alone no longer shows it.
+    /// Each position is reported once for the request, the first time its
+    /// byte string is found, and before the part of the response that
+    /// held it is passed on: the rest of the response may still be on its
+    /// way. A header value replaced as a whole because it could not be
+    /// read reports nothing. Called on an I/O thread: it must return
+    /// quickly and must not block.
+    case forward(ProxyRequestHead, redact: [Data], found: (@Sendable ([Int]) -> Void)? = nil)
     /// Refuse. `reason` is sent to the client as a plain-text body, so it must
     /// not contain anything secret.
     case deny(status: Int, reason: String)
