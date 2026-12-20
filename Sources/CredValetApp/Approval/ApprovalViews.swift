@@ -425,8 +425,17 @@ private struct SecretPromptView: View {
     @State private var text = ""
     @State private var problem: String?
     @State private var clipboardHasText = false
+    /// What there is to say about a value taken from the clipboard, which
+    /// is never in the field.
+    @State private var clipboardNote: String?
     /// False for a moment after the request appears.
     @State private var armed = false
+
+    /// The value is there only now, so this is where the person hears
+    /// that it could be found by trying. The requester does not.
+    private var guessableNote: String? {
+        clipboardNote ?? GuessableNote.text(typed: text, for: prompt)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -596,6 +605,7 @@ private struct SecretPromptView: View {
                 .foregroundStyle(Theme.textSecondary)
         }
 
+        ProblemText(message: guessableNote)
         ProblemText(message: problem)
     }
 
@@ -622,6 +632,7 @@ private struct SecretPromptView: View {
             return
         }
         problem = nil
+        clipboardNote = prompt.note(about: bytes)
         center.submitSecret(bytes, for: id, fromClipboard: true) {
             // The value is on its way into the vault. A copy left on the
             // clipboard would stay readable by every program.

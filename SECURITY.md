@@ -137,6 +137,12 @@ and it is a program somebody else wrote.
   approval for an SSH key covers one purpose, such as logging in as one
   user. An approval for a plain `http` port on this machine covers the
   program that held the port when you said yes, and no other.
+- **An answer that held the secret ends "for a while".** When a service
+  sends the secret back, credvalet masks it in the answer, writes that
+  down, and ends what you had approved for that requester and record. The
+  next request is asked about, and the prompt says why. What this stops
+  and what it cannot is under
+  [A service that sends back what it is sent](#known-limits).
 - **A prompt shows all of it, or there is no prompt.** What a yes allows
   is never cut to fit: a long line is wrapped, and a request with more to
   show than a prompt has room for is refused with a message that says so.
@@ -172,6 +178,10 @@ and it is a program somebody else wrote.
 - A way to read the master key or the decrypted vault from another process
   running as the same user, against a signed release build.
 - Secret values in logs, error messages, prompts or the audit log.
+- An answer, an error or an entry in the audit log that tells a client
+  whether a stored value is one that can be guessed.
+- A remembered approval that stays in place after an answer had a secret
+  masked, when the person gave it before they were told.
 - A use of a secret that leaves no entry in the audit log.
 - A change to the audit log that `credvalet audit verify` does not notice,
   other than the one named under [Known limits](#known-limits): an older
@@ -273,9 +283,85 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   `credvalet http` or the proxy at all: it could not be taken out of the answer.
 - Masking tells whoever reads the output that the value was there. A
   program that prints guesses learns from the mask whether a guess was
-  right, so a secret that can be guessed in a few thousand tries, a PIN or
-  a short password, is not safe in environment mode or behind a service
-  that echoes. Where the output is cut does not depend on the secret.
+  right. In environment mode nothing notices that, and nothing needs to:
+  the command holds the value and has simpler ways of telling it. Where
+  the agent holds nothing, behind `credvalet http` and the proxy, it is
+  the one way left, and the next group is about it. Where the output is
+  cut does not depend on the secret.
+
+**A service that sends back what it is sent**
+
+With `credvalet http` and the proxy an agent never has the value, but it
+writes most of the request. A record's host that sends back what it is
+sent returns the agent's text, and credvalet masks the secret wherever it
+finds it in the answer. A guess that comes back masked was the secret.
+The service does not have to send the secret itself back, only the text
+next to it.
+
+This cannot be closed. To leave the guess unmasked would be to leave the
+secret unmasked: one cannot be told from the other. What credvalet does
+is notice it, stop it from going on unattended, and tell you when a value
+is one that can be found this way.
+
+- **What is noticed.** A request whose answer had the secret masked
+  leaves an entry in the audit log with the outcome `masked`: the record,
+  the host and who asked. One entry for a request and record, however
+  many places were masked. The app's Activity page shows it as "Masked",
+  and `credvalet audit show` lists it. The entry is written after the
+  answer came, so a log that cannot be written at that moment does not
+  get it: it is counted among the missing entries, as a refusal is, and
+  the approval ends all the same.
+- **What is stopped.** An approval that was remembered ends for that
+  requester and record: "for a while", a session, and the yes to a
+  command that uses the record through the proxy. The next request is
+  asked about, and the prompt begins with a line that names the host and
+  says why you are asked again. A command that was running is asked about
+  each further request with that record, one at a time. For an answer
+  that arrives in pieces all of this happens when the secret is found,
+  not when the answer ends. A prompt that has no room left for the line
+  is not shown, like any prompt that cannot be shown in full, and the
+  request is refused.
+- **What your next yes means.** A yes to one request is a yes to that
+  request: the one after it asks again, with the same line. A yes that
+  lasts, given to a prompt that showed the line (for a while, for a
+  command, for a session), is your answer about that host. Until that
+  approval would have run out, four hours by default, further masked
+  answers from the same host are written down and end nothing. An answer
+  from another host of the record ends it again.
+- **What is only written down.** Where nothing was remembered there is
+  nothing to end, and the entry in the audit log is all there is. That is
+  so for "Allow once" with `credvalet http`, for records at the `open`
+  level, and for `strict` records with `credvalet http`, which are asked
+  about every time anyway. A request that an `allow` rule lets through is
+  let through after a masked answer as it was before: the rule is yours,
+  and it does not ask. Nothing brings these entries to you. Look at the
+  Activity page, or at `credvalet audit show`.
+- **What still gets through.** The answer that held the secret has been
+  given. One request can settle a guess, and one request can carry a
+  great many guesses, each of which comes back masked or not. Ending the
+  approval comes after that, and part of a long answer may be on its way
+  before the secret is found in it. So a secret that can be guessed, a
+  PIN, a short password, a word, is not safe behind a service that
+  echoes, whatever credvalet does. A long random key cannot be found this
+  way: nobody has enough guesses.
+- **What you are told about a value.** A value counts as one that can be
+  guessed when it has fewer than twelve characters, or is made of digits
+  only and has fewer than eighteen. When such a value is stored in a
+  record that names hosts, the person storing it is told: under the field
+  in the app's forms and in the panel a value is typed into, as a line in
+  the prompt for a record or a value that an agent sends in or has taken
+  from the clipboard, and on the terminal of an owner who types it there.
+  It is a note and stops nothing: a short password may be all a service
+  offers.
+- **Who is not told.** An agent. Replies, errors and the audit log are
+  the same for a value that can be guessed and one that cannot, and a
+  request with too much to show in a prompt is refused the same way
+  whether the note would have been in it or not. The one thing an answer
+  says about a length is older than this: a secret of fewer than six
+  characters is not sent in requests at all, and the refusal says so. The
+  note is on your screen, where anything that can record the screen can
+  read it. The app's own forms say nothing about a value they take from
+  the clipboard: they store it without looking at it.
 
 **The proxy**
 
@@ -485,8 +571,8 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   between: a log that does not end where its head record says is never
   taken as it is found, and the entries that follow carry the break. A use that cannot be written to the log is refused,
   so putting the log out of reach for a while hides nothing that was used.
-  Refusals and changes from that time are missing, and the log says how
-  many as soon as it can be written again. That count is kept by the
+  Refusals, changes and notes of masked answers from that time are
+  missing, and the log says how many as soon as it can be written again. That count is kept by the
   running daemon and is lost with it. What nothing here notices is an
   older copy of both log files, put back before credvalet starts the next
   time: everything since that copy is gone, and the chain still checks

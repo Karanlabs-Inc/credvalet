@@ -263,6 +263,8 @@ expiry (four hours by default), and what it covers.
   start time of the program that held it when the person said yes). See
   [A host on this machine](#a-host-on-this-machine).
 - Grants live in memory. Restarting the daemon ends them.
+- An answer that held the secret ends them for that requester and record
+  (`MaskedAnswers`, see below).
 
 The **requester** is derived from the process that connected
 (`ProcessInspector`). The daemon walks up the process tree. If it finds a
@@ -318,6 +320,43 @@ themselves (`Approver.answersByItself`, the fixed ones) are not counted.
 the command has started there is none, so a signal ends `credvalet` itself
 (`SignalForwarder`), the connection closes, and the request is taken back.
 
+### An answer that held the secret
+
+A service that sends back what it is sent lets a requester test a guess of
+a secret it never held: the right guess comes back masked. This is not
+closed. `HTTPBroker` and the proxy tell `Daemon.answerHeldSecret` when
+something was masked in an answer, once for a request and record, and it:
+
+- writes an entry with the outcome `masked` (record, host, requester),
+- ends the requester's grants for the record, and what a running command
+  was approved for at its start: its later requests with that record are
+  asked about one at a time,
+- makes the next prompt for that requester and record begin with a line
+  that names the host and says why it is asked again
+  (`maskedAnswerLines`). The line counts toward what a prompt can show,
+  and a prompt it does not fit in is refused.
+
+A yes that lasts (for a while, a command, a session), given to a prompt
+that showed the line, settles it for that host: until the approval would
+run out, masked answers from the host write their entry and end nothing.
+A yes to a single request settles nothing. Where nothing was remembered,
+"Allow once", `open` records and requests a rule allows, the entry is all
+there is. What was ended and who was told is kept in memory, as grants
+are.
+
+### A value that could be guessed
+
+`GuessableValue` in `CredValetCore` is the rule: fewer than twelve
+characters, or digits only and fewer than eighteen. For a value that will
+be sent in requests the person who stores it is told: a note in the app's
+forms and in the panel a value is typed into (`GuessableNote`,
+`SecretPrompt.note(about:)`), a line in the prompt for a change an agent
+asks for (`GuessableNotes.swift`), and a line on the owner's terminal
+(`credvalet add`, `credvalet set`). A client is told nothing. Replies,
+errors and audit entries do not depend on it, and the check whether a
+change fits into a prompt reserves the line for every value, so that a
+refusal does not either.
+
 ### The guard
 
 A click can be produced by a program, and so can a line typed into a
@@ -352,8 +391,10 @@ is already at the window. They pass `Daemon.confirmPresence` instead (see
 The client names a record and describes a request. The daemon checks the
 host, evaluates rules and approvals, attaches the secret as the recipe
 says, sends the request and returns the response with echoes of the secret
-removed (`HTTPBroker`). A client may not supply the header the credential
-goes in. Redirects are returned, not followed.
+removed (`HTTPBroker`). An answer that had one is written down and ends a
+remembered approval (see "An answer that held the secret"). A client may
+not supply the header the credential goes in. Redirects are returned, not
+followed.
 
 ### A host on this machine
 
@@ -426,11 +467,12 @@ proxy:
 - puts the secret where the recipe names a place, and refuses a request
   that has the placeholder anywhere else,
 - applies rules to the request as the command wrote it,
-- removes echoes of the secret from the response.
+- removes echoes of the secret from the response, and tells the daemon
+  when there was one, before that part of the response is passed on.
 
-The command's approval covers the record's level for all of its requests.
-Rules that deny or ask still apply to each one. The session ends with the
-command.
+The command's approval covers the record's level for all of its requests,
+until an answer holds the secret of one of its records. Rules that deny or
+ask still apply to each one. The session ends with the command.
 
 For a plain-http host on this machine the approval covers the programs
 that were listening when the command was approved, which its prompt names.
@@ -571,8 +613,9 @@ secret values.
 
 The entry for a use is written before the use, in `Daemon.authorize`, and
 the use depends on it (`VaultState.recordBeforeUse`): when the log cannot
-be written, the request, command or signature is refused. A refusal and a
-change are recorded after the fact and stand without their entry. Entries
+be written, the request, command or signature is refused. A refusal, a
+change and an answer that had a secret masked (outcome `masked`) are
+recorded after the fact and stand without their entry. Entries
 that could not be written are counted, and a note of how many are missing
 goes into the log as soon as it takes one again. An entry is written
 whole, line and head, or taken back.
@@ -641,7 +684,9 @@ connection.
 
 `InterceptingProxy` takes a `CertificateAuthority` and a `ProxyPolicy`. The
 policy decides what happens to a `CONNECT` (intercept, tunnel or deny) and
-what each intercepted request becomes. Whatever the policy says, the proxy:
+what each intercepted request becomes, and which byte strings are taken out
+of the response. It can ask to be told when one of them was found there.
+Whatever the policy says, the proxy:
 
 - listens on the loopback interface only,
 - sends a request to the host and port of the connection it arrived on,

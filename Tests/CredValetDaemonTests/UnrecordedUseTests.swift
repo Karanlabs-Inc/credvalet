@@ -18,6 +18,9 @@ final class UnrecordedUseTests: XCTestCase {
         server = try EchoServer()
         try harness.add(ref, secret: secret, hosts: [server.origin], auth: .bearer)
         harness.approver.forget()
+        // The entries counted here are those of the uses. An answer that
+        // held the secret would add one of its own.
+        server.isQuiet = true
     }
 
     override func tearDown() {
@@ -176,4 +179,50 @@ final class UnrecordedUseTests: XCTestCase {
         XCTAssertTrue(check.intact, check.problem ?? "")
         XCTAssertEqual(try harness.call(ReadAudit()).entries.map(\.operation), ["add", "audit"])
     }
+
+    /// An answer that held the secret is written down after the fact, so
+    /// a log that cannot be written does not undo it. What it ends has
+    /// ended all the same, and the log says an entry is missing.
+    func testAnApprovalEndsAlsoWhenTheMaskedAnswerCannotBeWrittenDown() throws {
+        server.isQuiet = false
+        let harness = self.harness!
+        let call = HTTPCall(ref: try Ref(ref), method: "GET", url: server.origin + "/hold")
+        let answer = Answer()
+        let answered = expectation(description: "the request was answered")
+        Thread.detachNewThread {
+            answer.set(Result { try harness.call(call) })
+            answered.fulfill()
+        }
+        // The use is in the log and the request is with the service,
+        // which sends the credential back and then waits.
+        let deadline = Date().addingTimeInterval(10)
+        while server.received.isEmpty, Date() < deadline { usleep(20_000) }
+        XCTAssertEqual(server.received.count, 1)
+        try takeTheLogAway()
+        server.release()
+        wait(for: [answered], timeout: 15)
+
+        let reply = try XCTUnwrap(answer.result).get()
+        XCTAssertEqual(reply.status, 200)
+        XCTAssertTrue(String(decoding: reply.body, as: UTF8.self).contains("auth: Bearer [redacted by credvalet]"))
+        XCTAssertTrue(try harness.call(ListGrants()).grants.isEmpty)
+
+        try putTheLogBack()
+        let entries = try harness.call(ReadAudit()).entries
+        XCTAssertEqual(entries.map(\.operation), ["add", "http", "audit"])
+        XCTAssertTrue(entries[2].detail?.hasPrefix("the log could not be written: 1 entry is missing from ") == true, entries[2].detail ?? "")
+        // And the next request says why it asks.
+        server.isQuiet = true
+        _ = try send()
+        XCTAssertTrue(harness.approver.requests.last?.details.contains { $0.contains("contained the secret") } == true)
+    }
+}
+
+/// What a request made on another thread came back with.
+private final class Answer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Result<HTTPCall.Reply, Error>?
+
+    var result: Result<HTTPCall.Reply, Error>? { lock.withLock { value } }
+    func set(_ result: Result<HTTPCall.Reply, Error>) { lock.withLock { value = result } }
 }

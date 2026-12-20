@@ -83,13 +83,16 @@ extension Daemon {
         var wentAhead = false
         defer { if !wentAhead { state.releaseRates(places) } }
         var toAsk: [(use: IntendedUse, rememberable: Bool)] = []
+        // What a command was approved for at its start ends with an
+        // answer that held a secret of its records. See MaskedAnswers.
+        let standingEnded = standingApprovalEnded(for: uses, requester: requester)
 
         for use in uses {
             let decision = Policy.decide(
                 record: use.record, use: use.use, request: use.request,
                 hasGrant: hasApproval(
                     for: use.record, use: use.use, purpose: use.purpose, local: use.local, requester: requester),
-                levelSatisfied: levelSatisfied(use),
+                levelSatisfied: !standingEnded && levelSatisfied(use),
                 globalRules: settings.rules,
                 overLimit: { key, limit in
                     if places[key] != nil { return false }
@@ -129,6 +132,10 @@ extension Daemon {
                     approvedBefore: use.approvedBefore)
             }
             details = toAsk.flatMap { item in item.use.local.map { lines($0, for: item.use) } ?? [] } + details
+            // Why an approval that was given is asked for again, before
+            // anything a client had a hand in.
+            let afterMaskedAnswer = maskedAnswerLines(for: toAsk.map(\.use.record), requester: requester)
+            details.insert(contentsOf: afterMaskedAnswer, at: 0)
             if let note = toAsk.compactMap({ $0.use.request?.pathNote }).first { details.append(note) }
             // A command has made no request yet. The programs that listen
             // where its secrets may go are named if the prompt has room
@@ -203,6 +210,11 @@ extension Daemon {
         }
         state.settleRates(places)
         wentAhead = true
+        // A yes that lasts, given with the line about a masked answer in
+        // view: for a while, or to a command and not to one request.
+        approvedAfterMaskedAnswer(
+            toAsk.filter { !remembered.isEmpty || $0.use.request == nil }.map(\.use.record),
+            lasting: true, requester: requester, duration: settings.grantDuration)
         for use in uses { state.noteUse(recordID: use.record.id, scope: requester.scope) }
         return Authorization(outcome: outcome, listeners: outcome == .approved ? shown : [])
     }

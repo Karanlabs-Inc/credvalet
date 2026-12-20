@@ -716,6 +716,8 @@ struct AddRecordSheet: View {
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5, design: .monospaced))
                         }
+                        // A note, and no more: saving goes on as before.
+                        ProblemText(message: form.guessableNote)
                     case .clipboard:
                         HStack(alignment: .top, spacing: 8) {
                             Glyph(clipboardHasText ? .checkCircle : .warningTriangle, size: 15, line: 1.5)

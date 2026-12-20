@@ -391,6 +391,47 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(redactor.process(Data("x alpha-0123456789-SHARED".utf8)), Data("x \(marker)".utf8))
         XCTAssertEqual(redactor.finish(), Data())
     }
+
+    // MARK: Saying that something was replaced
+
+    func testACompleteTextSaysHowManyPlacesWereReplaced() {
+        let redactor = Redactor(secrets: [Data(secret.utf8)])
+        let encoded = Data(secret.utf8).base64EncodedString()
+
+        var replaced = 0
+        XCTAssertEqual(redactor.redacting("nothing to see", replaced: &replaced), "nothing to see")
+        XCTAssertEqual(replaced, 0)
+
+        XCTAssertEqual(redactor.redacting("a=\(secret) b=\(encoded)", replaced: &replaced), "a=\(marker) b=\(marker)")
+        XCTAssertEqual(replaced, 2)
+
+        // The count is added to, so one number can cover the headers and
+        // the body of an answer.
+        XCTAssertEqual(redactor.redacting(Data(secret.utf8), replaced: &replaced), Data(marker.utf8))
+        XCTAssertEqual(replaced, 3)
+    }
+
+    func testAStreamCountsAValueThatArrivesInPieces() {
+        var redactor = Redactor(secrets: [Data(secret.utf8)])
+        XCTAssertEqual(redactor.replacements, 0)
+
+        _ = redactor.process(Data("key=\(secret.prefix(10))".utf8))
+        XCTAssertEqual(redactor.replacements, 0, "half a value is not a value yet")
+        _ = redactor.process(Data("\(secret.dropFirst(10)) and \(secret)".utf8))
+        _ = redactor.finish()
+        XCTAssertEqual(redactor.replacements, 2)
+    }
+
+    func testLookingAtACompleteTextLeavesTheStreamsCountAlone() {
+        var redactor = Redactor(secrets: [Data(secret.utf8)])
+        _ = redactor.process(Data("one \(secret) ".utf8))
+        XCTAssertEqual(redactor.replacements, 1)
+
+        var replaced = 0
+        _ = redactor.redacting("two \(secret)", replaced: &replaced)
+        XCTAssertEqual(replaced, 1)
+        XCTAssertEqual(redactor.replacements, 1)
+    }
 }
 
 final class LineEndTests: XCTestCase {

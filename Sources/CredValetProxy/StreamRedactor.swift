@@ -22,6 +22,13 @@ struct StreamRedactor {
     static let marker = "[REDACTED]"
 
     private let needles: [[UInt8]]
+    /// For each needle, the places it had in the list this was made from.
+    /// The same bytes given twice are looked for once, and stand for both.
+    private let places: [[Int]]
+    /// The needles that have been found in the stream at some point.
+    private var wasFound: [Bool]
+    /// Those of them `takeFound` has not handed out yet.
+    private var unreported: [Int] = []
     private let marker: [UInt8]
     private let longest: Int
     /// How many bytes at the end of a piece wait for the next one. At least
@@ -46,12 +53,20 @@ struct StreamRedactor {
     /// Returns nil when there is nothing to look for.
     init?(needles: [Data], marker: String = StreamRedactor.marker) {
         var unique: [[UInt8]] = []
-        for needle in needles where !needle.isEmpty {
+        var places: [[Int]] = []
+        for (place, needle) in needles.enumerated() where !needle.isEmpty {
             let bytes = [UInt8](needle)
-            if !unique.contains(bytes) { unique.append(bytes) }
+            if let index = unique.firstIndex(of: bytes) {
+                places[index].append(place)
+            } else {
+                unique.append(bytes)
+                places.append([place])
+            }
         }
         guard let longest = unique.map(\.count).max() else { return nil }
         self.needles = unique
+        self.places = places
+        self.wasFound = [Bool](repeating: false, count: unique.count)
         self.marker = Array(marker.utf8)
         self.longest = longest
         self.holdBack = ((longest - 1) / Self.holdBackStep + 1) * Self.holdBackStep
@@ -64,9 +79,10 @@ struct StreamRedactor {
     /// Takes the next piece of the stream and returns what may be passed on.
     mutating func process(_ input: ByteBuffer, allocator: ByteBufferAllocator) -> ByteBuffer {
         var output = allocator.buffer(capacity: self.carry.count + input.readableBytes)
+        var found: [Int] = []
         if self.carry.isEmpty {
             input.withUnsafeReadableBytes { bytes in
-                let done = self.scan(bytes, covered: 0, final: false, into: &output)
+                let done = self.scan(bytes, covered: 0, final: false, into: &output, found: &found)
                 self.carry = Array(bytes[done.consumed...])
                 self.covered = done.covered
             }
@@ -74,21 +90,68 @@ struct StreamRedactor {
             var work = self.carry
             input.withUnsafeReadableBytes { work.append(contentsOf: $0) }
             work.withUnsafeBytes { bytes in
-                let done = self.scan(bytes, covered: self.covered, final: false, into: &output)
+                let done = self.scan(bytes, covered: self.covered, final: false, into: &output, found: &found)
                 self.carry = Array(bytes[done.consumed...])
                 self.covered = done.covered
             }
         }
+        self.note(found)
         return output
     }
 
     /// Ends the stream and returns what was still held back.
     mutating func finish(allocator: ByteBufferAllocator) -> ByteBuffer {
         var output = allocator.buffer(capacity: self.carry.count)
-        self.carry.withUnsafeBytes { _ = self.scan($0, covered: self.covered, final: true, into: &output) }
+        var found: [Int] = []
+        self.carry.withUnsafeBytes { _ = self.scan($0, covered: self.covered, final: true, into: &output, found: &found) }
         self.carry = []
         self.covered = 0
+        self.note(found)
         return output
+    }
+
+    // MARK: What was found
+
+    // Taking a value out says nothing to whoever has to know that it was
+    // there. A service that sends a secret back is worth noticing: it
+    // tells whoever chose what else it sent whether a guess was right.
+
+    /// The needles that were found and replaced since this was last asked,
+    /// as their places in the list given to `init`, in rising order.
+    ///
+    /// Each is named once, the first time it is found, however often it
+    /// comes after that. A needle counts as found when its replacement is
+    /// in what `process`, `finish` or the header functions that note
+    /// returned: one that may still be beginning in the held-back end of a
+    /// piece is not found yet. A header value that was replaced as a whole
+    /// because it could not be read names no needle. Nobody knows that
+    /// one was in it.
+    mutating func takeFound() -> [Int] {
+        guard !self.unreported.isEmpty else { return [] }
+        defer { self.unreported = [] }
+        return self.unreported.flatMap { self.places[$0] }.sorted()
+    }
+
+    private mutating func note(_ found: [Int]) {
+        for index in found where !self.wasFound[index] {
+            self.wasFound[index] = true
+            self.unreported.append(index)
+        }
+    }
+
+    /// `redact`, and what was found is kept for `takeFound`.
+    mutating func redactAndNote(_ text: String) -> String {
+        var found: [Int] = []
+        let result = self.redact(text, found: &found)
+        self.note(found)
+        return result
+    }
+
+    /// `matches`, and what was found is kept for `takeFound`.
+    mutating func matchesAndNote(_ text: String) -> Bool {
+        let found = self.needlesFound(in: text)
+        self.note(found)
+        return !found.isEmpty
     }
 
     /// Replaces in a complete string, for header values.
@@ -99,20 +162,30 @@ struct StreamRedactor {
     /// so such a value is replaced as a whole. A value without U+FFFD is
     /// byte for byte what was sent, and is searched like a body.
     func redact(_ text: String) -> String {
+        var found: [Int] = []
+        return self.redact(text, found: &found)
+    }
+
+    private func redact(_ text: String, found: inout [Int]) -> String {
         if self.hasNeedleThatIsNotText, text.unicodeScalars.contains("\u{FFFD}") {
             return String(decoding: self.marker, as: UTF8.self)
         }
         var output = ByteBufferAllocator().buffer(capacity: text.utf8.count)
         var copy = text
-        copy.withUTF8 { _ = self.scan(UnsafeRawBufferPointer($0), covered: 0, final: true, into: &output) }
+        copy.withUTF8 { _ = self.scan(UnsafeRawBufferPointer($0), covered: 0, final: true, into: &output, found: &found) }
         return String(buffer: output)
     }
 
     /// Whether a complete string contains any of the needles.
     func matches(_ text: String) -> Bool {
+        !self.needlesFound(in: text).isEmpty
+    }
+
+    /// The needles a complete string contains.
+    private func needlesFound(in text: String) -> [Int] {
         var copy = text
         return copy.withUTF8 { bytes in
-            self.needles.contains { Self.find($0, in: UnsafeRawBufferPointer(bytes), from: 0) != nil }
+            self.needles.indices.filter { Self.find(self.needles[$0], in: UnsafeRawBufferPointer(bytes), from: 0) != nil }
         }
     }
 
@@ -122,10 +195,12 @@ struct StreamRedactor {
     ///
     /// - Parameter covered: how many bytes at the start are part of a value
     ///   that was replaced before. Nothing is written for them.
+    /// - Parameter found: the needles that were found and replaced are
+    ///   added to this, each once.
     /// - Returns: the bytes dealt with, and how many of the bytes after
     ///   them are part of a value that has been replaced here.
     private func scan(
-        _ bytes: UnsafeRawBufferPointer, covered: Int, final: Bool, into output: inout ByteBuffer
+        _ bytes: UnsafeRawBufferPointer, covered: Int, final: Bool, into output: inout ByteBuffer, found: inout [Int]
     ) -> (consumed: Int, covered: Int) {
         let count = bytes.count
         guard count > 0 else { return (0, 0) }
@@ -181,6 +256,11 @@ struct StreamRedactor {
             // A match that starts at or after the limit is not decided
             // yet: more input may reveal a longer one at the same place.
             guard matchPosition < limit else { break }
+            // Every needle that stands here, not only the longest: each
+            // of them was in the stream.
+            for index in self.needles.indices where nextMatch[index] == matchPosition && !found.contains(index) {
+                found.append(index)
+            }
             if matchPosition >= replacedEnd {
                 output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[written..<matchPosition]))
                 output.writeBytes(self.marker)

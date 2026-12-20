@@ -131,12 +131,14 @@ In a second terminal, with the same `CREDVALET_HOME`, add a key. `credvalet` her
 paste the value, and it does not appear on the screen. Type anything and
 press Enter. Then say yes in the first terminal, which asks whether the
 record may be added. Since you could not see what you typed, you are told
-how long the stored value is:
+how long the stored value is, and for one as short as this that it could
+be guessed:
 
 ```console
 $ credvalet add demo/httpbin --host https://httpbin.org --auth bearer
 Value for demo/httpbin (hidden, paste or type, then Enter):
 Stored a value of 8 characters.
+This value is short enough to be guessed. A service that sends back what it is sent lets an agent test guesses, many in one request. A long random key does not have this problem.
 Added credvalet://demo/httpbin
 ref        credvalet://demo/httpbin
 kind       api-key
@@ -158,8 +160,11 @@ $ credvalet http GET https://httpbin.org/bearer
 }
 ```
 
-The service echoed the key back, and credvalet removed it from the answer. The
-same key, given to a program:
+The service echoed the key back, and credvalet removed it from the answer. It
+also wrote that down, as `credvalet audit show` will tell you, and if you
+had answered "for a while" that approval would have ended here: a service
+that echoes can be used to test guesses of a key, so the next request asks
+you again and says why. The same key, given to a program:
 
 ```console
 $ credvalet run -e TOKEN=credvalet://demo/httpbin -- sh -c 'echo "I hold: $TOKEN"; curl -s -H "Authorization: Bearer $TOKEN" https://httpbin.org/bearer'
@@ -616,6 +621,14 @@ credvalet edit myapp/stripe/prod --level strict
 for that record, for the agent that asked, and for the kind of use you
 approved. Saying yes to requests does not say yes to handing the value to
 a program.
+
+It ends early when a service sends the key back in its answer. credvalet
+masks the key there, notes it in the audit log, and asks you about the
+next request, with a line in the prompt that says why. A service that
+sends back what it is sent lets an agent test guesses of a key it never
+held, which is why a short password is a poor thing to keep behind one.
+[SECURITY.md](SECURITY.md#known-limits) says what this stops and what it
+cannot.
 
 ### Sessions
 

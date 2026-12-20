@@ -112,13 +112,33 @@ public struct SecretPrompt: Sendable {
     /// with these words in place of the field, and can only be dismissed.
     /// See `ApprovalRequest.notice`.
     public var notice: String?
+    /// Whether the value will be sent in requests, to the hosts the record
+    /// names. The daemon cannot say anything about a value before it is
+    /// typed, so whoever shows this prompt does: if what is typed is
+    /// short enough to be guessed (`GuessableValue`), the person is told
+    /// there, where no requester reads along.
+    public var sentInRequests: Bool
 
-    public init(requester: Requester, ref: Ref, field: String, details: [String] = [], notice: String? = nil) {
+    public init(
+        requester: Requester, ref: Ref, field: String, details: [String] = [], notice: String? = nil,
+        sentInRequests: Bool = false
+    ) {
         self.requester = requester
         self.ref = ref
         self.field = field
         self.details = details
         self.notice = notice
+        self.sentInRequests = sentInRequests
+    }
+}
+
+extension SecretPrompt {
+    /// What to tell the person about the value they entered, or nil if
+    /// there is nothing to tell: it is sent in requests and is short
+    /// enough to be guessed. For whoever shows the prompt, and for the
+    /// person's eyes only.
+    public func note(about value: Data) -> String? {
+        sentInRequests && GuessableValue.isGuessable(value) ? GuessableValue.note : nil
     }
 }
 
@@ -405,6 +425,11 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
             return nil
         }
         Self.write("\n", to: terminal)
+        // Said here, on the person's terminal, now that the value is
+        // there. The requester gets the same answer either way.
+        if let note = prompt.note(about: Data(value.utf8)) {
+            Self.write("    note: \(note)\n", to: terminal)
+        }
         return value.isEmpty ? nil : Data(value.utf8)
     }
 

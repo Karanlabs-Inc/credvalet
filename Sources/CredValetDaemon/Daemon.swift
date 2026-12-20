@@ -69,6 +69,9 @@ public final class Daemon: @unchecked Sendable {
     /// How many requests of each requester wait for a person now. See
     /// `maximumWaitingPerRequester`.
     let waiting = WaitingRequests()
+    /// Answers that held the secret they were asked for with, and what
+    /// the person has been told about them.
+    let maskedAnswers = MaskedAnswers()
 
     public var paths: CredValetPaths { configuration.paths }
 

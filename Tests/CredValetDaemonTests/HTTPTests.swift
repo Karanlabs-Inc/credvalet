@@ -335,6 +335,9 @@ final class HTTPTests: XCTestCase {
 
         _ = try harness.call(AddRule(host: "*", rule: try AccessRule(parsing: "limit * /v1/** 2/min")))
         harness.approver.forget()
+        // The approval given with the first request is what the later
+        // ones go by. An answer that held the secret would end it.
+        server.isQuiet = true
 
         _ = try call("GET", "/v1/models")
         // A request that was refused for another reason uses up nothing,
@@ -394,6 +397,8 @@ final class HTTPTests: XCTestCase {
     /// Saying yes to a request the daemon sends is not saying yes to
     /// handing the secret to a program.
     func testAnApprovalForRequestsDoesNotCoverHandingTheSecretOut() throws {
+        // An approval that lasts: the service does not send the key back.
+        server.isQuiet = true
         _ = try call("GET", "/v1/models")
         XCTAssertEqual(harness.approver.requests.count, 1)
         XCTAssertTrue(harness.approver.requests[0].rememberable)

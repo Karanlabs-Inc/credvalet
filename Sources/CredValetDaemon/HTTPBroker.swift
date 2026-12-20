@@ -203,15 +203,25 @@ struct HTTPBroker {
             throw CredValetError.failed(reason)
         }
 
+        // How many places of the answer held the credential. Taking it
+        // out is not all there is to do about a service that sends it
+        // back: see MaskedAnswers.
+        var masked = 0
         var headers: [HeaderField] = []
         for (name, value) in outcome.headers {
             let lower = name.lowercased()
             // The body has been decoded by now, by URLSession or by
             // `LoopbackHTTP`, so these two no longer describe it.
             if lower == "content-encoding" || lower == "content-length" { continue }
-            headers.append(HeaderField(name: name, value: prepared.redactor.redacting(value)))
+            headers.append(HeaderField(name: name, value: prepared.redactor.redacting(value, replaced: &masked)))
         }
-        var body = prepared.redactor.redacting(outcome.body)
+        var body = prepared.redactor.redacting(outcome.body, replaced: &masked)
+        if masked > 0 {
+            daemon.answerHeldSecret(
+                of: current, requester: requester, operation: "http", target: parsed.shape.summary,
+                host: Daemon.hostLabel(scheme: parsed.shape.scheme, host: parsed.shape.host, port: parsed.shape.port),
+                underCommand: false)
+        }
         if outcome.truncated {
             body = Data(body.dropLast(Self.cutOffTail(longestForm: prepared.longestForm)))
         }

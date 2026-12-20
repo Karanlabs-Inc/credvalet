@@ -114,6 +114,23 @@ final class ListingsTests: XCTestCase {
         XCTAssertEqual(Set(rows.map(\.id)).count, 2)
     }
 
+    func testAnAnswerThatHeldTheSecretIsARowAPersonCanRead() {
+        let rows = ActivityListing.rows(
+            [
+                entry(
+                    1, at: "2026-12-17T09:30:01.000Z", operation: "http", records: ["myapp/stripe"],
+                    target: "POST https://api.example.com/echo", outcome: .masked,
+                    detail: "the answer from api.example.com contained the secret, and it was masked"),
+            ],
+            now: now, timeZone: utc, locale: locale)
+
+        XCTAssertEqual(ActivityListing.title(rows[0].outcome), "Masked")
+        XCTAssertEqual(rows[0].records, "myapp/stripe")
+        XCTAssertEqual(
+            rows[0].what,
+            "POST https://api.example.com/echo — the answer from api.example.com contained the secret, and it was masked")
+    }
+
     func testTheLineAboutTheLogSaysWhetherItHolds() {
         XCTAssertEqual(ActivityListing.verificationLine(AuditVerification(intact: true, entries: 0)), "The log is empty.")
         XCTAssertEqual(
@@ -151,7 +168,7 @@ final class ListingsTests: XCTestCase {
     }
 
     func testEveryOutcomeHasAWordAndAnIcon() {
-        let outcomes: [AuditEntry.Outcome] = [.allowed, .approved, .denied, .failed, .changed]
+        let outcomes: [AuditEntry.Outcome] = [.allowed, .approved, .denied, .failed, .changed, .masked]
         XCTAssertEqual(Set(outcomes.map(ActivityListing.title)).count, outcomes.count)
         XCTAssertEqual(Set(outcomes.map(ActivityListing.icon)).count, outcomes.count)
     }

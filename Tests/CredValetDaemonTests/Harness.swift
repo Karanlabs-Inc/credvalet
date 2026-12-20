@@ -322,9 +322,23 @@ final class EchoServer: @unchecked Sendable {
     private let listener: Int32
     private let lock = NSLock()
     private var seen: [Received] = []
+    private let held = DispatchSemaphore(value: 0)
+    private var silent = false
+
+    /// Whether answers leave out what the request was: `{"ok": true}` and
+    /// no more. A service that sends a credential back ends the approval
+    /// the request was sent under, so a test about approvals that last
+    /// talks to one that does not.
+    var isQuiet: Bool {
+        get { lock.withLock { silent } }
+        set { lock.withLock { silent = newValue } }
+    }
 
     var received: [Received] { lock.withLock { seen } }
     var origin: String { "http://127.0.0.1:\(port)" }
+
+    /// Lets an answer to `/hold` go on to its end.
+    func release() { held.signal() }
 
     init() throws {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
@@ -417,6 +431,18 @@ final class EchoServer: @unchecked Sendable {
             payload = credential.prefix(credential.count / 2)
             answer = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-\(max(payload.count - 1, 0))/\(credential.count)\r\n"
                 + "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+        } else if request.target.hasPrefix("/hold") {
+            // An answer that comes in pieces, as a stream does: what the
+            // client sent as its credential first, and the end only when
+            // the test lets it go on.
+            let first = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
+                + "auth: \(headers["authorization"] ?? "")\n"
+            try? Wire.writeAll(Data(first.utf8), to: client)
+            _ = held.wait(timeout: .now() + 10)
+            answer = "the end\n"
+        } else if isQuiet {
+            payload = Data(#"{"ok": true}"#.utf8)
+            answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
         } else if request.target.hasPrefix("/status/"), let code = Int(request.target.dropFirst("/status/".count).prefix(3)) {
             // Answers with that status, as a service does when it is
             // asked about a key.

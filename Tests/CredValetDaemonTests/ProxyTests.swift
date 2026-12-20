@@ -174,6 +174,9 @@ final class ProxyTests: XCTestCase {
         changes.rules = [try AccessRule(parsing: "deny DELETE /v1/**"), try AccessRule(parsing: "ask POST /v1/charges")]
         _ = try harness.call(Edit(ref: try Ref("demo/local"), changes: changes))
         harness.approver.forget()
+        // The command's approval is remembered from one run to the next,
+        // which an answer that held the secret would end.
+        server.isQuiet = true
 
         let blocked = try run("\(curl) -sS -X DELETE -w '%{http_code}' -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/things/1'")
         XCTAssertTrue(blocked.output.contains("blocked by rule: deny DELETE /v1/**"), blocked.output)
@@ -200,6 +203,9 @@ final class ProxyTests: XCTestCase {
     func testAStrictRecordIsAskedAboutOncePerCommand() throws {
         try harness.add("demo/strict", secret: secret, hosts: [server.origin], auth: .bearer, level: .strict)
         harness.approver.forget()
+        // A service that does not send the key back. With one that does,
+        // the command is asked again: see MaskedAnswerTests.
+        server.isQuiet = true
         let result = try harness.run(
             ["/bin/sh", "-c", "for n in 1 2 3; do \(curl) -sS -o /dev/null -H \"Authorization: Bearer $KEY\" '\(server.origin)/v1/n'; done"],
             bindings: ["KEY": "demo/strict"])

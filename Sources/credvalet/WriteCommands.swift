@@ -78,6 +78,21 @@ struct SecretSourceOptions: ParsableArguments {
         let count = "\(characters) character\(characters == 1 ? "" : "s")"
         return lines > 1 ? "\(count) in \(lines) lines" : count
     }
+
+    /// What to tell whoever typed a value at this command's own prompt,
+    /// if the record sends it in requests and it is short enough to be
+    /// found by trying (`GuessableValue`).
+    ///
+    /// Said there and nowhere else. Whoever typed the value knows it, so
+    /// this tells them nothing they could not count. A value that came
+    /// another way was read by the daemon (`--clipboard`, `--ask`), which
+    /// tells the person in its own prompt, or was handed in by the caller,
+    /// which may be an agent: what an agent is told is the same for every
+    /// value.
+    static func guessableNote(for value: Data, storedIn record: RecordInfo) -> String? {
+        guard record.kind.isSentInRequests, !record.hosts.isEmpty, GuessableValue.isGuessable(value) else { return nil }
+        return GuessableValue.note
+    }
 }
 
 /// Options that describe where a secret goes and how it is attached.
@@ -223,6 +238,7 @@ struct AddCommand: ParsableCommand {
             let record = try connect().call(Add(record: draft, secrets: secrets))
             if !generateSSHKey, source.asksHere, let value = secrets.first?.value {
                 warn("Stored a value of \(SecretSourceOptions.size(of: value)).")
+                if let note = SecretSourceOptions.guessableNote(for: value, storedIn: record) { warn(note) }
             }
             if output.json { return try Output.json(record) }
             print("Added \(record.ref.url)")
@@ -275,6 +291,7 @@ struct SetCommand: ParsableCommand {
             let record = try connect().call(SetSecret(ref: ref, secret: input, expiresAt: expires?.date))
             if source.asksHere, let value = input.value {
                 warn("Stored a value of \(SecretSourceOptions.size(of: value)).")
+                if let note = SecretSourceOptions.guessableNote(for: value, storedIn: record) { warn(note) }
             }
             if output.json { return try Output.json(record) }
             print("Updated \(record.ref.url)")
