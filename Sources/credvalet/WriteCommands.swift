@@ -177,6 +177,9 @@ struct AddCommand: ParsableCommand {
     @Option(help: "Free-text notes.")
     var notes: String?
 
+    @Option(help: ArgumentHelp(stringLiteral: ExpiryOption.help), transform: ExpiryOption.init(parsing:))
+    var expires: ExpiryOption?
+
     @OptionGroup var source: SecretSourceOptions
     @OptionGroup var output: OutputOptions
 
@@ -200,7 +203,7 @@ struct AddCommand: ParsableCommand {
                 environment: environment, tags: tags.isEmpty ? nil : tags, fields: try parseFields(fields),
                 hosts: recipe.hosts.isEmpty ? nil : recipe.hosts, auth: try recipe.recipe(),
                 envName: envName, level: level, writeOnce: writeOnce ? true : nil,
-                allowEnvironment: noEnvironment ? false : nil, notes: notes)
+                allowEnvironment: noEnvironment ? false : nil, notes: notes, expiresAt: expires?.date)
             let record = try connect().call(Add(record: draft, secrets: secrets))
             if output.json { return try Output.json(record) }
             print("Added \(record.ref.url)")
@@ -213,13 +216,21 @@ struct AddCommand: ParsableCommand {
 struct SetCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "set", abstract: "Set or replace a secret value of an existing record.",
-        discussion: "Replacing a value needs a person's approval.")
+        discussion: """
+            Replacing a value needs a person's approval.
+
+            An expiry date belongs to the value it was noted for. Replacing a \
+            record's main secret clears it, unless --expires gives the new one.
+            """)
 
     @Argument(help: "The record.")
     var ref: Ref
 
     @Option(name: .customLong("field"), help: "The secret field to set. Default: the record's main secret.")
     var field: String?
+
+    @Option(help: ArgumentHelp(stringLiteral: ExpiryOption.help), transform: ExpiryOption.init(parsing:))
+    var expires: ExpiryOption?
 
     @OptionGroup var source: SecretSourceOptions
     @OptionGroup var output: OutputOptions
@@ -230,9 +241,14 @@ struct SetCommand: ParsableCommand {
                 throw CredValetError.invalid(
                     "no value given: use --clipboard or --ask (the value never passes through this command), or --stdin")
             }
-            let record = try connect().call(SetSecret(ref: ref, secret: input))
+            let before = try? connect().call(Describe(ref: ref))
+            let record = try connect().call(SetSecret(ref: ref, secret: input, expiresAt: expires?.date))
             if output.json { return try Output.json(record) }
             print("Updated \(record.ref.url)")
+            if let old = before?.expiresAt, record.expiresAt == nil {
+                warn("The expiry date \(Timestamp.day(old)) was the old value's and was cleared. "
+                    + "Note the new one with `\(Brand.cli) edit \(record.ref.path) --expires <date>`.")
+            }
             if source.clipboard { warn("The clipboard was cleared.") }
         }
     }
@@ -248,6 +264,7 @@ struct EditCommand: ParsableCommand {
               \(Brand.cli) edit myapp/stripe --level strict
               \(Brand.cli) edit myapp/stripe --rule "deny DELETE" --rule "allow GET /v1/**"
               \(Brand.cli) edit myapp/stripe --rename myapp/stripe/prod
+              \(Brand.cli) edit myapp/github --expires 2027-01-31
             """)
 
     @Argument(help: "The record.")
@@ -309,6 +326,9 @@ struct EditCommand: ParsableCommand {
     @Option(help: "Free-text notes. Empty to clear.")
     var notes: String?
 
+    @Option(help: ArgumentHelp(stringLiteral: ExpiryOption.help + " `never` to clear."), transform: ExpiryOption.init(parsing:))
+    var expires: ExpiryOption?
+
     @OptionGroup var output: OutputOptions
 
     func run() throws {
@@ -331,6 +351,10 @@ struct EditCommand: ParsableCommand {
             changes.writeOnce = writeOnce
             changes.allowEnvironment = allowEnvironment
             changes.notes = notes
+            if let expires {
+                changes.expiresAt = expires.date
+                changes.clearExpiry = expires.date == nil ? true : nil
+            }
             guard !changes.isEmpty else { throw CredValetError.invalid("nothing to change: give at least one option") }
 
             let record = try connect().call(Edit(ref: ref, changes: changes))

@@ -85,6 +85,10 @@ A **record** is one credential plus what is needed to use it
   ask, deny or a rate limit.
 - `allowEnvironment`: whether the value may be handed to a program at all.
 - `writeOnce`: if set, not even the app displays the value again.
+- `expiresAt`: when the service stops taking the secret, as a person noted
+  it. A note: nothing is decided by it.
+- `lastUsedAt`: when the secret was last put to work. On disk it may lag
+  by up to an hour.
 
 `hosts`, `auth`, `level` and `rules` decide where a secret may go. Changing
 them through the socket always needs a person's approval, because an agent
@@ -93,6 +97,25 @@ that could repoint `hosts` could send a key anywhere.
 For well-known services the catalog (`Sources/CredValetCore/Catalog`) fills in
 hosts, recipe and the usual variable name, so `credvalet add myapp/anthropic` is
 enough.
+
+**Dates.** The daemon sets `lastUsedAt` where a use is let through
+(`VaultState.recordBeforeUse`, and `OwnerAccess.value` for a reveal or a
+copy in the app), right after the audit entry is written. The vault file
+is written for it only when the stored time is an hour or more behind, so
+a record in steady use does not cost a write for every request. The log is
+what says a use happened: a vault that cannot be written does not stop the
+use. A vault from before the field existed is filled in once from the
+audit log (`AuditLog.lastUses`, `VaultSettings.lastUsesFilledIn`).
+`Lifecycle` reads both dates into what a person should look at: expired,
+expires soon, unused, never used. `credvalet review`, the `find` column,
+the app and the MCP tools all take their words from it.
+
+For some services the catalog also knows a request that reads something
+and changes nothing (`ServiceProbe`). `credvalet test` sends it as an
+ordinary `HTTPCall` and reads the answer: whether the key was taken, and
+where the service says so, what it may do and when it ends. The verdict is
+made in the client from the status and the headers. No new operation
+exists for it.
 
 ## Storage
 
@@ -358,6 +381,34 @@ agent, and each of them can be taken out again with `--remove`:
 Every file credvalet changes is copied to `backups/` first. Where the agent's
 own command writes to the same file, as Gemini CLI's does, the copy is
 taken before that command runs.
+
+**The keys of other servers** (`credvalet mcp-keys`, `ServerKeys`). An agent's
+list of MCP servers often holds keys in plain text. `ServerKeys` reads the
+lists of Claude Code (`~/.claude.json` for every project and for the
+current one, and the project's `.mcp.json`), Gemini CLI (its settings
+files) and Codex (`codex mcp list --json`), and takes for a key what
+`SecretDetector` and the name of the variable say is one. It then works in
+two steps, in this order:
+
+1. The values go to the daemon in one `ImportRecords`, which a person
+   approves once. This is the only place a value travels, and it travels
+   in a message, never in an argument.
+2. Each server whose keys were stored is rewritten to start through
+   `credvalet run --mode environment -e NAME=credvalet://ref -- <its
+   command>`. Claude's list is changed with `claude mcp remove` and
+   `claude mcp add-json`, Gemini's file in place with `JSONDocument`, and
+   for Codex the lines are shown.
+
+A server whose key could not be stored is left as it is. A key in a header
+or in a server's arguments is reported and not moved, and a server that
+keeps such a key is not rewritten through a command line, where the key
+would be an argument. Everything shown goes through one function that
+replaces values with `…`: those that are moved and those that stay.
+
+A file of the project (`.mcp.json`, the project's `.gemini/settings.json`)
+may have come with a repository. The keys only such a file has are sent as
+`ImportRecords.addOnly`, and the daemon never replaces an existing record
+with one of them, whatever `overwrite` says.
 
 **The paste guard** (`credvalet hook paste-guard`, `PasteGuard`) is run by the
 agent on each message a person sends. `SecretDetector` in `CredValetCore` looks

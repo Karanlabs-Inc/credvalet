@@ -230,7 +230,9 @@ extension Daemon {
             level: level, rules: draft.rules ?? [], writeOnce: draft.writeOnce ?? false,
             // An SSH key is used by signing with it. Unless someone asks
             // for it, it is not something to hand to a program.
-            allowEnvironment: draft.allowEnvironment ?? (kind != .sshKey), notes: Self.nonEmpty(draft.notes))
+            allowEnvironment: draft.allowEnvironment ?? (kind != .sshKey), notes: Self.nonEmpty(draft.notes),
+            expiresAt: draft.expiresAt)
+        if let expires = draft.expiresAt { details.append("expires: \(Timestamp.day(expires))") }
         if !record.rules.isEmpty {
             plain = false
             details.append("access rules: \(record.rules.map(\.summary).joined(separator: "; "))")
@@ -339,6 +341,22 @@ extension Daemon {
         if !record.hosts.isEmpty {
             details.append("its secret may be sent to: \(record.hosts.map(\.description).joined(separator: ", "))")
         }
+        // An expiry date was noted for the value that is on its way out,
+        // so the new value brings its own or has none.
+        let isMainSecret = name == (record.primarySecretField?.name ?? record.kind.primarySecretName)
+        let replacesValue = record.field(name)?.isSecret == true
+        var expiry: Date??
+        if isMainSecret, replacesValue || request.expiresAt != nil {
+            expiry = .some(request.expiresAt)
+            switch (record.expiresAt, request.expiresAt) {
+            case (let old?, nil):
+                details.append("clears the expiry date, \(Timestamp.day(old)), which was the old value's")
+            case (let old, let new?) where old != new:
+                details.append("expires: \(Timestamp.day(new))")
+            default:
+                break
+            }
+        }
         if origin == .client { _ = try Self.promptDetails(details + Self.sourceDetails([request.secret])) }
         if !request.secret.isTyped {
             // Taken before asking, so it is the value the request was made with.
@@ -349,17 +367,21 @@ extension Daemon {
             try approveChange(
                 requester: requester, operation: "setSecret", action: "set '\(name)' of \(record.ref)",
                 details: details + Self.sourceDetails([request.secret]), records: [record.ref], origin: origin)
-            return try store(early.value, cleanup: early.cleanup, field: name, in: record, requester: requester)
+            return try store(
+                early.value, cleanup: early.cleanup, field: name, in: record, expiry: expiry, requester: requester)
         }
         let typed = try resolve(request.secret, ref: record.ref, field: name, details: details, requester: requester, into: &record)
         if record.kind == .sshKey, name == SSHKeys.privateField {
             try SSHKeys.adopt(typed.value, into: &record)
         }
-        return try store(typed.value, cleanup: nil, field: name, in: record, requester: requester)
+        return try store(typed.value, cleanup: nil, field: name, in: record, expiry: expiry, requester: requester)
     }
 
+    /// - Parameter expiry: the expiry date the record gets with the new
+    ///   value, where nil inside means none. Nil leaves the date alone.
     private func store(
-        _ value: Data, cleanup: (() -> Void)?, field name: String, in record: Record, requester: Requester
+        _ value: Data, cleanup: (() -> Void)?, field name: String, in record: Record, expiry: Date??,
+        requester: Requester
     ) throws -> RecordInfo {
         let info = try state.write { vault -> RecordInfo in
             guard var current = vault.record(id: record.id) else {
@@ -375,6 +397,7 @@ extension Daemon {
             current.allowEnvironment = current.allowEnvironment && record.allowEnvironment
             let sealed = try vault.seal(value, recordID: current.id, field: name)
             current.setField(Field(name: name, value: .secret(sealed)))
+            if let expiry { current.expiresAt = expiry }
             current.updatedAt = Date()
             try vault.update(current)
             return RecordInfo(current)
@@ -392,6 +415,7 @@ extension Daemon {
         var replacements: [(record: Record, input: SecretInput)] = []
         var skipped: [ImportRecords.Reply.Skipped] = []
         var seen = Set<Ref>()
+        let addOnly = Set(request.addOnly ?? [])
 
         for item in request.items {
             let ref = item.record.ref
@@ -405,7 +429,8 @@ extension Daemon {
                 continue
             }
             if let existing = state.read({ $0.record(ref) }) {
-                if existing.level != .offLimits || origin == .owner, request.overwrite, let input = item.secrets.first {
+                if existing.level != .offLimits || origin == .owner, request.overwrite, !addOnly.contains(ref),
+                   let input = item.secrets.first {
                     // A new private key brings a new public half. What is
                     // not a key at all is turned away here, before anyone
                     // is asked, and not halfway through storing.
@@ -470,6 +495,8 @@ extension Daemon {
                 }
                 let sealed = try vault.seal(value, recordID: current.id, field: name)
                 current.setField(Field(name: name, value: .secret(sealed)))
+                // The date was the old value's.
+                if name == current.primarySecretField?.name { current.expiresAt = nil }
                 current.updatedAt = Date()
                 try vault.update(current)
                 replaced.append(current.ref)
@@ -642,6 +669,14 @@ extension Daemon {
         if let tags = changes.tags, tags != record.tags {
             rest.append("tags: \(tags.joined(separator: ", "))")
             record.tags = tags
+        }
+        if changes.clearExpiry == true, let old = record.expiresAt {
+            rest.append("expires: \(Timestamp.day(old)) → (never)")
+            record.expiresAt = nil
+        }
+        if let expires = changes.expiresAt, expires != record.expiresAt {
+            rest.append("expires: \(record.expiresAt.map { Timestamp.day($0) } ?? "(never)") → \(Timestamp.day(expires))")
+            record.expiresAt = expires
         }
         return (record, first + rest, policy)
     }

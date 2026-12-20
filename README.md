@@ -266,6 +266,74 @@ Your agent may still keep what you typed in its history files. If the secret is 
 Not a secret? Send the message again with credvalet-allow as its first or last word.
 ```
 
+### The keys of your other MCP servers
+
+An agent lists its MCP servers in a settings file, and a server that needs
+a key usually has it right there, in plain text, where every agent and
+every program you run can read it. `credvalet mcp-keys` finds those keys,
+stores each as a record, and changes the server so that the agent starts
+it through `credvalet run`:
+
+```console
+$ credvalet mcp-keys --print
+Claude Code
+  scrape  (~/.claude.json, every project)
+      FIRECRAWL_API_KEY → credvalet://mcp/scrape
+  issues  (~/.claude.json, every project)
+      the header Authorization: cannot be moved, stays where it is
+
+Gemini CLI
+  search  (~/.gemini/settings.json)
+      TAVILY_API_KEY → credvalet://mcp/search
+
+Claude Code: scrape  would run:
+    claude mcp remove --scope user scrape
+    claude mcp add-json --scope user scrape '{"type":"stdio","command":"/usr/local/bin/credvalet","args":["run","--no-manifest","--mode","environment","-e","FIRECRAWL_API_KEY=credvalet://mcp/scrape","--","npx","-y","scrape-mcp"]}'
+Gemini CLI: search  would be changed in ~/.gemini/settings.json:
+    -       "command": "npx",
+    -       "args": ["-y", "search-mcp"],
+    -       "env": {
+    -         "TAVILY_API_KEY": "…"
+    -       }
+    +       "command": "/usr/local/bin/credvalet",
+    …
+
+Nothing was changed. Run it without --print to do this.
+```
+
+```sh
+credvalet mcp-keys             # move every key that can be moved
+credvalet mcp-keys claude      # only this agent's servers
+```
+
+It looks at the servers of Claude Code, Codex and Gemini CLI: those of
+every project, and those of the directory it is run in. You approve the
+new records once, as a batch, and a server is only changed after its keys
+are in the vault. A key is never printed: where a value would show, there
+is `…`.
+
+Five things to know:
+
+- **The server still gets its key.** It is handed over in the server's
+  environment, as before. What changes is that the key is no longer in a
+  file, and that each start is asked about and written to the log. You are
+  asked once for each session of the agent.
+- **A key in a header or in a server's arguments stays where it is.** A
+  remote server that takes its key in a header has no program for
+  credvalet to start, and such a key is pointed out and left alone. A
+  server of Claude Code that has such a key next to one that could be
+  moved is left alone altogether: its list is changed through Claude's
+  own command, and no key may be on a command line.
+- **A file that came with a project only adds.** `.mcp.json` and a
+  project's `.gemini/settings.json` may have been written by somebody
+  else. A key from there becomes a new record and never replaces one
+  that exists, with `--overwrite` or without.
+- **Codex gets instructions.** credvalet does not write Codex's TOML file:
+  it stores the key and shows the lines to change.
+- **The old key may still be around.** Claude Code keeps copies of its
+  file, and a project's `.mcp.json` has a history in its repository.
+  Replace a key that others could have read.
+
 ## The app
 
 The app is a key in the menu bar. It has no Dock icon and no window until
@@ -381,6 +449,46 @@ use with    ssh
 
 Addresses, user names and other plain fields are shown. Secret fields say
 `(secret)`.
+
+### Keys that end, and keys nobody uses
+
+A record can say when its secret ends, and credvalet notes by itself when
+it was last used:
+
+```sh
+credvalet add myapp/github --expires 90d          # or a date: 2027-03-20
+credvalet set myapp/github --expires 2027-06-01   # a new value, and its date
+credvalet edit myapp/github --expires none        # no date
+```
+
+```console
+$ credvalet review
+REF              SERVICE  WHAT
+myapp/stripe     stripe   expired 3 days ago (2026-12-17)
+myapp/github     github   expires in 12 days (2027-01-01)
+old/sendgrid     -        last used 4 months ago (2026-08-09)
+```
+
+`credvalet review` lists what has expired, what ends within 30 days, and
+what was not used for 90. `find` marks the same records, `show` has both
+dates, and the app shows them on the record. An agent that looks a record
+up is told too, so it can say so before a deploy fails.
+
+The date is a note for you. Nothing is refused because of it. Only the
+service knows whether a key still works, and `credvalet test` asks it:
+
+```console
+$ credvalet test myapp/github
+myapp/github  works: the service took the key
+  asked   GET https://api.github.com/rate_limit → HTTP 200
+  may do  repo, read:org
+  ends    2027-01-01 (in 12 days)
+```
+
+It makes one request that reads something and changes nothing. credvalet
+knows such a request for the services `credvalet services` marks. For
+another, name one with `--url`. It is a use like any other: asked about if
+the record's level says so, held to its rules, and written to the log.
 
 ### Make requests
 
@@ -549,6 +657,8 @@ A use that cannot be written to the log does not happen.
 | `credvalet status` | Is the service running, and how does it see you |
 | `credvalet find`, `credvalet show` | Search records and look at one, without secret values |
 | `credvalet services` | The services credvalet knows how to authenticate to |
+| `credvalet review` | The keys to replace or delete: expired, expiring, or left unused |
+| `credvalet test` | Ask a service whether a key still works, and what it may do |
 | `credvalet add`, `credvalet set`, `credvalet edit`, `credvalet rm` | Change the vault. Each needs a person. |
 | `credvalet import` | Move the secrets of a `.env` file into the vault |
 | `credvalet http` | Make a request with a record's credential |
@@ -559,6 +669,7 @@ A use that cannot be written to the log does not happen.
 | `credvalet rules` | Block, limit or require approval across all records |
 | `credvalet audit` | Who used what, and has the log been altered |
 | `credvalet setup` | Connect your coding agents to credvalet |
+| `credvalet mcp-keys` | Move the keys of your agents' other MCP servers into the vault |
 | `credvalet mcp` | The MCP server an agent starts. `credvalet setup` registers it. |
 
 Every command has `--help`, and most have `--json`.
@@ -572,6 +683,12 @@ It is worth knowing where it stops.
   and use rules for anything that costs money or deletes things.
 - **Environment mode hides, it does not withhold.** A program that gets a
   value in its environment can write it to a file.
+- **An MCP server gets its key.** `credvalet mcp-keys` takes a key out of
+  the agent's files. The server still receives it, and a server you do not
+  trust should not have a key at all.
+- **An expiry date refuses nothing.** It is a note. A key past its date is
+  still handed out, and a key the service has cancelled still looks fine
+  until `credvalet test` asks.
 - **A value you copy is on the clipboard.** For the 30 seconds before
   credvalet clears it, any program running as you can read it, an agent
   included. Copy a value when you need to type it somewhere. To give it to

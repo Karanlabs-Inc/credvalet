@@ -115,6 +115,13 @@ final class WindowPictures: XCTestCase {
                 size: Self.main, to: "record-" + name.replacingOccurrences(of: "/", with: "-"),
                 mainWindow: true, in: folder)
         }
+        // A record's page to its end, in a window tall enough to show
+        // what is said about its dates.
+        let dated = MainNavigation()
+        dated.show(try Ref("shop/github"))
+        try await draw(
+            MainView(store: store, navigation: dated, hotkeys: hotkeys, appearance: appearance),
+            size: NSSize(width: Self.main.width, height: 1040), to: "record-shop-github", mainWindow: true, in: folder)
         // An entry of the log read in full, as under the table when a row
         // is picked.
         try await draw(
@@ -246,7 +253,11 @@ final class WindowPictures: XCTestCase {
         try vault.settled { [changes] in try await $0.edit(stripe.ref, changes) }
 
         try vault.add("myapp/anthropic", level: .strict)
-        try vault.add("shop/github", title: "CI token for the shop repository")
+        // A token that ends soon, for the mark in the list and on its page.
+        let token = try vault.add("shop/github", title: "CI token for the shop repository")
+        var dated = RecordChanges()
+        dated.expiresAt = Date().addingTimeInterval(12 * Lifecycle.day)
+        try vault.settled { [dated] in try await $0.edit(token.ref, dated) }
         try vault.add(
             "internal/metrics", hosts: ["metrics.internal.example.com"], auth: .header("X-Api-Key"))
         try vault.add(

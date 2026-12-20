@@ -63,6 +63,10 @@ public struct RecordInfo: Codable, Sendable, Equatable, Identifiable {
     public var notes: String?
     public var createdAt: Date
     public var updatedAt: Date
+    /// When the service stops taking the secret, if the person said so.
+    public var expiresAt: Date?
+    /// When the secret was last put to work. Nil if it never was.
+    public var lastUsedAt: Date?
 
     public var id: String { ref.path }
 
@@ -93,6 +97,8 @@ public struct RecordInfo: Codable, Sendable, Equatable, Identifiable {
         notes = record.notes
         createdAt = record.createdAt
         updatedAt = record.updatedAt
+        expiresAt = record.expiresAt
+        lastUsedAt = record.lastUsedAt
     }
 
     /// The ways this record can be used, for display.
@@ -518,13 +524,15 @@ public struct RecordDraft: Codable, Sendable {
     public var writeOnce: Bool?
     public var allowEnvironment: Bool?
     public var notes: String?
+    /// When the service stops taking the secret.
+    public var expiresAt: Date?
 
     public init(
         ref: Ref, kind: RecordKind? = nil, title: String? = nil, service: String? = nil,
         environment: String? = nil, tags: [String]? = nil, fields: [String: String]? = nil,
         hosts: [String]? = nil, auth: AuthRecipe? = nil, envName: String? = nil,
         level: SecurityLevel? = nil, rules: [AccessRule]? = nil, writeOnce: Bool? = nil,
-        allowEnvironment: Bool? = nil, notes: String? = nil
+        allowEnvironment: Bool? = nil, notes: String? = nil, expiresAt: Date? = nil
     ) {
         self.ref = ref
         self.kind = kind
@@ -541,6 +549,7 @@ public struct RecordDraft: Codable, Sendable {
         self.writeOnce = writeOnce
         self.allowEnvironment = allowEnvironment
         self.notes = notes
+        self.expiresAt = expiresAt
     }
 }
 
@@ -558,15 +567,22 @@ public struct Add: Request {
 }
 
 /// Set or replace one secret field of an existing record.
+///
+/// An expiry date belongs to the value it was noted for. Replacing the
+/// record's main secret therefore puts `expiresAt` in its place: the new
+/// date, or none.
 public struct SetSecret: Request {
     public static let name = "setSecret"
     public typealias Reply = RecordInfo
     public var ref: Ref
     public var secret: SecretInput
+    /// When the service stops taking the new value.
+    public var expiresAt: Date?
 
-    public init(ref: Ref, secret: SecretInput) {
+    public init(ref: Ref, secret: SecretInput, expiresAt: Date? = nil) {
         self.ref = ref
         self.secret = secret
+        self.expiresAt = expiresAt
     }
 }
 
@@ -576,10 +592,17 @@ public struct ImportRecords: Request {
     public var items: [Add]
     /// Replace the secret of records that already exist. Needs approval.
     public var overwrite: Bool
+    /// The items that may only become new records. A record that exists
+    /// under one of these names is left alone, `overwrite` or not. It is
+    /// how a client says that a value comes from somewhere the person did
+    /// not write, such as a file that came with a project: that may add
+    /// to the vault, and never change what a record holds.
+    public var addOnly: [Ref]?
 
-    public init(items: [Add], overwrite: Bool = false) {
+    public init(items: [Add], overwrite: Bool = false, addOnly: [Ref]? = nil) {
         self.items = items
         self.overwrite = overwrite
+        self.addOnly = addOnly
     }
 
     public struct Reply: Codable, Sendable {
@@ -630,6 +653,10 @@ public struct RecordChanges: Codable, Sendable {
     public var writeOnce: Bool?
     public var allowEnvironment: Bool?
     public var notes: String?
+    /// When the service stops taking the secret.
+    public var expiresAt: Date?
+    /// Remove the expiry date.
+    public var clearExpiry: Bool?
 
     public init() {}
 
@@ -639,6 +666,7 @@ public struct RecordChanges: Codable, Sendable {
             && tags == nil && setFields == nil && removeFields == nil && hosts == nil
             && auth == nil && clearAuth == nil && envName == nil && level == nil
             && rules == nil && writeOnce == nil && allowEnvironment == nil && notes == nil
+            && expiresAt == nil && clearExpiry == nil
     }
 
     /// True if the change affects where a secret can go or how freely it can

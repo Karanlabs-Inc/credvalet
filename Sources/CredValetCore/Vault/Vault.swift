@@ -22,12 +22,20 @@ public struct VaultSettings: Codable, Sendable, Equatable {
     public var grantDuration: TimeInterval
     /// Rules that apply to every record.
     public var rules: [GlobalRule]
+    /// True once the records' last uses have been filled in from the
+    /// audit log. A vault written before records kept that time has it
+    /// nowhere else.
+    public var lastUsesFilledIn: Bool
 
     public static let defaultGrantDuration: TimeInterval = 4 * 60 * 60
 
-    public init(grantDuration: TimeInterval = VaultSettings.defaultGrantDuration, rules: [GlobalRule] = []) {
+    public init(
+        grantDuration: TimeInterval = VaultSettings.defaultGrantDuration, rules: [GlobalRule] = [],
+        lastUsesFilledIn: Bool = false
+    ) {
         self.grantDuration = grantDuration
         self.rules = rules
+        self.lastUsesFilledIn = lastUsesFilledIn
     }
 
     public init(from decoder: Decoder) throws {
@@ -35,6 +43,7 @@ public struct VaultSettings: Codable, Sendable, Equatable {
         grantDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .grantDuration)
             ?? Self.defaultGrantDuration
         rules = try container.decodeIfPresent([GlobalRule].self, forKey: .rules) ?? []
+        lastUsesFilledIn = try container.decodeIfPresent(Bool.self, forKey: .lastUsesFilledIn) ?? false
     }
 }
 
@@ -189,6 +198,39 @@ public final class Vault {
 
     public func updateSettings(_ change: (inout VaultSettings) throws -> Void) rethrows {
         try change(&contents.settings)
+    }
+
+    // MARK: Last use
+
+    /// Notes that these records' secrets were put to work at `date`.
+    ///
+    /// - Returns: true if a record's stored time was further behind than
+    ///   `Record.lastUsePrecision`, which is when the vault is worth
+    ///   writing for it.
+    @discardableResult
+    public func noteUse(of ids: [UUID], at date: Date = Date()) -> Bool {
+        var worthSaving = false
+        for index in contents.records.indices where ids.contains(contents.records[index].id) {
+            let before = contents.records[index].lastUsedAt
+            if let before, before >= date { continue }
+            if before.map({ date.timeIntervalSince($0) >= Record.lastUsePrecision }) ?? true { worthSaving = true }
+            contents.records[index].lastUsedAt = date
+        }
+        return worthSaving
+    }
+
+    /// Fills in the last use of records that have none, from times found
+    /// elsewhere, by ref. Done once: afterwards the records keep it.
+    ///
+    /// - Returns: true if the vault changed.
+    @discardableResult
+    public func fillInLastUses(_ times: [String: Date]) -> Bool {
+        guard !contents.settings.lastUsesFilledIn else { return false }
+        for index in contents.records.indices where contents.records[index].lastUsedAt == nil {
+            contents.records[index].lastUsedAt = times[contents.records[index].ref.path]
+        }
+        contents.settings.lastUsesFilledIn = true
+        return true
     }
 
     /// Puts back an earlier snapshot of the contents, to undo changes that

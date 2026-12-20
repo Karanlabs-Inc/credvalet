@@ -402,6 +402,11 @@ final class EchoServer: @unchecked Sendable {
             payload = credential.prefix(credential.count / 2)
             answer = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-\(max(payload.count - 1, 0))/\(credential.count)\r\n"
                 + "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+        } else if request.target.hasPrefix("/status/"), let code = Int(request.target.dropFirst("/status/".count).prefix(3)) {
+            // Answers with that status, as a service does when it is
+            // asked about a key.
+            payload = Data(#"{"ok": true}"#.utf8)
+            answer = "HTTP/1.1 \(code) Status\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
         } else {
             let echo: [String: Any] = [
                 "method": request.method, "target": request.target, "headers": headers,

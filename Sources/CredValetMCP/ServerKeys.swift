@@ -1,0 +1,627 @@
+import Foundation
+import CredValetCore
+
+/// Finds the keys that agents' other MCP servers hold in plain text, and
+/// moves them into the vault.
+///
+/// An agent lists its MCP servers in a settings file, and a server that
+/// needs a key usually has it right there, in an `env` block:
+///
+///     "search": {"command": "npx", "args": ["-y", "search-mcp"], "env": {"SEARCH_API_KEY": "…"}}
+///
+/// Every program that runs as the person can read that file, the agent
+/// first of all. After the move the key is a record in the vault, and the
+/// agent starts the server through `credvalet run`, which is asked about,
+/// logged, and hands the server the same variable it had before:
+///
+///     "search": {"command": "/usr/local/bin/credvalet",
+///                "args": ["run", "--no-manifest", "--mode", "environment",
+///                         "-e", "SEARCH_API_KEY=credvalet://mcp/search", "--", "npx", "-y", "search-mcp"]}
+///
+/// What is done to each list follows the rule `AgentSetup` keeps. A list
+/// that is the agent's own to write, as Claude Code's is, is changed with
+/// the agent's own command. A settings file is changed in one place and
+/// left byte for byte alone everywhere else. A list credvalet cannot write
+/// with certainty, as Codex's TOML file, is not touched: the person is
+/// shown what to change.
+///
+/// No copy of a file is kept here. A copy would be one more place for the
+/// keys that are being taken out of it.
+///
+/// Not everything can be moved. A key in a header of a remote server is
+/// sent by the agent itself, and a key in a server's arguments is part of
+/// its command line. Those are pointed out and left where they are.
+///
+/// Two things are kept to throughout. A key is never shown and never
+/// passed on a command line: neither one that is being moved nor one that
+/// stays behind in an entry. And a file that came with a project, which
+/// somebody else may have written, can add records to the vault but never
+/// change what a record holds.
+public struct ServerKeys: Sendable {
+    /// One MCP server an agent lists.
+    public struct Server: Sendable {
+        public var agent: Agent
+        public var name: String
+        /// Where it is listed, for a person to read: `~/.claude.json`,
+        /// `.mcp.json`.
+        public var place: String
+        /// The variables that hold a secret. Names only.
+        public var variables: [String]
+        /// Secrets that are not in a variable, described: `the header
+        /// Authorization`.
+        public var elsewhere: [String]
+        /// True if the agent already starts it through credvalet.
+        public var moved: Bool
+        /// Why its variables are left where they are, if they are.
+        public var hindrance: String?
+
+        var location: Location
+        var entry: JSON
+        var values: [String: String]
+        /// The secrets that stay in the entry: what `elsewhere` describes.
+        /// Kept so that they are never shown or passed on.
+        var kept: [String] = []
+        /// True if the list is a file of the project the command was
+        /// started in, such as `.mcp.json`. It may have come with a
+        /// repository, written by somebody else.
+        var projectFile = false
+
+        /// True if there is a key here that can be moved.
+        public var movable: Bool { !variables.isEmpty && hindrance == nil }
+    }
+
+    /// How a server's entry is reached to change it.
+    enum Location: Sendable, Equatable {
+        /// Claude Code's own list, which its command writes.
+        case claude(scope: String)
+        /// A settings file that holds an object of servers at `key`.
+        case file(URL, key: String)
+        /// Codex's list, which nothing here writes.
+        case codex
+    }
+
+    /// What was found.
+    public struct Listing: Sendable {
+        public var servers: [Server] = []
+        /// What could not be looked at, and what else is worth knowing.
+        public var notes: [String] = []
+
+        /// The servers with a key that can be moved.
+        public var movable: [Server] { servers.filter(\.movable) }
+    }
+
+    /// One variable of one server on its way into the vault.
+    public struct Binding: Sendable, Equatable {
+        public var variable: String
+        public var ref: Ref
+    }
+
+    /// A server together with the records its keys become.
+    public struct Move: Sendable {
+        public var server: Server
+        public var bindings: [Binding]
+    }
+
+    /// What to store, and what each server is rewritten to afterwards.
+    public struct Plan: Sendable {
+        /// The records to add. These carry the values.
+        public var items: [Add]
+        public var moves: [Move]
+        /// The records whose value is only found in a file of the
+        /// project. They may be added, and never replace a record that
+        /// exists: send them as `ImportRecords.addOnly`.
+        public var addOnly: [Ref] = []
+    }
+
+    /// How rewriting one server went.
+    public struct Outcome: Sendable, Equatable {
+        public var agent: Agent
+        public var server: String
+        public var status: AgentSetup.Outcome.Status
+        public var summary: String
+        public var details: [String]
+    }
+
+    /// How moving the keys of a plan went.
+    public struct Report: Sendable {
+        public var added: [Ref] = []
+        public var replaced: [Ref] = []
+        public var skipped: [ImportRecords.Reply.Skipped] = []
+        public var outcomes: [Outcome] = []
+        /// The records that exist already and kept a server from being
+        /// moved: the names its keys would have got.
+        public var existing: [Ref] = []
+        /// True if a server was left alone because the vault already has a
+        /// record under the name its key would get.
+        public var held: Bool { !existing.isEmpty }
+
+        public var changed: Bool { outcomes.contains { $0.status == .changed } }
+        public var failed: Bool { outcomes.contains { $0.status == .failed } }
+    }
+
+    private let environment: AgentSetup.Environment
+    private let locations: AgentLocations
+    /// The directory the command was started in: a project, perhaps.
+    private let directory: URL
+
+    public init(environment: AgentSetup.Environment, directory: URL) {
+        self.environment = environment
+        self.directory = directory
+        locations = AgentLocations(home: environment.home, variables: environment.variables)
+    }
+
+    /// The agents whose servers can be looked at.
+    public static let agents: [Agent] = [.claude, .codex, .gemini]
+
+    // MARK: - Finding
+
+    /// The servers of these agents, as far as their lists can be read.
+    public func find(agents: [Agent] = ServerKeys.agents) -> Listing {
+        var listing = Listing()
+        for agent in Agent.allCases where agents.contains(agent) {
+            switch agent {
+            case .claude: findClaude(&listing)
+            case .gemini: findGemini(&listing)
+            case .codex: findCodex(&listing)
+            case .opencode: break
+            }
+        }
+        return listing
+    }
+
+    private func findClaude(_ listing: inout Listing) {
+        if let file = locations.serverFile(.claude), let data = FileManager.default.contents(atPath: file.path) {
+            if let root = try? JSON.parse(data), root.members != nil {
+                let shown = locations.shown(file)
+                add(root["mcpServers"], agent: .claude, place: "\(shown), every project", to: &listing) { _ in
+                    .claude(scope: "user")
+                }
+                // Servers added for one project are kept under its path.
+                let here = Set([directory.path, directory.resolvingSymlinksInPath().path])
+                var elsewhere: [String] = []
+                for project in root["projects"]?.members ?? [] {
+                    if here.contains(project.key) {
+                        add(project.value["mcpServers"], agent: .claude, place: "\(shown), this project", to: &listing) { _ in
+                            .claude(scope: "local")
+                        }
+                    } else {
+                        let theirs = servers(in: project.value["mcpServers"], agent: .claude, place: "", location: { _ in .claude(scope: "local") })
+                        if theirs.contains(where: \.movable) { elsewhere.append(project.key) }
+                    }
+                }
+                if !elsewhere.isEmpty {
+                    listing.notes.append(
+                        "Claude Code has servers with keys that belong to other projects. Run this in each: "
+                        + elsewhere.sorted().map { Printable.clean($0, limit: 200) }.joined(separator: ", "))
+                }
+            } else {
+                listing.notes.append("\(locations.shown(file)) could not be read as JSON, so Claude Code's servers were not looked at.")
+            }
+        }
+        addFile(directory.appendingPathComponent(".mcp.json"), agent: .claude, project: true, to: &listing)
+    }
+
+    private func findGemini(_ listing: inout Listing) {
+        if let file = locations.serverFile(.gemini) { addFile(file, agent: .gemini, to: &listing) }
+        let project = directory.appendingPathComponent(".gemini/settings.json")
+        if project.path != locations.serverFile(.gemini)?.path { addFile(project, agent: .gemini, project: true, to: &listing) }
+    }
+
+    private func findCodex(_ listing: inout Listing) {
+        guard let program = environment.locate(Agent.codex.program) else { return }
+        let result = environment.run([program, "mcp", "list", "--json"])
+        guard result.status == 0, let list = (try? JSON.parse(result.output))?.array else {
+            listing.notes.append("Codex's list of servers could not be read (`codex mcp list --json`), so it was not looked at.")
+            return
+        }
+        let place = locations.shown(locations.directory(.codex).appendingPathComponent("config.toml"))
+        for item in list {
+            guard let name = item["name"]?.string, let transport = item["transport"], transport.members != nil else { continue }
+            if let server = server(name: name, entry: transport, agent: .codex, place: place, location: .codex) {
+                listing.servers.append(server)
+            }
+        }
+    }
+
+    /// The servers of a settings file that holds them under `mcpServers`.
+    ///
+    /// - Parameter project: true for a file of the project, which may
+    ///   have come with a repository.
+    private func addFile(_ file: URL, agent: Agent, project: Bool = false, to listing: inout Listing) {
+        guard let data = FileManager.default.contents(atPath: file.resolvingSymlinksInPath().path) else { return }
+        guard let root = try? JSON.parse(data), root.members != nil else {
+            // A file with comments in it, perhaps. Say so if it has the
+            // look of holding servers at all.
+            if String(decoding: data, as: UTF8.self).contains("mcpServers") {
+                listing.notes.append("\(locations.shown(file)) is not plain JSON, so its servers were not looked at.")
+            }
+            return
+        }
+        var found = servers(in: root["mcpServers"], agent: agent, place: shown(file)) { _ in
+            .file(file, key: "mcpServers")
+        }
+        for index in found.indices { found[index].projectFile = project }
+        listing.servers += found
+    }
+
+    /// A file the way a person writes it, by the project if it is in it.
+    private func shown(_ file: URL) -> String {
+        let prefix = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        if file.path.hasPrefix(prefix) { return String(file.path.dropFirst(prefix.count)) }
+        return locations.shown(file)
+    }
+
+    private func add(
+        _ list: JSON?, agent: Agent, place: String, to listing: inout Listing, location: (String) -> Location
+    ) {
+        listing.servers += servers(in: list, agent: agent, place: place, location: location)
+    }
+
+    private func servers(in list: JSON?, agent: Agent, place: String, location: (String) -> Location) -> [Server] {
+        (list?.members ?? []).compactMap { member in
+            server(name: member.key, entry: member.value, agent: agent, place: place, location: location(member.key))
+        }
+    }
+
+    /// Reads one entry. Nil if it holds no secret anywhere and is not one
+    /// that was moved before: such a server is nobody's concern here.
+    private func server(name: String, entry: JSON, agent: Agent, place: String, location: Location) -> Server? {
+        guard entry.members != nil else { return nil }
+        // credvalet's own server is not one of the "other" servers.
+        if name == Brand.cli { return nil }
+        let arguments = entry["args"]?.array?.compactMap(\.string) ?? []
+        let moved = isOurs(entry["command"]?.string) && arguments.first == "run"
+
+        // Only a server that is started as a command can be started
+        // through another one.
+        let hasCommand = entry["command"]?.string?.isEmpty == false
+        var variables: [String] = []
+        var values: [String: String] = [:]
+        var elsewhere: [String] = []
+        var kept: [String] = []
+        for member in entry["env"]?.members ?? [] {
+            guard let value = member.value.string, Self.holdsSecret(name: member.key, value: value) else { continue }
+            guard hasCommand, (try? Record.validateEnvironmentName(member.key)) != nil else {
+                elsewhere.append("the variable \(Printable.clean(member.key, limit: 60))")
+                kept.append(value)
+                continue
+            }
+            variables.append(member.key)
+            values[member.key] = value
+        }
+
+        for key in ["headers", "http_headers"] {
+            for header in entry[key]?.members ?? [] {
+                guard let value = header.value.string, Self.holdsSecret(name: header.key, value: value) else { continue }
+                elsewhere.append("the header \(Printable.clean(header.key, limit: 60))")
+                kept.append(value)
+            }
+        }
+        // Read as one line, so that `--key` and the word after it are
+        // seen together.
+        var hindrance: String?
+        if let finding = SecretDetector.scan(arguments.joined(separator: " "), limit: 1).first {
+            elsewhere.append("its arguments (\(Printable.clean(finding.preview, limit: 40)))")
+            // Changing the server would carry that key along, through a
+            // command line or into what is shown here.
+            hindrance = "its arguments hold a key as well: give that to the server in a variable first"
+        }
+        if let url = entry["url"]?.string, SecretHeuristics.urlCarriesCredentials(url) || !SecretDetector.scan(url, limit: 1).isEmpty {
+            elsewhere.append("its URL")
+            kept.append(url)
+        }
+        // Claude Code's list is changed by handing the whole entry to its
+        // command. A key that stays in the entry would be on that command
+        // line, whatever it looks like.
+        if hindrance == nil, case .claude = location, !elsewhere.isEmpty {
+            hindrance = "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line"
+        }
+
+        guard moved || !variables.isEmpty || !elsewhere.isEmpty else { return nil }
+        return Server(
+            agent: agent, name: name, place: place, variables: variables.sorted(), elsewhere: elsewhere,
+            moved: moved, hindrance: variables.isEmpty ? nil : hindrance, location: location, entry: entry, values: values,
+            kept: kept)
+    }
+
+    private func isOurs(_ command: String?) -> Bool {
+        guard let command else { return false }
+        return (command as NSString).lastPathComponent == Brand.cli
+    }
+
+    /// Whether a variable or a header holds a credential: by its name, as
+    /// `.env` files are read, or by the look of the value.
+    static func holdsSecret(name: String, value: String) -> Bool {
+        if value.isEmpty || SecretPointer.looksLikeReference(value) { return false }
+        // `${TOKEN}` is the agent's way to say "from my own environment".
+        if value.contains("${") { return false }
+        let upper = name.uppercased()
+        if upper == "AUTHORIZATION" || upper == "PROXY-AUTHORIZATION" || upper == "COOKIE" { return true }
+        if SecretHeuristics.looksSecret(name: name, value: value) { return true }
+        return !SecretDetector.scan(value, limit: 1).isEmpty
+    }
+
+    // MARK: - Planning
+
+    /// Names a record for every key and says what each server becomes.
+    ///
+    /// The same key listed with two agents becomes one record. Two keys
+    /// that would get the same name are told apart by their agent.
+    ///
+    /// A key that is only found in a file of the project is marked
+    /// (`Plan.addOnly`): it becomes a new record or nothing.
+    ///
+    /// - Parameter project: the first part of the new refs.
+    public func plan(_ servers: [Server], project: String = "mcp", level: SecurityLevel? = nil) throws -> Plan {
+        var items: [Add] = []
+        var moves: [Move] = []
+        var taken: [Ref: String] = [:]
+        var vouchedFor = Set<Ref>()
+        var fromProject: [Ref] = []
+
+        for server in servers where server.movable {
+            var bindings: [Binding] = []
+            for variable in server.variables {
+                guard let value = server.values[variable] else { continue }
+                let definition = ServiceCatalog.definition(forEnvironmentName: variable)
+                var name = Ref.slug(server.name)
+                if name.isEmpty { name = "server" }
+                // One key: the server's name says it all. Several: each
+                // gets the name of its service, or of its variable.
+                if server.variables.count > 1 { name += "-" + (definition?.id ?? Ref.slug(variable)) }
+
+                var ref = try Ref("\(project)/\(name)")
+                var attempt = 1
+                while let other = taken[ref], other != value {
+                    attempt += 1
+                    ref = try Ref("\(project)/\(name)-\(attempt == 2 ? server.agent.rawValue : "\(server.agent.rawValue)-\(attempt)")")
+                }
+                if taken[ref] == nil {
+                    taken[ref] = value
+                    let isURL = SecretHeuristics.urlCarriesCredentials(value)
+                    let draft = RecordDraft(
+                        ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey), service: definition?.id,
+                        tags: ["mcp"], envName: variable, level: level,
+                        notes: "The key of the MCP server '\(Printable.clean(server.name, limit: 80))' of \(server.agent.displayName).")
+                    items.append(Add(record: draft, secrets: [SecretInput(value: Data(value.utf8))]))
+                }
+                bindings.append(Binding(variable: variable, ref: ref))
+                // The same key in a list of the person's own is theirs.
+                if server.projectFile {
+                    if !fromProject.contains(ref) { fromProject.append(ref) }
+                } else {
+                    vouchedFor.insert(ref)
+                }
+            }
+            moves.append(Move(server: server, bindings: bindings))
+        }
+        return Plan(items: items, moves: moves, addOnly: fromProject.filter { !vouchedFor.contains($0) })
+    }
+
+    /// The entry of a server once its keys are in the vault: started
+    /// through credvalet, with the moved variables gone from `env`.
+    func rewritten(_ move: Move, mode: RunMode) -> JSON {
+        let entry = move.server.entry
+        let command = entry["command"]?.string ?? ""
+        let arguments = entry["args"]?.array ?? []
+        var bindings: [JSON] = []
+        for binding in move.bindings {
+            bindings += ["-e", .string("\(binding.variable)=\(binding.ref.url)")]
+        }
+        var wrapped: [JSON]
+        var program = environment.command
+        if move.server.moved, let split = arguments.firstIndex(of: "--") {
+            // Started through credvalet already, and a key was added to
+            // it since: the new variable joins the ones before it.
+            wrapped = Array(arguments[..<split]) + bindings + Array(arguments[split...])
+            program = command
+        } else {
+            // The manifest of whatever directory the agent starts the
+            // server in is none of the server's business.
+            wrapped = ["run", "--no-manifest", "--mode", .string(mode.rawValue)] + bindings
+            wrapped += ["--", .string(command)]
+            wrapped += arguments
+        }
+
+        let names = Set(move.bindings.map(\.variable))
+        var members: [JSON.Member] = []
+        var placedArguments = false
+        for member in entry.members ?? [] {
+            switch member.key {
+            case "command":
+                members.append(JSON.Member("command", .string(program)))
+            case "args":
+                members.append(JSON.Member("args", .array(wrapped)))
+                placedArguments = true
+            case "env":
+                let rest = (member.value.members ?? []).filter { !names.contains($0.key) }
+                if !rest.isEmpty { members.append(JSON.Member("env", .object(rest))) }
+            default:
+                members.append(member)
+            }
+        }
+        if !placedArguments {
+            let index = members.firstIndex(where: { $0.key == "command" }).map { $0 + 1 } ?? members.count
+            members.insert(JSON.Member("args", .array(wrapped)), at: index)
+        }
+        return .object(members)
+    }
+
+    // MARK: - Moving
+
+    /// Stores the keys of a plan, then changes the servers whose keys are
+    /// in the vault for certain. The order matters: what is taken out of
+    /// an agent's file is kept nowhere else.
+    ///
+    /// A server is left as it is when one of its keys was not stored:
+    /// because the person said no, which ends everything, or because a
+    /// record of that name exists and nothing says it holds the same key.
+    ///
+    /// - Parameter store: sends the records to the daemon, which asks the
+    ///   person once for all of them. Not called for a dry run. Send
+    ///   `plan.addOnly` along: the daemon then leaves an existing record
+    ///   alone that only a project's file has a value for.
+    public func move(
+        _ plan: Plan, mode: RunMode = .environment, dryRun: Bool = false,
+        store: ([Add]) throws -> ImportRecords.Reply
+    ) rethrows -> Report {
+        var report = Report()
+        var stored = Set(plan.items.map(\.record.ref))
+        var reasons: [Ref: String] = [:]
+        if !dryRun, !plan.items.isEmpty {
+            let reply = try store(plan.items)
+            report.added = reply.added
+            report.replaced = reply.replaced
+            report.skipped = reply.skipped
+            stored = Set(reply.added + reply.replaced)
+            for skipped in reply.skipped { reasons[skipped.ref] = skipped.reason }
+        }
+        for move in plan.moves {
+            let missing = move.bindings.map(\.ref).filter { !stored.contains($0) }
+            guard missing.isEmpty else {
+                for ref in missing where reasons[ref] == "exists" && !report.existing.contains(ref) { report.existing.append(ref) }
+                let named = missing.map { ref in reasons[ref].map { "\(ref.path) (\(Printable.clean($0, limit: 120)))" } ?? ref.path }
+                report.outcomes.append(Outcome(
+                    agent: move.server.agent, server: move.server.name, status: .failed,
+                    summary: "was left as it is, because its key was not stored: \(named.joined(separator: ", "))", details: []))
+                continue
+            }
+            report.outcomes.append(rewrite(move, mode: mode, dryRun: dryRun))
+        }
+        return report
+    }
+
+    // MARK: - Rewriting
+
+    /// Changes how the agent starts one server. Call it once the server's
+    /// keys are in the vault, and not before: what is taken out of the
+    /// agent's file here is not kept anywhere else.
+    public func rewrite(_ move: Move, mode: RunMode = .environment, dryRun: Bool = false) -> Outcome {
+        let server = move.server
+        func outcome(_ status: AgentSetup.Outcome.Status, _ summary: String, _ details: [String] = []) -> Outcome {
+            Outcome(
+                agent: server.agent, server: server.name, status: status, summary: summary,
+                details: details.map { Printable.clean(Self.discreet($0, hiding: Array(server.values.values) + server.kept)) })
+        }
+        guard server.movable, server.entry["command"]?.string?.isEmpty == false else {
+            return outcome(.manual, "was left as it is: \(server.hindrance ?? "it has no command to start")")
+        }
+        let entry = rewritten(move, mode: mode)
+
+        switch server.location {
+        case .claude(let scope):
+            let text = entry.serialized(.compact)
+            // What is passed here is on a command line, where every
+            // program on the machine can read it.
+            let stays = server.kept.contains { !$0.isEmpty && (text.contains($0) || text.contains(Self.written($0))) }
+            guard !stays, SecretDetector.scan(text, limit: 1).isEmpty else {
+                return outcome(.manual, "was left as it is: its entry still holds what looks like a key, and that may not pass through a command line")
+            }
+            let remove = [Agent.claude.program, "mcp", "remove", "--scope", scope, server.name]
+            let add = [Agent.claude.program, "mcp", "add-json", "--scope", scope, server.name, text]
+            let byHand = [ShellWords.line(remove), ShellWords.line(add)]
+            guard let program = environment.locate(Agent.claude.program) else {
+                return outcome(.manual, "the `claude` command was not found. To change the server yourself:", byHand)
+            }
+            if dryRun { return outcome(.changed, "would run:", byHand) }
+            let removed = environment.run([program] + remove.dropFirst())
+            guard removed.status == 0 else {
+                return outcome(.failed, "`\(byHand[0])` failed, and the server is as it was", Self.lines(of: removed.output))
+            }
+            let added = environment.run([program] + add.dropFirst())
+            // Claude Code says "already exists" and still ends well, so
+            // what counts is what its list holds now.
+            let now = registered(server.name, scope: scope)
+            guard added.status == 0, let now, now["command"] == entry["command"], now["args"] == entry["args"] else {
+                return outcome(
+                    .failed, "the server was taken out of Claude Code's list and could not be put back. Add it again with:",
+                    [byHand[1]] + Self.lines(of: added.output))
+            }
+            return outcome(.changed, "is now started through \(Brand.cli)")
+
+        case .file(let file, let key):
+            let target = file.resolvingSymlinksInPath()
+            guard let data = FileManager.default.contents(atPath: target.path), let text = String(data: data, encoding: .utf8) else {
+                return outcome(.failed, "\(shown(file)) can no longer be read")
+            }
+            do {
+                var document = try JSONDocument(text)
+                let path: [JSONDocument.Step] = [.key(key), .key(server.name)]
+                // The file may have changed since it was read.
+                guard document.node(at: path)?.json == server.entry else {
+                    return outcome(.failed, "\(shown(file)) changed while this was running. Run it again.")
+                }
+                try document.set(entry, at: path)
+                if dryRun {
+                    return outcome(.changed, "would be changed in \(shown(file)):", AgentSetup.difference(from: text, to: document.text))
+                }
+                try AgentSetup.write(document.text, to: target)
+            } catch {
+                return outcome(.failed, "\(shown(file)) could not be changed", ["\(error)"])
+            }
+            return outcome(.changed, "is now started through \(Brand.cli)")
+
+        case .codex:
+            let arguments = (entry["args"]?.array ?? []).map { $0.serialized(.compact) }.joined(separator: ", ")
+            return outcome(
+                .manual,
+                "\(Brand.cli) does not write Codex's TOML file. Under [mcp_servers.\(Printable.clean(server.name, limit: 80))] in \(server.place):",
+                [
+                    "command = \(JSON.string(environment.command).serialized(.compact))",
+                    "args = [\(arguments)]",
+                    "and take \(move.bindings.map(\.variable).joined(separator: ", ")) out of its env",
+                ])
+        }
+    }
+
+    /// What Claude Code lists under a name now.
+    private func registered(_ name: String, scope: String) -> JSON? {
+        guard let file = locations.serverFile(.claude), let data = FileManager.default.contents(atPath: file.path),
+              let root = try? JSON.parse(data) else { return nil }
+        if scope == "user" { return root["mcpServers"]?[name] }
+        for path in Set([directory.path, directory.resolvingSymlinksInPath().path]) {
+            if let entry = root["projects"]?[path]?["mcpServers"]?[name] { return entry }
+        }
+        return nil
+    }
+
+    /// A line that is about to be shown, with no key in it: neither one
+    /// of the values that are being moved, nor anything else that has the
+    /// look of a credential.
+    static func discreet(_ line: String, hiding values: some Sequence<String>) -> String {
+        var result = line
+        for value in values where !value.isEmpty {
+            result = result.replacingOccurrences(of: value, with: "…")
+            let written = Self.written(value)
+            if written != value { result = result.replacingOccurrences(of: written, with: "…") }
+        }
+        var bytes = Array(result.utf8)
+        for finding in SecretDetector.scan(result).reversed() where finding.range.upperBound <= bytes.count {
+            bytes.replaceSubrange(finding.range, with: Array("…".utf8))
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// A value as it stands in a file: inside a JSON string.
+    private static func written(_ value: String) -> String {
+        String(JSON.string(value).serialized(.compact).dropFirst().dropLast())
+    }
+
+    private static func lines(of output: String) -> [String] {
+        let plain = output.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+        return plain.split(whereSeparator: \.isNewline).suffix(6).map { Printable.clean(String($0)) }.filter { !$0.isEmpty }
+    }
+
+    // MARK: - Afterwards
+
+    /// Copies of Claude Code's own file that it keeps, which hold what the
+    /// file held when they were made.
+    public func agentBackups() -> [URL] {
+        let directory = locations.directory(.claude).appendingPathComponent("backups", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { $0.hasPrefix(".claude.json.backup") }.sorted().map { directory.appendingPathComponent($0) }
+    }
+
+    /// A path the way a person writes it.
+    public func display(_ file: URL) -> String { locations.shown(file) }
+}

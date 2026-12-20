@@ -63,15 +63,86 @@ struct FindCommand: ParsableCommand {
                 warn(query.isEmpty ? "The vault is empty. Add a record with `\(Brand.cli) add`." : "No record matches.")
                 return
             }
+            // Dates are only worth a column when one of them says something.
+            let notes = reply.records.map { Lifecycle.standard.notes(for: $0).first?.title }
+            let noted = notes.contains { $0 != nil }
             Output.table(
-                reply.records.map { record in
+                zip(reply.records, notes).map { record, note in
                     [
                         record.ref.path, record.kind.label, record.service ?? "-", record.level.label,
                         record.envName ?? "-", record.uses.joined(separator: ","),
-                    ]
+                    ] + (noted ? [note ?? "-"] : [])
                 },
-                header: ["REF", "KIND", "SERVICE", "LEVEL", "ENV NAME", "USE WITH"])
+                header: ["REF", "KIND", "SERVICE", "LEVEL", "ENV NAME", "USE WITH"] + (noted ? ["NOTE"] : []))
         }
+    }
+}
+
+struct ReviewCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "review", abstract: "List the keys to replace or delete: expired, expiring, or left unused.",
+        discussion: """
+            Goes by the dates \(Brand.displayName) keeps with each record: the expiry date you \
+            noted (`\(Brand.cli) edit <record> --expires <date>`) and the last time the \
+            secret was used.
+
+              \(Brand.cli) review
+              \(Brand.cli) review --soon 14d --unused 6m
+
+            A date is a note for you. Nothing is refused because of it, and only the \
+            service knows whether a key still works: `\(Brand.cli) test <record>` asks it.
+
+            Exits with 1 if a record has expired, and with 0 otherwise.
+            """)
+
+    @Option(help: "How long before its date a secret counts as expiring soon.")
+    var soon = "30d"
+
+    @Option(help: "How long a secret may go unused before it is listed.")
+    var unused = "90d"
+
+    @OptionGroup var output: OutputOptions
+
+    func run() throws {
+        var expired = false
+        try attempt {
+            let now = Date()
+            let lifecycle = Lifecycle(
+                soon: try Lifecycle.parseExpiry(soon, now: now).timeIntervalSince(now),
+                idle: try Lifecycle.parseExpiry(unused, now: now).timeIntervalSince(now))
+            let records = try connect().call(Find(limit: 1000)).records
+            let review = lifecycle.review(records, now: now)
+            expired = review.contains { item in item.notes.contains { if case .expired = $0 { return true } else { return false } } }
+
+            if output.json {
+                struct Row: Encodable {
+                    var ref: String
+                    var notes: [String]
+                    var expiresAt: Date?
+                    var lastUsedAt: Date?
+                    var createdAt: Date
+                }
+                return try Output.json(review.map { item in
+                    Row(
+                        ref: item.record.ref.path, notes: item.notes.map(\.title), expiresAt: item.record.expiresAt,
+                        lastUsedAt: item.record.lastUsedAt, createdAt: item.record.createdAt)
+                })
+            }
+            guard !review.isEmpty else {
+                let dated = records.filter { $0.expiresAt != nil }.count
+                print("Nothing to review: no record has expired, expires soon or was left unused.")
+                if dated == 0, !records.isEmpty {
+                    warn("No record has an expiry date. Note one with `\(Brand.cli) edit <record> --expires <date>`.")
+                }
+                return
+            }
+            Output.table(
+                review.map { item in
+                    [item.record.ref.path, item.record.service ?? "-", item.notes.map { $0.summary(now: now) }.joined(separator: "; ")]
+                },
+                header: ["REF", "SERVICE", "WHAT"])
+        }
+        if expired { throw ExitCode(1) }
     }
 }
 
@@ -116,14 +187,23 @@ struct ServicesCommand: ParsableCommand {
                 var hosts: [String]
                 var auth: AuthRecipe
                 var environmentNames: [String]
+                /// Whether `test` knows a request to ask this service with.
+                var test: Bool
             }
             return try Output.json(services.map {
-                Row(id: $0.id, name: $0.name, hosts: $0.hosts, auth: $0.auth, environmentNames: $0.environmentNames)
+                Row(
+                    id: $0.id, name: $0.name, hosts: $0.hosts, auth: $0.auth, environmentNames: $0.environmentNames,
+                    test: ServiceCatalog.probe(forService: $0.id) != nil)
             })
         }
         Output.table(
-            services.map { [$0.id, $0.name, $0.hosts.joined(separator: ", "), $0.environmentNames.first ?? "-"] },
-            header: ["ID", "NAME", "HOSTS", "ENV NAME"])
+            services.map {
+                [
+                    $0.id, $0.name, $0.hosts.joined(separator: ", "), $0.environmentNames.first ?? "-",
+                    ServiceCatalog.probe(forService: $0.id) == nil ? "-" : "yes",
+                ]
+            },
+            header: ["ID", "NAME", "HOSTS", "ENV NAME", "TEST"])
     }
 }
 

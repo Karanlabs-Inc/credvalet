@@ -21,11 +21,11 @@ struct CredValet: ParsableCommand {
             """,
         version: Brand.version,
         subcommands: [
-            StatusCommand.self, FindCommand.self, ShowCommand.self, ServicesCommand.self,
+            StatusCommand.self, FindCommand.self, ShowCommand.self, ReviewCommand.self, ServicesCommand.self,
             AddCommand.self, SetCommand.self, EditCommand.self, RemoveCommand.self, ImportCommand.self,
-            RunCommand.self, HTTPCommand.self, CheckCommand.self, SSHCommand.self, GitSigningCommand.self,
+            RunCommand.self, HTTPCommand.self, TestCommand.self, CheckCommand.self, SSHCommand.self, GitSigningCommand.self,
             GrantsCommand.self, SessionCommand.self, RulesCommand.self, AuditCommand.self,
-            SetupCommand.self, MCPCommand.self, HookCommand.self,
+            SetupCommand.self, ServerKeysCommand.self, MCPCommand.self, HookCommand.self,
         ])
 }
 

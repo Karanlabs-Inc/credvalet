@@ -130,6 +130,13 @@ enum Output {
         // The row after this one says how the record can be used instead.
         if !record.allowEnvironment { rows.append(["programs", "never handed to a program"]) }
         rows.append(["use with", record.uses.isEmpty ? "(nothing yet)" : record.uses.joined(separator: ", ")])
+        if let expires = record.expiresAt {
+            let passed = expires <= Date()
+            rows.append(["expires", "\(Timestamp.day(expires)) (\(passed ? "expired " : "")\(Lifecycle.relative(expires)))"])
+        }
+        if record.fields.contains(where: \.secret) {
+            rows.append(["last used", record.lastUsedAt.map { "\(Timestamp.day($0)) (\(Lifecycle.ago($0)))" } ?? "never"])
+        }
         if let notes = record.notes { rows.append(["notes", notes]) }
         table(rows)
     }
@@ -149,6 +156,29 @@ enum Output {
         }
         return seconds >= 0 ? "in \(text)" : "\(text) ago"
     }
+}
+
+/// When a secret stops being taken by its service, as a person writes it.
+struct ExpiryOption {
+    /// Nil when the person wrote that there is no such date.
+    var date: Date?
+
+    /// Reads what was written after `--expires`. What is no date is
+    /// refused with a word on how to write one.
+    init(parsing argument: String) throws {
+        let text = argument.trimmingCharacters(in: .whitespaces).lowercased()
+        if text.isEmpty || text == "never" || text == "none" {
+            date = nil
+            return
+        }
+        do {
+            date = try Lifecycle.parseExpiry(argument)
+        } catch let error as CredValetError {
+            throw ValidationError(error.message)
+        }
+    }
+
+    static let help = "When the service stops taking the secret: a day such as 2027-01-31, or a time from now such as 90d, 6m or 1y."
 }
 
 /// Parses durations such as `90s`, `30m`, `2h`, `1d`.

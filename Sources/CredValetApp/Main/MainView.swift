@@ -500,6 +500,13 @@ private struct RecordRow: View {
 
                 Spacer(minLength: 4)
 
+                if let mark = KeyDates.mark(for: record) {
+                    Glyph(mark.icon, size: 15)
+                        .foregroundStyle(mark.tone.ink)
+                        .help(mark.help)
+                        .accessibilityLabel(mark.help)
+                }
+
                 if record.level != .standard {
                     Glyph(LevelInfo.icon(record.level), size: 15)
                         .foregroundStyle(record.level.tone.ink)

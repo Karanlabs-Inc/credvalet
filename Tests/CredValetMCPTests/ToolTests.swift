@@ -150,6 +150,34 @@ final class ToolTests: XCTestCase {
         XCTAssertTrue(session.call("credvalet_describe", ["ref": ["demo/key"]]).isError)
     }
 
+    func testARecordSaysWhenItsKeyEndsAndWhenItWasLastUsed() throws {
+        let soon = Date().addingTimeInterval(5 * Lifecycle.day)
+        _ = try harness.call(Add(
+            record: RecordDraft(ref: try Ref("acme/dated"), hosts: [server.origin], auth: .bearer, expiresAt: soon),
+            secrets: [SecretInput(value: Data(secret.utf8))]))
+
+        var reply = session.call("credvalet_describe", ["ref": "acme/dated"])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertEqual(reply["expires"]?.string.flatMap(Timestamp.date(from:)).map(Timestamp.string(from:)), Timestamp.string(from: soon))
+        XCTAssertNil(reply["last_used"])
+        // Said in words too, so that the agent can pass it on.
+        XCTAssertEqual(reply["attention"]?.array?.count, 1)
+        XCTAssertTrue(reply["attention"]?.array?.first?.string?.hasPrefix("expires in ") ?? false, reply.text)
+        let listed = session.call("credvalet_find", ["query": "acme/dated"])["records"]?.array?.first
+        XCTAssertEqual(listed?["attention"], reply["attention"])
+
+        // A record with nothing to say about it says nothing.
+        let quiet = session.call("credvalet_describe", ["ref": "demo/key"])
+        XCTAssertNil(quiet["attention"])
+        XCTAssertNil(quiet["expires"])
+
+        // After a use, the time of it.
+        XCTAssertFalse(session.call("credvalet_http", ["ref": "acme/dated", "url": .string(server.origin + "/v1/me")]).isError)
+        reply = session.call("credvalet_describe", ["ref": "acme/dated"])
+        XCTAssertNotNil(reply["last_used"]?.string.flatMap(Timestamp.date(from:)), reply.text)
+        XCTAssertFalse(reply.text.contains(secret))
+    }
+
     func testStatusSaysWhoIsAskingAndWhatIsThere() {
         let reply = session.call("credvalet_status")
         XCTAssertFalse(reply.isError, reply.text)

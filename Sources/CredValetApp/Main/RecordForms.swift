@@ -291,6 +291,11 @@ struct RecordEditorView: View {
                                     CredValetTextInput(placeholder: "Short description (optional)", text: $draft.title)
                                 }
 
+                                FormRow(label: "Expires", hint: KeyDates.fieldHint) {
+                                    CredValetTextInput(placeholder: "never", text: $draft.expires, monospaced: true)
+                                        .frame(width: 170)
+                                }
+
                                 HStack(spacing: 10) {
                                     FormRow(label: "Service") {
                                         CredValetTextInput(placeholder: "optional", text: $draft.service)
@@ -538,6 +543,10 @@ struct AddRecordSheet: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 FormRow(label: "Title") {
                                     CredValetTextInput(placeholder: "Short description (optional)", text: $form.title)
+                                }
+                                FormRow(label: "Expires", hint: KeyDates.fieldHint) {
+                                    CredValetTextInput(placeholder: "never", text: $form.expires, monospaced: true)
+                                        .frame(width: 170)
                                 }
                                 FormRow(label: "Notes") {
                                     CredValetFieldBox {

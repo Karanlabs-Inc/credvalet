@@ -25,7 +25,11 @@ Version 0.1, macOS only, built from source.
   so a new key never passes through an agent.
 - **For agents.** An MCP server, a setup command that writes rules and
   settings for the agents it finds, and a hook that stops a pasted key
-  from entering a conversation.
+  from entering a conversation. `credvalet mcp-keys` moves the keys that
+  an agent's other MCP servers keep in its settings file into the vault.
+- **The life of a key.** An expiry date and the last use with each record,
+  `credvalet review` for what has expired, is about to, or is no longer
+  used, and `credvalet test` to ask a service whether a key still works.
 - **For people.** A menu bar app to search, copy, edit and approve, with
   Touch ID. An audit log that shows who used what and notices tampering.
 
