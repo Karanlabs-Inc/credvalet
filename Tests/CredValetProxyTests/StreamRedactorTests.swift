@@ -95,10 +95,66 @@ final class StreamRedactorTests: XCTestCase {
         XCTAssertEqual(try self.run(["abc", "abcdef"], ["xxabc\n", "def"]), ["xx[X]\n", "", "def"])
     }
 
-    func testLeftmostMatchWinsWhenNeedlesOverlap() throws {
+    /// Two values that share bytes are taken out as one stretch.
+    ///
+    /// Stepping past the first match as a whole passed on the end of the
+    /// second: with `xab` and `abcd` to look for, `xabcd` came out as the
+    /// marker and `cd`.
+    func testValuesThatOverlapAreTakenOutAsOne() throws {
         XCTAssertEqual(try self.run(["bc", "abcdef"], ["xabc", "def"]).joined(), "x[X]")
         XCTAssertEqual(try self.run(["bc", "abcdef"], ["xabc", "zzz"]).joined(), "xa[X]zzz")
-        XCTAssertEqual(try self.run(["xab", "abcd"], ["xab", "cd"]).joined(), "[X]cd")
+        XCTAssertEqual(try self.run(["xab", "abcd"], ["xabcd"]).joined(), "[X]")
+        XCTAssertEqual(try self.run(["xab", "abcd"], ["xab", "cd"]).joined(), "[X]")
+        XCTAssertEqual(try self.run(["xab", "abcd"], ["-xabcd-"]).joined(), "-[X]-")
+        // One after another, each has its own marker.
+        XCTAssertEqual(try self.run(["ab", "cd"], ["abcd"]).joined(), "[X][X]")
+        // A value that overlaps itself.
+        XCTAssertEqual(try self.run(["aa"], ["aaa"]).joined(), "[X]")
+        XCTAssertEqual(try self.run(["aba"], ["xababay"]).joined(), "x[X]y")
+        // A chain: each begins inside the one before.
+        XCTAssertEqual(try self.run(["abc", "cde", "efg"], ["abcdefgh"]).joined(), "[X]h")
+        XCTAssertEqual(try self.run(["abc", "cde", "efg"], ["ab", "cd", "ef", "gh"]).joined(), "[X]h")
+        // A whole string, as for a header value.
+        let redactor = try XCTUnwrap(
+            StreamRedactor(needles: [Data("xab".utf8), Data("abcd".utf8)], marker: "[X]")
+        )
+        XCTAssertEqual(redactor.redact("Bearer xabcd"), "Bearer [X]")
+    }
+
+    /// The same when the second value ends in a later piece than the one
+    /// the first was replaced in, however the stream is cut.
+    func testAValueThatBeginsInsideAnotherAndEndsInALaterPieceIsNotPassedOn() throws {
+        // The key, and the same key in a form that begins with its last
+        // bytes: a pair as a key and one of its encodings can be.
+        let first = "sk-live-" + String(repeating: "0123456789", count: 30)
+        let second = String(first.suffix(12)) + "-TAIL-OF-THE-SECOND-VALUE"
+        let together = first + second.dropFirst(12)
+        let before = String(repeating: "p", count: 700)
+        let after = String(repeating: "q", count: 700)
+        let text = before + together + after
+        let expected = before + "[X]" + after
+
+        XCTAssertEqual(try self.run([first, second], [text]).joined(), expected)
+        // A line feed right after the first value lets everything before
+        // it through, so the first value is replaced in the first piece
+        // and the rest of the second arrives later.
+        for cut in stride(from: 1, to: text.utf8.count, by: 7) {
+            let pieces = [String(text.prefix(cut)), String(text.dropFirst(cut))]
+            let output = try self.run([first, second], pieces).joined()
+            XCTAssertEqual(output, expected, "cut at \(cut)")
+            XCTAssertFalse(output.contains("TAIL-OF-THE-SECOND"), "cut at \(cut)")
+        }
+        var generator = SplitMix(seed: 7)
+        for _ in 0..<100 {
+            var pieces: [String] = []
+            var rest = Substring(text)
+            while !rest.isEmpty {
+                let length = Int.random(in: 1...min(rest.count, 400), using: &generator)
+                pieces.append(String(rest.prefix(length)))
+                rest = rest.dropFirst(length)
+            }
+            XCTAssertEqual(try self.run([first, second], pieces).joined(), expected, "pieces: \(pieces.map(\.count))")
+        }
     }
 
     func testChunkingNeverChangesTheResult() throws {
@@ -109,6 +165,7 @@ final class StreamRedactorTests: XCTestCase {
             let text = String((0..<Int.random(in: 0..<200, using: &generator)).map { _ in
                 alphabet[Int.random(in: 0..<alphabet.count, using: &generator)]
             }) + (Bool.random(using: &generator) ? "sk-live-0123456789" : "")
+                + (Bool.random(using: &generator) ? "ab and tokentokentoken" : "")
             let whole = try self.run(needles, [text]).joined()
             XCTAssertEqual(whole, Self.reference(needles, text), "text: \(text)")
 
@@ -124,21 +181,48 @@ final class StreamRedactorTests: XCTestCase {
         }
     }
 
-    /// Leftmost match first and, at one position, the longest needle: the
-    /// plain way to say what the redactor has to produce.
+    /// Few letters and short needles, so that matches are many, overlap
+    /// in every way, and fall on every side of where a piece is held back.
+    func testChunkingNeverChangesTheResultWhereMatchesCrowd() throws {
+        let needles = ["ab", "ba0", "0a1", "abab", "1100", "a\u{00E9}"]
+        var generator = SplitMix(seed: 2026)
+        let alphabet = Array("ab01\n\u{00E9}")
+        for round in 0..<400 {
+            let length = round % 4 == 0 ? Int.random(in: 600..<1400, using: &generator) : Int.random(in: 0..<80, using: &generator)
+            let text = String((0..<length).map { _ in alphabet[Int.random(in: 0..<alphabet.count, using: &generator)] })
+            let whole = try self.run(needles, [text]).joined()
+            XCTAssertEqual(whole, Self.reference(needles, text), "text: \(text)")
+            for needle in needles {
+                XCTAssertFalse(whole.contains(needle), "\(needle) left in: \(whole)")
+            }
+
+            var pieces: [String] = []
+            var rest = Substring(text)
+            let most = round % 4 == 0 ? 500 : 12
+            while !rest.isEmpty {
+                let length = Int.random(in: 1...max(1, min(rest.count, most)), using: &generator)
+                pieces.append(String(rest.prefix(length)))
+                rest = rest.dropFirst(length)
+            }
+            XCTAssertEqual(try self.run(needles, pieces).joined(), whole, "pieces: \(pieces)")
+        }
+    }
+
+    /// Every place a needle is found is taken out, and places that share
+    /// bytes have one marker: the plain way to say what the redactor has
+    /// to produce.
     private static func reference(_ needles: [String], _ text: String, marker: String = "[X]") -> String {
         let bytes = Array(text.utf8)
-        let patterns = needles.map { Array($0.utf8) }.sorted { $0.count > $1.count }
+        let patterns = needles.map { Array($0.utf8) }
         var output: [UInt8] = []
-        var position = 0
-        while position < bytes.count {
-            if let match = patterns.first(where: { bytes[position...].starts(with: $0) }) {
-                output.append(contentsOf: marker.utf8)
-                position += match.count
-            } else {
-                output.append(bytes[position])
-                position += 1
+        var replacedEnd = 0
+        for position in bytes.indices {
+            let ends = patterns.filter { bytes[position...].starts(with: $0) }.map { position + $0.count }
+            if let end = ends.max() {
+                if position >= replacedEnd { output.append(contentsOf: marker.utf8) }
+                replacedEnd = max(replacedEnd, end)
             }
+            if position >= replacedEnd { output.append(bytes[position]) }
         }
         return String(decoding: output, as: UTF8.self)
     }

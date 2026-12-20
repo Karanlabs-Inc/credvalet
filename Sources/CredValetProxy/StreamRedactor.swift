@@ -4,9 +4,10 @@ import NIOCore
 /// Replaces byte strings in a stream with a marker, wherever the stream
 /// happens to be cut into chunks.
 ///
-/// The result is the same as replacing in the whole stream at once, taking
-/// the leftmost match and, among needles that start at the same place, the
-/// longest.
+/// The result is the same as replacing in the whole stream at once. Every
+/// place where a needle is found is taken out, and places that overlap
+/// are taken out as one: where one needle begins inside another and ends
+/// after it, the end of the second is not passed on either.
 ///
 /// How much of a piece is passed on at once does not depend on what the
 /// needles are. The end of every piece is held back until more arrives or
@@ -34,6 +35,10 @@ struct StreamRedactor {
     private let hasNeedleThatIsNotText: Bool
     /// The end of the input so far that may be the beginning of a needle.
     private var carry: [UInt8] = []
+    /// How many bytes at the start of `carry` are part of a value that has
+    /// been replaced already. They are kept only so that a needle which
+    /// begins inside them is found, and are not passed on.
+    private var covered = 0
 
     /// The held-back end of a piece is a multiple of this.
     static let holdBackStep = 256
@@ -61,15 +66,17 @@ struct StreamRedactor {
         var output = allocator.buffer(capacity: self.carry.count + input.readableBytes)
         if self.carry.isEmpty {
             input.withUnsafeReadableBytes { bytes in
-                let consumed = self.scan(bytes, final: false, into: &output)
-                self.carry = Array(bytes[consumed...])
+                let done = self.scan(bytes, covered: 0, final: false, into: &output)
+                self.carry = Array(bytes[done.consumed...])
+                self.covered = done.covered
             }
         } else {
             var work = self.carry
             input.withUnsafeReadableBytes { work.append(contentsOf: $0) }
             work.withUnsafeBytes { bytes in
-                let consumed = self.scan(bytes, final: false, into: &output)
-                self.carry = Array(bytes[consumed...])
+                let done = self.scan(bytes, covered: self.covered, final: false, into: &output)
+                self.carry = Array(bytes[done.consumed...])
+                self.covered = done.covered
             }
         }
         return output
@@ -78,8 +85,9 @@ struct StreamRedactor {
     /// Ends the stream and returns what was still held back.
     mutating func finish(allocator: ByteBufferAllocator) -> ByteBuffer {
         var output = allocator.buffer(capacity: self.carry.count)
-        self.carry.withUnsafeBytes { _ = self.scan($0, final: true, into: &output) }
+        self.carry.withUnsafeBytes { _ = self.scan($0, covered: self.covered, final: true, into: &output) }
         self.carry = []
+        self.covered = 0
         return output
     }
 
@@ -96,7 +104,7 @@ struct StreamRedactor {
         }
         var output = ByteBufferAllocator().buffer(capacity: text.utf8.count)
         var copy = text
-        copy.withUTF8 { _ = self.scan(UnsafeRawBufferPointer($0), final: true, into: &output) }
+        copy.withUTF8 { _ = self.scan(UnsafeRawBufferPointer($0), covered: 0, final: true, into: &output) }
         return String(buffer: output)
     }
 
@@ -111,9 +119,16 @@ struct StreamRedactor {
     /// Copies `bytes` to `output` with matches replaced and returns how many
     /// bytes were dealt with. Unless `final`, the rest may hold the
     /// beginning of a needle and has to be offered again with more input.
-    private func scan(_ bytes: UnsafeRawBufferPointer, final: Bool, into output: inout ByteBuffer) -> Int {
+    ///
+    /// - Parameter covered: how many bytes at the start are part of a value
+    ///   that was replaced before. Nothing is written for them.
+    /// - Returns: the bytes dealt with, and how many of the bytes after
+    ///   them are part of a value that has been replaced here.
+    private func scan(
+        _ bytes: UnsafeRawBufferPointer, covered: Int, final: Bool, into output: inout ByteBuffer
+    ) -> (consumed: Int, covered: Int) {
         let count = bytes.count
-        guard count > 0, let base = bytes.baseAddress else { return 0 }
+        guard count > 0 else { return (0, 0) }
 
         // Before `limit`, whether a needle starts at a position is settled
         // by the bytes at hand. That is so for everything but the end of
@@ -135,17 +150,25 @@ struct StreamRedactor {
             }
         }
 
-        var cursor = 0
-        // Per needle, its first match at or after the cursor: -1 if not yet
-        // searched, `Int.max` if there is none.
+        // Bytes before `replacedEnd` belong to a value that was found, and
+        // the marker for it has been written. Bytes before `written` have
+        // been written or left out.
+        var replacedEnd = min(covered, count)
+        var written = replacedEnd
+        // Every match is looked at, also one that starts inside another.
+        // Stepping past a match as a whole would pass on the end of a
+        // second value that begins inside the first.
+        var searchFrom = 0
+        // Per needle, its first match at or after `searchFrom`: -1 if not
+        // yet searched, `Int.max` if there is none.
         var nextMatch = [Int](repeating: -1, count: self.needles.count)
 
         while true {
             var matchPosition = Int.max
             var matchLength = 0
             for (index, needle) in self.needles.enumerated() {
-                if nextMatch[index] < cursor {
-                    nextMatch[index] = Self.find(needle, in: bytes, from: cursor) ?? Int.max
+                if nextMatch[index] < searchFrom {
+                    nextMatch[index] = Self.find(needle, in: bytes, from: searchFrom) ?? Int.max
                 }
                 let position = nextMatch[index]
                 guard position != Int.max else { continue }
@@ -157,15 +180,21 @@ struct StreamRedactor {
 
             // A match that starts at or after the limit is not decided
             // yet: more input may reveal a longer one at the same place.
-            guard matchPosition < limit else {
-                let end = max(cursor, limit)
-                output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[cursor..<end]))
-                return end
+            guard matchPosition < limit else { break }
+            if matchPosition >= replacedEnd {
+                output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[written..<matchPosition]))
+                output.writeBytes(self.marker)
             }
-            output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[cursor..<matchPosition]))
-            output.writeBytes(self.marker)
-            cursor = matchPosition + matchLength
+            replacedEnd = max(replacedEnd, matchPosition + matchLength)
+            written = replacedEnd
+            searchFrom = matchPosition + 1
         }
+        if written < limit {
+            output.writeBytes(UnsafeRawBufferPointer(rebasing: bytes[written..<limit]))
+        }
+        // What is kept starts at the limit, wherever the last match ended:
+        // a needle may begin inside that match and end in the next piece.
+        return (limit, max(0, replacedEnd - limit))
     }
 
     private static func find(_ needle: [UInt8], in bytes: UnsafeRawBufferPointer, from start: Int) -> Int? {
