@@ -25,6 +25,10 @@ public struct AccessRule: Codable, Sendable, Equatable {
     /// Path pattern. `*` matches within one segment, `**` matches across
     /// segments, and a pattern without wildcards matches as a prefix on
     /// segment boundaries.
+    ///
+    /// Written with the characters themselves, not with percent escapes:
+    /// the path of a request is decoded before the two are compared, so
+    /// `/my%20files` matches nothing. `init(parsing:)` refuses one.
     public var path: String
     public var action: RuleAction
     /// Refuse the request once this many matching requests were made in the
@@ -55,24 +59,37 @@ public struct AccessRule: Codable, Sendable, Equatable {
     /// Parses the short form used on the command line:
     /// `deny DELETE /v1/**`, `ask POST,PUT /v1/charges`, `allow GET`,
     /// `allow * /v1/** 60/min`, `limit * /** 120/min`.
+    ///
+    /// A rule has one path and one limit. A second one is refused: it
+    /// used to replace the first without a word, so `deny DELETE /a /b`
+    /// left `/a` open.
     public init(parsing text: String) throws {
         let words = text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         guard let first = words.first, let action = RuleAction(rawValue: first.lowercased()) else {
             throw CredValetError.invalid("rule '\(text)' must start with allow, ask, deny or limit")
         }
         var methods: [String] = []
-        var path = "/**"
-        var limit: Int?
+        var anyMethod = false
+        var path: String?
+        var limit: (value: Int, word: String)?
         for word in words.dropFirst() {
             if word.utf8.first == UInt8(ascii: "/") {
+                if let path {
+                    throw CredValetError.invalid(
+                        "rule '\(text)' has two paths, '\(path)' and '\(word)'. A rule has one: write a second rule for the other path")
+                }
                 path = word
             } else if word.lowercased().hasSuffix("/min") {
                 guard let value = Int(word.dropLast(4)), value > 0 else {
                     throw CredValetError.invalid("rule '\(text)': '\(word)' is not a valid limit (use for example 60/min)")
                 }
-                limit = value
+                if let limit {
+                    throw CredValetError.invalid(
+                        "rule '\(text)' has two limits, '\(limit.word)' and '\(word)'. A rule has one")
+                }
+                limit = (value, word)
             } else if word == "*" {
-                methods = []
+                anyMethod = true
             } else {
                 let names = word.split(separator: ",").map { $0.uppercased() }
                 guard names.allSatisfy({ name in name.allSatisfy { $0.isLetter && $0.isASCII } }) else {
@@ -81,8 +98,37 @@ public struct AccessRule: Codable, Sendable, Equatable {
                 methods += names
             }
         }
-        self.init(methods: methods, path: path, action: action, limitPerMinute: limit)
+        if anyMethod, let named = methods.first {
+            throw CredValetError.invalid(
+                "rule '\(text)' has both '*', which stands for every method, and '\(named)'. Write one or the other")
+        }
+        if let path, let escape = Self.firstEscape(in: path) {
+            // The request's path is decoded before it is compared, the
+            // pattern is not: `/my%20files` would match nothing.
+            throw CredValetError.invalid(
+                "rule '\(text)': the path has '\(escape)' in it. A rule is compared with the path of a request after "
+                + "its %-escapes are decoded, so this would never match. Write the character itself, "
+                + "or '*' where it cannot be written, as for a space")
+        }
+        self.init(methods: methods, path: path ?? "/**", action: action, limitPerMinute: limit?.value)
         try validate()
+    }
+
+    /// The first percent escape in a pattern, `%2F` in `/a%2Fb`, or nil. A
+    /// `%` that is not followed by two hex digits is a percent sign.
+    private static func firstEscape(in pattern: String) -> String? {
+        let bytes = Array(pattern.utf8)
+        func isHexDigit(_ byte: UInt8) -> Bool {
+            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66)
+        }
+        var index = 0
+        while index + 2 < bytes.count {
+            if bytes[index] == UInt8(ascii: "%"), isHexDigit(bytes[index + 1]), isHexDigit(bytes[index + 2]) {
+                return String(decoding: bytes[index...index + 2], as: UTF8.self)
+            }
+            index += 1
+        }
+        return nil
     }
 
     public static let maximumPathLength = 512

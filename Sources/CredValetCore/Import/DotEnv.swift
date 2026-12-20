@@ -141,14 +141,31 @@ public enum DotEnv {
 /// Decides which entries of an environment file are secrets, by name and by
 /// value.
 public enum SecretHeuristics {
-    /// Words that mark a variable as a credential.
-    static let secretWords = [
+    /// Words that mark a variable as a credential, one between two `_`.
+    static let secretWords: Set<String> = [
         "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "PWD", "CREDENTIAL", "CREDENTIALS",
-        "PRIVATE", "AUTH", "DSN", "SIGNATURE", "SALT", "CERT", "WEBHOOK",
+        "PRIVATE", "AUTH", "DSN", "SIGNATURE", "SALT", "CERT", "WEBHOOK", "PAT", "PASSPHRASE",
     ]
 
-    /// Names that contain a secret word and are not secrets.
-    static let publicMarkers = ["PUBLIC", "PUBLISHABLE", "NEXT_PUBLIC_", "VITE_", "EXPO_PUBLIC_", "REACT_APP_"]
+    /// What such a word ends in when it is written without the `_`:
+    /// `PGPASSWORD`, `APIKEY`, `AUTHTOKEN`, `CLIENTSECRET`. A plain `KEY`
+    /// is not among them: `MONKEY` and `TURKEY` end in it too.
+    static let secretEndings = [
+        "PASSWORD", "PASSWD", "PASSPHRASE", "TOKEN", "SECRET", "WEBHOOK",
+        "APIKEY", "SECRETKEY", "PRIVATEKEY", "ACCESSKEY", "AUTHKEY", "CONNECTIONSTRING",
+    ]
+
+    /// A last word that says the variable tells where something is or
+    /// what it is called, not the thing itself: `AUTH_URL`, `KEY_FILE`.
+    static let describingWords: Set<String> = ["URL", "URI", "HOST", "PATH", "FILE", "DIR", "ID", "NAME", "REGION", "ENABLED"]
+
+    /// Words that say a value is meant to be seen: `STRIPE_PUBLISHABLE_KEY`,
+    /// `NEXT_PUBLIC_…`, `PUBLIC_…`, `JWT_PUBLIC_KEY`.
+    static let publicWords: Set<String> = ["PUBLIC", "PUBLISHABLE"]
+
+    /// What the name of a variable begins with when a bundler puts its
+    /// value into the page: `VITE_…`, `REACT_APP_…`.
+    static let publicPrefixes = [["VITE"], ["REACT", "APP"]]
 
     /// Whether a variable looks like it holds a credential.
     public static func looksSecret(name: String, value: String) -> Bool {
@@ -156,19 +173,47 @@ public enum SecretHeuristics {
         if value.isEmpty { return false }
         if SecretPointer.looksLikeReference(value) { return false }
         if ServiceCatalog.definition(forEnvironmentName: upper) != nil { return true }
-        for marker in publicMarkers where upper.contains(marker) { return false }
-        if urlCarriesCredentials(value) { return true }
         let words = upper.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == "." }).map(String.init)
-        if words.contains(where: { secretWords.contains($0) }) {
-            // `AUTH_URL`, `KEY_FILE` and friends describe where something
-            // is, not the thing itself.
-            if let last = words.last, ["URL", "URI", "HOST", "PATH", "FILE", "DIR", "ID", "NAME", "REGION", "ENABLED"].contains(last),
-               !urlCarriesCredentials(value) {
-                return false
-            }
-            return true
+        let isPublic = saysPublic(words)
+        // A key in a format its service publishes is a credential whatever
+        // the variable is called: `STRIPE=sk_live_…`, `GH=ghp_…`. The one
+        // exception is a Google key under a public name, which Firebase
+        // and Maps put into the page on purpose.
+        if !(isPublic && value.hasPrefix("AIza")), !SecretDetector.scan(value, limit: 1).isEmpty { return true }
+        if isPublic { return false }
+        if urlCarriesCredentials(value) { return true }
+        guard saysSecret(words) else { return false }
+        // The address of a webhook is all it takes to post to it.
+        if let last = words.last, describingWords.contains(last), !(isWebhook(words) && (last == "URL" || last == "URI")) {
+            return false
         }
-        return false
+        return true
+    }
+
+    /// A public word anywhere in the name, or a bundler's prefix at its
+    /// start. Whole words only: `INVITE_TOKEN` has `VITE_` in it and
+    /// `REPUBLIC_KEY` has `PUBLIC`, and neither is public.
+    private static func saysPublic(_ words: [String]) -> Bool {
+        if words.contains(where: publicWords.contains) { return true }
+        return publicPrefixes.contains { words.count > $0.count && Array(words.prefix($0.count)) == $0 }
+    }
+
+    private static func saysSecret(_ words: [String]) -> Bool {
+        for (index, word) in words.enumerated() {
+            if secretWords.contains(word) { return true }
+            if secretEndings.contains(where: word.hasSuffix) { return true }
+            // `AZURE_STORAGE_CONNECTION_STRING`, `DB_CONN_STR`.
+            if index > 0, word == "STRING" || word == "STR", words[index - 1] == "CONNECTION" || words[index - 1] == "CONN" {
+                return true
+            }
+        }
+        // `STRIPE_SK`: a secret key, as against `STRIPE_PK`. Only at the
+        // end, where it is not the code of a country or a language.
+        return words.count > 1 && words.last == "SK"
+    }
+
+    private static func isWebhook(_ words: [String]) -> Bool {
+        words.contains { $0.hasSuffix("WEBHOOK") }
     }
 
     /// `postgres://user:password@host/db` and the like.
