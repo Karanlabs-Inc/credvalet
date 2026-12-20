@@ -98,17 +98,27 @@ final class Harness {
     ///   the person is there. Nobody is ever asked for a fingerprint.
     /// - Parameter sshAgent: whether the daemon serves SSH keys.
     /// - Parameter proxy: whether the daemon runs its proxy.
-    init(present: Bool = true, sshAgent: Bool = false, proxy: Bool = false) throws {
+    /// - Parameter storageCheckInterval: how often the daemon looks at
+    ///   its files by itself, in seconds. A test that waits for that
+    ///   makes it short.
+    /// - Parameter log: receives the daemon's diagnostic lines.
+    init(
+        present: Bool = true, sshAgent: Bool = false, proxy: Bool = false,
+        storageCheckInterval: TimeInterval = Daemon.storageCheckInterval,
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
         home = URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = CredValetPaths(home: home)
         presence = RecordingPresence(present: present)
-        daemon = try Daemon(configuration: DaemonConfiguration(
+        var configuration = DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
             presence: presence,
-            trampolineExecutable: Self.trampoline, enableSSHAgent: sshAgent, enableProxy: proxy))
+            trampolineExecutable: Self.trampoline, enableSSHAgent: sshAgent, enableProxy: proxy, log: log)
+        configuration.storageCheckInterval = storageCheckInterval
+        daemon = try Daemon(configuration: configuration)
         try daemon.start()
     }
 
