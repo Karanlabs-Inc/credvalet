@@ -135,7 +135,8 @@ and it is a program somebody else wrote.
   one requester and one kind of use, for four hours by default. An approval
   given for requests does not cover handing the value to a program. An
   approval for an SSH key covers one purpose, such as logging in as one
-  user.
+  user. An approval for a plain `http` port on this machine covers the
+  program that held the port when you said yes, and no other.
 - **A prompt shows all of it, or there is no prompt.** What a yes allows
   is never cut to fit: a long line is wrapped, and a request with more to
   show than a prompt has room for is refused with a message that says so.
@@ -280,11 +281,66 @@ not been proven yet.
   command, where every program the command starts can read them. They are
   worth something only while that command runs, and only through the
   proxy.
-- `http://localhost` is whatever answers on that port. A record that
-  lists a plain `http` host on this machine sends its secret to the
-  program listening there, and another program running as you can take
-  the port first, or the IPv6 side of it. Use this for development
-  servers and development keys.
+- A plain `http` host is a port on this machine (`http://localhost:3000`,
+  `http://127.0.0.1:…`, `http://[::1]:…`), and a port belongs to whichever
+  program holds it. Another program running as you can take it while your
+  server is down, or take the IPv6 side of a server that listens on IPv4.
+  So before a secret goes there, by `credvalet http` or through the proxy,
+  credvalet looks at who holds the port:
+  - The prompt names the program in a line of its own, first: its path,
+    its process id, how long it has been running, and "started by the
+    requester itself" when the requester started it. An agent that starts
+    a development server and then calls it is the ordinary case, and you
+    see that this is what you are looking at. A prompt for a command or a
+    session names the programs that listen at that moment.
+  - If nothing listens, the request is refused and nobody is asked.
+  - The connection goes to the one address that was looked at. `localhost`
+    is not looked up a second time.
+  - If the two sides of `localhost` are held by two different programs,
+    the request is refused and both are named. credvalet does not choose:
+    a prompt takes a yes or a no and cannot be answered with "the first
+    one", and one name that stands for two programs is exactly what a
+    program that took the other side counts on. A refusal costs a
+    request; the wrong choice costs the key. Stop the program that should
+    not be there, or list the address in the record in place of the name.
+    The same goes for two programs bound to one address.
+  - "Allow for 4 hours", a session and the approval of a running command
+    count for the program they were given for: its process id together
+    with the time it started. When another program holds the port, you
+    are asked again, and the prompt says that this is not the program the
+    earlier approval was for, and which one that was.
+  - After the connection is made and before anything is written to it,
+    credvalet checks that the socket on the other end is in the hands of
+    the program that was named, of a process that shares its listening
+    socket, or of one it started. If another program took the connection,
+    or the named one does not take it within five seconds, it is closed
+    with nothing sent. This is what holds while you read a prompt.
+
+  What this does not do:
+  - It names a program. It does not know whether that is the program you
+    meant: two servers can both be `/usr/bin/python3`, and one that an
+    agent started and cut loose from itself is shown without "started by
+    the requester". Read the line the first time. After that, the
+    remembered approval notices the change for you.
+  - A record at the `open` level, or a request an `allow` rule lets
+    through, is sent to whatever was found on the port, with nobody
+    asked. The log says which program that was.
+  - A program that runs as another user cannot be looked at, and neither
+    can one that keeps its listening socket where none of its descriptors
+    show it. The prompt says "a program that cannot be looked at", such an
+    approval is never remembered, and the check after connecting can only
+    refuse if a program that can be seen turns up. Say no unless you know
+    what runs there.
+  - The program that gets the secret can do with it what it likes. A
+    development server runs the code in your project, and an agent that
+    edits that code can have the server write the key down.
+  - `https` on this machine is not looked at. There the certificate says
+    who answers.
+  - A server restarted on the same port is another process, and is asked
+    about once more. A server that hands its connections to a process it
+    did not start is refused by the check after connecting.
+
+  Use this for development servers and development keys.
 - Removing a secret from responses is protection against echoes. It finds
   the value, the forms credvalet wrote it into the request in, and its usual
   encodings: Base64, hex and percent-encoding. A service that hands the
