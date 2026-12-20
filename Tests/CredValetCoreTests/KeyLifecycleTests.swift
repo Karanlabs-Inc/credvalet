@@ -278,6 +278,32 @@ final class LastUseTests: XCTestCase {
         ])
     }
 
+    /// Anyone who can write the log's file can add a line to it. Only
+    /// what the log wrote itself says when a key was used.
+    func testALineSomebodyAddedToTheLogIsNotALastUse() throws {
+        let directory = makeScratchDirectory(self)
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let log = try AuditLog(file: file, headFile: directory.appendingPathComponent("audit.head"), masterKey: .generate())
+        func entry(_ time: String, _ records: [String]) -> AuditEntry {
+            AuditEntry(time: Timestamp.string(from: moment(time)), requester: "agent", processID: 1, operation: "http",
+                       records: records, target: nil, outcome: .allowed)
+        }
+        try log.append(entry("2026-10-01T08:00:00Z", ["a/one"]))
+        // A use that is dated in the future is nobody's last use.
+        try log.append(entry("2999-01-01T00:00:00Z", ["a/two"]))
+        let now = moment("2026-12-01T00:00:00Z")
+        XCTAssertEqual(log.lastUses(now: now), ["a/one": moment("2026-10-01T08:00:00Z")])
+
+        // A line written by somebody else, made to look like the others.
+        var forged = entry("2026-11-30T08:00:00Z", ["a/one", "a/old"])
+        forged.sequence = 3
+        forged.mac = String(repeating: "ab", count: 32)
+        var text = try String(contentsOf: file, encoding: .utf8)
+        text += String(decoding: try CredValetJSON.encode(forged), as: UTF8.self) + "\n"
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(log.lastUses(now: now), ["a/one": moment("2026-10-01T08:00:00Z")])
+    }
+
     func testWhatWasWrittenBeforeTheDatesExistedStillReads() throws {
         // A record, a vault's settings and a reply as an earlier version
         // wrote them: without the new members.

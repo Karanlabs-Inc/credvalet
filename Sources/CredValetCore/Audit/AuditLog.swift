@@ -252,13 +252,24 @@ public final class AuditLog {
     public static let useOperations: Set<String> = ["http", "run", "proxy", "ssh", "reveal", "copy"]
 
     /// When each record was last used, by its ref, as far as the log goes.
-    public func lastUses() -> [String: Date] {
+    ///
+    /// Only entries the log itself wrote count: each has to follow from the
+    /// one before it, and the first that does not ends the reading. Anyone
+    /// who can write the file can add a line to it, and a line taken at
+    /// its word would let them say when a key was last used. A time that
+    /// has not come yet is nobody's last use either.
+    public func lastUses(now: Date = Date()) -> [String: Date] {
         var result: [String: Date] = [:]
-        for line in (try? Self.readLines(file)) ?? [] {
+        var previous = Self.genesis
+        for (index, line) in ((try? Self.readLines(file)) ?? []).enumerated() {
             guard let entry = try? CredValetJSON.decode(AuditEntry.self, from: line),
-                  Self.useOperations.contains(entry.operation),
+                  entry.sequence == index + 1, authentic(entry, after: previous),
+                  let mac = entry.mac.flatMap({ Data(hexString: $0) })
+            else { break }
+            previous = mac
+            guard Self.useOperations.contains(entry.operation),
                   entry.outcome == .allowed || entry.outcome == .approved,
-                  let date = entry.date
+                  let date = entry.date, date <= now
             else { continue }
             for ref in entry.records where result[ref].map({ $0 < date }) ?? true { result[ref] = date }
         }

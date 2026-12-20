@@ -236,6 +236,32 @@ final class PromptIntegrityTests: XCTestCase {
         XCTAssertTrue(request.details.contains { $0.hasPrefix("45 new records with nothing chosen") }, "\(request.details)")
     }
 
+    /// A date is something somebody chose. An import shows it, however
+    /// long the import is, and says when it takes one away.
+    func testAnImportSaysWhatItDoesToExpiryDates() throws {
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        try harness.add("proj/dated", secret: "sk-FAKE-old-000000000000")
+        var changes = RecordChanges()
+        changes.expiresAt = day
+        _ = try harness.call(Edit(ref: try Ref("proj/dated"), changes: changes))
+
+        var items = try (0..<45).map { try item("bulk/key\($0)") }
+        items.append(try item("proj/dated"))
+        var dated = try item("bulk/dated")
+        dated.record.expiresAt = day
+        items.append(dated)
+        harness.approver.forget()
+        _ = try harness.call(ImportRecords(items: items, overwrite: true))
+
+        let details = try XCTUnwrap(harness.approver.requests.first).details
+        XCTAssertEqual(
+            details.first,
+            "proj/dated: replaces the current value, and clears the expiry date, \(Timestamp.day(day)), which was the old value's")
+        XCTAssertTrue(details.contains { $0.hasPrefix("bulk/dated:") && $0.contains("expires: \(Timestamp.day(day))") }, "\(details)")
+        XCTAssertTrue(details.contains { $0.hasPrefix("45 new records with nothing chosen") }, "\(details)")
+        XCTAssertNil(try harness.call(Describe(ref: try Ref("proj/dated"))).expiresAt)
+    }
+
     func testALongImportOfChosenHostsIsRefused() throws {
         let items = try (0..<45).map { try item("bulk/key\($0)", hosts: ["host\($0).example.net"]) }
         harness.approver.forget()

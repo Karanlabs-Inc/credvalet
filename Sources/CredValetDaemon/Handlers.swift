@@ -232,7 +232,11 @@ extension Daemon {
             // for it, it is not something to hand to a program.
             allowEnvironment: draft.allowEnvironment ?? (kind != .sshKey), notes: Self.nonEmpty(draft.notes),
             expiresAt: draft.expiresAt)
-        if let expires = draft.expiresAt { details.append("expires: \(Timestamp.day(expires))") }
+        if let expires = draft.expiresAt {
+            // A date somebody chose is shown, also in a long import.
+            plain = false
+            details.append("expires: \(Timestamp.day(expires))")
+        }
         if !record.rules.isEmpty {
             plain = false
             details.append("access rules: \(record.rules.map(\.summary).joined(separator: "; "))")
@@ -467,7 +471,16 @@ extension Daemon {
         // one line, and their names are in the list of records all the
         // same.
         func line(_ item: PlannedRecord) -> String { "\(item.record.ref): \(item.details.joined(separator: "; "))" }
-        var details = replacements.map { "\($0.record.ref): replaces the current value" }
+        var details = replacements.map { existing, input -> String in
+            // The date goes with the value it was noted for, as it does
+            // when a value is set, and the person is told here too.
+            let name = input.field ?? existing.kind.primarySecretName
+            guard let old = existing.expiresAt, name == existing.primarySecretField?.name else {
+                return "\(existing.ref): replaces the current value"
+            }
+            return "\(existing.ref): replaces the current value, and clears the expiry date, "
+                + "\(Timestamp.day(old)), which was the old value's"
+        }
         details += planned.filter { !$0.plain }.map(line)
         let ordinary = planned.filter(\.plain)
         if (try? Self.promptDetails(details + ordinary.map(line))) != nil {
