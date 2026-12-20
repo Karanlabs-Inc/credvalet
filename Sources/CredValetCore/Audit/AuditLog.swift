@@ -31,6 +31,12 @@ public struct AuditEntry: Codable, Sendable, Equatable {
         case failed
         /// A change to the vault.
         case changed
+        /// The answer to a request held the secret the request was sent
+        /// with, and it was taken out before the requester saw it. The
+        /// request has an entry of its own. This one is about its answer:
+        /// a service that sends a secret back tells whoever chose what
+        /// else it sent whether a guess at the secret was right.
+        case masked
     }
 
     public init(

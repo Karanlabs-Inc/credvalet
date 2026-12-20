@@ -60,6 +60,9 @@ public final class Daemon: @unchecked Sendable {
     let commands = CommandRegistry()
     /// The requests from clients that are being answered right now.
     let requestsUnderWay = Tally()
+    /// Answers that held the secret they were asked for with, and what
+    /// the person has been told about them.
+    let maskedAnswers = MaskedAnswers()
 
     public var paths: CredValetPaths { configuration.paths }
 

@@ -730,6 +730,9 @@ extension Daemon {
         if records.contains(where: { $0.kind == .sshKey }) {
             details.append("For SSH keys it covers every login and every signature made with them.")
         }
+        // An approval for one of these that ended because an answer held
+        // its secret is asked for again here, so this says why.
+        details.insert(contentsOf: maskedAnswerLines(for: records, requester: requester), at: 0)
         let decision = ask(ApprovalRequest(
             kind: .session, requester: requester,
             action: "use \(records.count) record\(records.count == 1 ? "" : "s") for \(TerminalApprover.describe(request.duration)) without asking again",
@@ -749,6 +752,7 @@ extension Daemon {
         let grants = records.map {
             state.addGrant(record: $0, requester: requester, duration: request.duration, session: session, handsOver: true)
         }
+        approvedAfterMaskedAnswer(records, lasting: true, requester: requester, duration: request.duration)
         return ListGrants.Reply(grants: grants)
     }
 

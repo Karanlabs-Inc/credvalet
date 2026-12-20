@@ -41,6 +41,9 @@ extension Daemon {
         var wentAhead = false
         defer { if !wentAhead { state.releaseRates(places) } }
         var toAsk: [(use: IntendedUse, rememberable: Bool)] = []
+        // What a command was approved for at its start ends with an
+        // answer that held a secret of its records. See MaskedAnswers.
+        let levelSatisfied = levelSatisfied && !standingApprovalEnded(for: uses, requester: requester)
 
         for use in uses {
             let decision = Policy.decide(
@@ -77,6 +80,10 @@ extension Daemon {
             let rememberable = toAsk.allSatisfy(\.rememberable) && requester.canHoldApprovals
             var details = details
             if let note = toAsk.compactMap({ $0.use.request?.pathNote }).first { details.append(note) }
+            // Why an approval that was given is asked for again, before
+            // anything a client had a hand in.
+            let afterMaskedAnswer = maskedAnswerLines(for: toAsk.map(\.use.record), requester: requester)
+            details.insert(contentsOf: afterMaskedAnswer, at: 0)
             // A purpose narrows what is remembered only if every use in
             // the prompt shares it.
             let purposes = Set(toAsk.map(\.use.purpose))
@@ -116,6 +123,11 @@ extension Daemon {
         }
         state.settleRates(places)
         wentAhead = true
+        // A yes that lasts, given with the line about a masked answer in
+        // view: for a while, or to a command and not to one request.
+        approvedAfterMaskedAnswer(
+            toAsk.filter { !remembered.isEmpty || $0.use.request == nil }.map(\.use.record),
+            lasting: true, requester: requester, duration: settings.grantDuration)
         for use in uses { state.noteUse(recordID: use.record.id, scope: requester.scope) }
         return outcome
     }

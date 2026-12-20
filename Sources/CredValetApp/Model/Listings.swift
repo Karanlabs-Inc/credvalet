@@ -53,6 +53,7 @@ enum ActivityListing {
         case .denied: return "Denied"
         case .failed: return "Failed"
         case .changed: return "Changed"
+        case .masked: return "Masked"
         }
     }
 
@@ -63,16 +64,19 @@ enum ActivityListing {
         case .denied: return .prohibition
         case .failed: return .warningTriangle
         case .changed: return .editPencil
+        case .masked: return .eyeClosed
         }
     }
 
-    /// Refusals and failures stand out. The rest is the ordinary run of
-    /// things and is written as text is.
+    /// Refusals and failures stand out, and so does an answer that held
+    /// a secret: nothing went wrong, and it is still something to look
+    /// at. The rest is the ordinary run of things and is written as text
+    /// is.
     static func color(_ outcome: AuditEntry.Outcome) -> Color {
         switch outcome {
         case .allowed, .approved, .changed: return Theme.textPrimary
         case .denied: return Theme.danger
-        case .failed: return Theme.caution
+        case .failed, .masked: return Theme.caution
         }
     }
 
@@ -83,7 +87,7 @@ enum ActivityListing {
         case .allowed: return .accent
         case .changed: return .neutral
         case .denied: return .danger
-        case .failed: return .caution
+        case .failed, .masked: return .caution
         }
     }
 

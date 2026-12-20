@@ -390,7 +390,56 @@ final class ProxyService: @unchecked Sendable {
         // has something to remove from it. Another character set would
         // hide an echo just as well.
         head.headers.removeAll { $0.name.lowercased() == "accept-charset" }
-        return .forward(head, redact: redact)
+        let watch = Self.watchForAnswer(
+            redact: redact,
+            forms: filled.map { item in
+                (item.record, Set(item.secrets.flatMap {
+                    Redactor.forms(of: Data($0.utf8)) + Self.writtenForms(of: $0, recipe: item.recipe, in: head)
+                }))
+            },
+            requester: session.requester, target: summary,
+            host: Daemon.hostLabel(scheme: original.scheme, host: host, port: original.port), daemon: daemon)
+        return .forward(head, redact: redact, found: watch)
+    }
+
+    /// What the proxy calls when values it was to take out of the answer
+    /// have turned up in it: the daemon is told whose secret came back.
+    ///
+    /// One request, one call to the daemon for each record, in however
+    /// many places and forms its secret stood. The proxy calls this on an
+    /// I/O thread and before it passes that part of the answer on, so an
+    /// approval that ends here has ended by the time the command can
+    /// send its next request.
+    ///
+    /// - Parameter forms: for each record of the request, the byte strings
+    ///   that stand for its secret among `redact`.
+    private static func watchForAnswer(
+        redact: [Data], forms: [(record: Record, forms: Set<Data>)], requester: Requester, target: String,
+        host: String, daemon: Daemon
+    ) -> @Sendable ([Int]) -> Void {
+        let reported = Reported()
+        return { [weak daemon] places in
+            guard let daemon else { return }
+            let found = Set(places.filter { redact.indices.contains($0) }.map { redact[$0] })
+            for item in forms where !item.forms.isDisjoint(with: found) && reported.insert(item.record.id) {
+                daemon.answerHeldSecret(
+                    of: item.record, requester: requester, operation: "proxy", target: target, host: host,
+                    underCommand: true)
+            }
+        }
+    }
+
+    /// The records one request's answer has been reported for.
+    private final class Reported: @unchecked Sendable {
+        private let lock = NSLock()
+        private var records = Set<UUID>()
+
+        /// False if the record was there already.
+        func insert(_ id: UUID) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return records.insert(id).inserted
+        }
     }
 
     /// The value of a field as it goes into a request.

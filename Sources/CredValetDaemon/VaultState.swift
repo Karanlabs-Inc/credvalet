@@ -236,6 +236,18 @@ final class VaultState: @unchecked Sendable {
         if grants.count != before { onChange() }
     }
 
+    /// Ends the approvals one requester holds for one record, and returns
+    /// those that were still in force.
+    func endGrants(recordID: UUID, scope: String, now: Date = Date()) -> [Grant] {
+        lock.lock()
+        defer { lock.unlock() }
+        let ended = grants.filter { $0.recordID == recordID && $0.requesterScope == scope && $0.isActive(at: now) }
+        guard !ended.isEmpty else { return [] }
+        grants.removeAll { $0.recordID == recordID && $0.requesterScope == scope }
+        onChange()
+        return ended
+    }
+
     /// Keeps grants pointing at the right name after a record is renamed.
     func renameGrants(recordID: UUID, to ref: Ref) {
         lock.lock()
