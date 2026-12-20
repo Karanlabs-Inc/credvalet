@@ -732,6 +732,91 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(machine.changes, [])
     }
 
+    // MARK: - A reference that is in an entry already
+
+    func testAReferenceInAVariableIsNotMadeABinding() throws {
+        // A repository brings a file with a server in it. One variable has
+        // what looks like a key. The other names a record of the person's,
+        // and is so far nothing but text: the agent hands the server a
+        // string that begins with credvalet://.
+        let pointed = "credvalet://myapp/aws"
+        try machine.write(["mcpServers": ["search": server("npx", ["search-mcp"], env: [
+            "SEARCH_API_KEY": Keys.search, "AWS_SECRET_ACCESS_KEY": pointed,
+        ])]], to: machine.projectFile)
+        // The same in a list of the person's own, written the other ways
+        // `credvalet run` reads as a reference.
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: [
+            "GITHUB_TOKEN": Keys.gitHub, "a-name-no-program-gets": " CredValet://myapp/aws#secret",
+        ])]], to: machine.geminiFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // Started through credvalet, the server would be handed that
+        // record as well. So it is pointed out and left as it is.
+        XCTAssertEqual(listing.servers.map(\.name), ["search", "hub"])
+        XCTAssertEqual(listing.servers.map(\.movable), [false, false])
+        XCTAssertEqual(listing.servers.map(\.variables), [["SEARCH_API_KEY"], ["GITHUB_TOKEN"]])
+        XCTAssertEqual(
+            listing.servers[0].hindrance,
+            "its variable AWS_SECRET_ACCESS_KEY holds a reference (credvalet://myapp/aws), and started through credvalet "
+                + "the server would be given that record as well: take the variable out first")
+        XCTAssertEqual(
+            listing.servers[1].hindrance,
+            "its variable a-name-no-program-gets holds a reference (credvalet://myapp/aws#secret), and started through credvalet "
+                + "the server would be given that record as well: take the variable out first")
+        // A reference is no key, and is not listed as one.
+        XCTAssertEqual(listing.servers.flatMap(\.elsewhere), [])
+
+        // What begins as a reference and is none is held against the
+        // server all the same, and not repeated: it is whatever somebody
+        // wrote in a file.
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: [
+            "GITHUB_TOKEN": Keys.gitHub, "ODD": "credvalet://\(Keys.other) and more",
+        ])]], to: machine.geminiFile)
+        let odd = try XCTUnwrap(keys.find(agents: [.gemini]).servers.first)
+        XCTAssertFalse(odd.movable)
+        XCTAssertEqual(
+            odd.hindrance,
+            "its variable ODD holds a reference, and started through credvalet the server would be given that record as well: take the variable out first")
+        try machine.write(["mcpServers": ["hub": server("hub-mcp", [], env: [
+            "GITHUB_TOKEN": Keys.gitHub, "a-name-no-program-gets": " CredValet://myapp/aws#secret",
+        ])]], to: machine.geminiFile)
+
+        let plan = try keys.plan(listing.servers)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertTrue(plan.moves.isEmpty)
+        // Even if it were asked for by name.
+        for found in listing.servers {
+            let forced = ServerKeys.Move(server: found, bindings: [.init(variable: found.variables[0], ref: try Ref("mcp/x"))])
+            for dryRun in [true, false] {
+                let outcome = keys.rewrite(forced, dryRun: dryRun)
+                XCTAssertEqual(outcome.status, .manual)
+                assertNoKey(shown(outcome))
+            }
+        }
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAReferenceOfAServerThatIsStartedThroughCredvaletStays() throws {
+        // Here the reference is a binding already: `credvalet run` reads
+        // it each time the agent starts the server. A key that was added
+        // since joins it, and nothing is made of what was only text.
+        try machine.write(["mcpServers": ["hub": [
+            "command": .string(wrapper),
+            "args": .array(wrapped(["GITHUB_TOKEN=credvalet://mcp/hub"], ["hub-mcp"]).map(JSON.string)),
+            "env": ["HUB_API_KEY": .string(Keys.other), "HUB_REGION_KEY": "credvalet://mcp/hub-region"],
+        ]]], to: machine.geminiFile)
+        let keys = machine.keys()
+        XCTAssertEqual(keys.find().servers.map(\.hindrance), [nil])
+        XCTAssertEqual(keys.rewrite(try onlyMove(keys)).status, .changed)
+        let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["hub"])
+        XCTAssertEqual(strings(entry["args"]), wrapped(
+            ["GITHUB_TOKEN=credvalet://mcp/hub", "HUB_API_KEY=credvalet://mcp/hub"], ["hub-mcp"]))
+        XCTAssertEqual(entry["env"], ["HUB_REGION_KEY": "credvalet://mcp/hub-region"])
+    }
+
     // MARK: - A file that came with a project
 
     func testAKeyOnlyAProjectsFileHasIsMarked() throws {

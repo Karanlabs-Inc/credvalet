@@ -395,6 +395,13 @@ not been proven yet.
   header of a remote server or in a server's arguments is pointed out and
   left where it is, and Codex's file is not written: you get the lines to
   change.
+- A variable of a server that is written as a `credvalet://` reference is
+  text for as long as the agent starts the server itself. `credvalet run`
+  reads every such variable as a binding. So a server that has one is not
+  moved: the command names the variable and the reference and leaves the
+  entry as it is. Otherwise a file, one that came with a repository for
+  instance, could have a record of yours handed to its server by putting
+  the record's name next to a made-up key.
 - A file that came with a project, `.mcp.json` or a project's
   `.gemini/settings.json`, may have been written by somebody else. A key
   from there can become a new record. It never replaces a record that

@@ -329,7 +329,10 @@ Five things to know:
   credvalet to start, and such a key is pointed out and left alone. A
   server of Claude Code that has such a key next to one that could be
   moved is left alone altogether: its list is changed through Claude's
-  own command, and no key may be on a command line.
+  own command, and no key may be on a command line. A server with a
+  variable that is already written as a `credvalet://` reference is left
+  alone too, and the reference is shown: started through `credvalet run`
+  it would become a binding, to a record the file chose.
 - **A file that came with a project only adds.** `.mcp.json` and a
   project's `.gemini/settings.json` may have been written by somebody
   else. A key from there becomes a new record and never replaces one

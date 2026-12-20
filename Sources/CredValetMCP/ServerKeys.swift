@@ -279,8 +279,18 @@ public struct ServerKeys: Sendable {
         var values: [String: String] = [:]
         var elsewhere: [String] = []
         var kept: [String] = []
+        var references: [String] = []
         for member in entry["env"]?.members ?? [] {
-            guard let value = member.value.string, Self.holdsSecret(name: member.key, value: value) else { continue }
+            guard let value = member.value.string else { continue }
+            // No key, and no plain text either, once credvalet starts the
+            // server: see below.
+            if !moved, SecretPointer.looksLikeReference(value) {
+                // The record is named as `run` would read it. What does
+                // not read as one is text from a file, and is not shown.
+                let pointer = (try? SecretPointer(value)).map { " (\($0))" } ?? ""
+                references.append("\(Printable.clean(member.key, limit: 60)) holds a reference\(pointer)")
+            }
+            guard Self.holdsSecret(name: member.key, value: value) else { continue }
             guard hasCommand, (try? Record.validateEnvironmentName(member.key)) != nil else {
                 elsewhere.append("the variable \(Printable.clean(member.key, limit: 60))")
                 kept.append(value)
@@ -315,6 +325,17 @@ public struct ServerKeys: Sendable {
         // line, whatever it looks like.
         if hindrance == nil, case .claude = location, !elsewhere.isEmpty {
             hindrance = "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line"
+        }
+        // A variable that is written as a reference is only text for as
+        // long as the agent starts the server itself. `credvalet run`
+        // reads every such variable as a binding, so starting the server
+        // through it would hand the server a record that nobody chose to
+        // give it here, and that nothing shown here would name. Whoever
+        // wrote the file, a repository for one, would pick the record.
+        if hindrance == nil, let first = references.first {
+            let more = references.count > 1 ? ", and \(references.count - 1) more like it" : ""
+            hindrance = "its variable \(first)\(more), and started through \(Brand.cli) "
+                + "the server would be given that record as well: take the variable out first"
         }
 
         guard moved || !variables.isEmpty || !elsewhere.isEmpty else { return nil }
