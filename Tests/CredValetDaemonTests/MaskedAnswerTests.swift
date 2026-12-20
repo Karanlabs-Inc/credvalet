@@ -185,14 +185,18 @@ final class MaskedAnswerTests: XCTestCase {
         try call("/v1/echo", ref: "demo/two")
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(try grants().count, 1)
+        // The second host is another port on this machine, so another
+        // program to approve: the approval for the first does not reach
+        // it (`LocalListenerTests`), and it is asked about.
+        try call("/v1/echo", ref: "demo/two", at: other.origin)
+        XCTAssertEqual(asked.count, 3)
+        XCTAssertNil(warning(in: try prompt(2)))
         // The person has heard about the first host. The second sending
         // the secret back is news.
-        try call("/v1/echo", ref: "demo/two", at: other.origin)
-        XCTAssertEqual(asked.count, 2)
         XCTAssertTrue(try grants().isEmpty)
         try call("/status/200", ref: "demo/two", at: other.origin)
-        XCTAssertEqual(asked.count, 3)
-        let line = try XCTUnwrap(warning(in: try prompt(2)))
+        XCTAssertEqual(asked.count, 4)
+        let line = try XCTUnwrap(warning(in: try prompt(3)))
         XCTAssertTrue(line.contains("127.0.0.1:\(other.port)"), line)
         XCTAssertFalse(line.contains(host), line)
     }

@@ -137,7 +137,8 @@ extension Daemon {
             requester: requester.summary, processID: requester.processID, operation: operation,
             records: [record.ref.path], target: target, outcome: .masked,
             detail: "the answer from \(host) contained the secret, and it was masked"
-                + (ended ? ". The approval this requester had for the record has ended." : "")))
+                + (ended ? ". The approval this requester had for the record has ended." : "")),
+            about: [record])
     }
 
     /// Whether what a command was approved for at its start is not to be

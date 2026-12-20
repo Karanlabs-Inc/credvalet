@@ -26,6 +26,10 @@ final class ClosedRecordAuditTests: XCTestCase {
     override func setUpWithError() throws {
         harness = try Harness()
         server = try EchoServer()
+        // An answer that holds the credential gets an entry of its own
+        // (`MaskedAnswerTests`). These tests count the entries of the
+        // requests themselves.
+        server.isQuiet = true
         try harness.add(open, hosts: [server.origin], auth: .bearer)
         harness.approver.forget()
     }

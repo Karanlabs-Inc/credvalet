@@ -181,13 +181,13 @@ final class WeakValueTests: XCTestCase {
     // MARK: An agent is not
 
     /// A reply as a client reads it, without what differs between any two
-    /// vaults: times, and the marks of the log's chain.
+    /// vaults: times, the ids of records, and the marks of the log's chain.
     private func shape<T: Encodable>(_ value: T) throws -> String {
         func scrub(_ any: Any) -> Any {
             if let object = any as? [String: Any] {
                 var result: [String: Any] = [:]
                 for (key, value) in object {
-                    result[key] = ["createdAt", "updatedAt", "time", "mac", "sequence"].contains(key) ? "-" : scrub(value)
+                    result[key] = ["createdAt", "updatedAt", "time", "mac", "sequence", "ids"].contains(key) ? "-" : scrub(value)
                 }
                 return result
             }

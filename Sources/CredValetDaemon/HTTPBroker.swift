@@ -121,7 +121,8 @@ struct HTTPBroker {
         func note(_ outcome: AuditEntry.Outcome, _ reason: String) {
             daemon.state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "http",
-                records: [record.ref.path], target: parsed.shape.summary, outcome: outcome, detail: reason))
+                records: [record.ref.path], target: parsed.shape.summary, outcome: outcome, detail: reason),
+                about: [record])
         }
 
         // A plain-http host is on this machine, and is whichever program
@@ -188,7 +189,8 @@ struct HTTPBroker {
             let reason = "the response is encoded in a way \(Brand.name) cannot check for the credential, so it is not passed on"
             daemon.state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "http",
-                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason))
+                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason),
+                about: [record])
             throw CredValetError.failed(reason)
         }
 
@@ -199,7 +201,8 @@ struct HTTPBroker {
             let reason = "the response is a part of a body, which \(Brand.name) cannot check for the credential, so it is not passed on"
             daemon.state.record(AuditEntry(
                 requester: requester.summary, processID: requester.processID, operation: "http",
-                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason))
+                records: [record.ref.path], target: parsed.shape.summary, outcome: .failed, detail: reason),
+                about: [record])
             throw CredValetError.failed(reason)
         }
 
