@@ -12,7 +12,7 @@ opens nothing else. An agent gets that kind of key.
 **Full illustrated documentation:** [karanlabs.com/credvalet/docs](https://karanlabs.com/credvalet/docs/)
 — [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) ·
 [macOS App](https://karanlabs.com/credvalet/docs/macos-app/) ·
-[Records & 69 Services](https://karanlabs.com/credvalet/docs/records-and-services/) ·
+[Records & 76 Services](https://karanlabs.com/credvalet/docs/records-and-services/) ·
 [Agents & MCP](https://karanlabs.com/credvalet/docs/agents-and-mcp/) ·
 [Running & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) ·
 [SSH & Git](https://karanlabs.com/credvalet/docs/ssh-and-git/) ·
@@ -584,7 +584,7 @@ Every record has a level. It says how often an agent has to ask.
 | `open` | uses it without asking |
 | `standard` | asks, and you can say yes once or for a while (the default) |
 | `strict` | asks every time |
-| `off-limits` | cannot use it or see that it exists |
+| `off-limits` | cannot use it, find it or read anything about it. One that guesses its exact name can tell that the name is taken |
 
 ```sh
 credvalet edit myapp/stripe/prod --level strict
@@ -726,7 +726,7 @@ It is worth knowing where it stops.
 **User & visual documentation (website):**
 
 - [Overview & Docs Hub](https://karanlabs.com/credvalet/docs/): illustrated guides with interactive search (`⌘K`), annotated Light/Dark app screenshots, and copyable workflows.
-- [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [The macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records, Allowed Hosts & 69 Built-in Services](https://karanlabs.com/credvalet/docs/records-and-services/)
+- [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [The macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records, Allowed Hosts & 76 Built-in Services](https://karanlabs.com/credvalet/docs/records-and-services/)
 - [Coding Agents, MCP Server & Paste Guard](https://karanlabs.com/credvalet/docs/agents-and-mcp/) · [Running Commands, Proxy Mode & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) · [Servers, SSH & Git Signing](https://karanlabs.com/credvalet/docs/ssh-and-git/)
 - [Security Levels, Approvals, Rules & Audit Log](https://karanlabs.com/credvalet/docs/security-and-rules/) · [Complete CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) · [FAQ & Troubleshooting](https://karanlabs.com/credvalet/docs/faq/)
 
