@@ -89,6 +89,7 @@ struct QuickAccessView: View {
     var body: some View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: store.options)
+            OutsideChangeBanner(store: store, isCompact: true)
             searchField
             PanelDivider()
             if !store.grants.isEmpty {
@@ -590,6 +591,12 @@ struct MenuBarLabel: View {
             // question is open.
             Image(nsImage: MenuBarIcon.waiting)
                 .accessibilityLabel("\(Brand.displayName): a request is waiting for your answer")
+        } else if !store.outsideChanges.isEmpty {
+            // The vault file or its key was changed from outside. Nobody
+            // may have a window open when that happens, so the item
+            // itself says it until the notice in the windows is put away.
+            Image(nsImage: MenuBarIcon.warning)
+                .accessibilityLabel(OutsideChangeNotice.menuBarLabel)
         } else if store.flash?.kind == .done {
             Image(nsImage: MenuBarIcon.done)
                 .accessibilityLabel(Brand.displayName)

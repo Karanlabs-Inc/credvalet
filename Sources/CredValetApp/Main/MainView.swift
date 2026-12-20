@@ -125,6 +125,7 @@ struct MainView: View {
     private var workspace: some View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: store.options)
+            OutsideChangeBanner(store: store)
             ZStack(alignment: .bottomTrailing) {
                 page
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

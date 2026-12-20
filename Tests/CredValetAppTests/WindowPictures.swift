@@ -211,6 +211,34 @@ final class WindowPictures: XCTestCase {
                 options: LaunchOptions()),
             size: NSSize(width: 520, height: 270), to: "startup-failure", mainWindow: true, in: folder)
 
+        // The notice after the vault file was changed from outside: a
+        // daemon of its own, which looks at its file many times a second,
+        // and a file that is swapped and then deleted under it.
+        let watched = try TestVault(storageCheckInterval: 0.02)
+        defer { watched.stop() }
+        try fill(watched)
+        let watchedStore = AppStore()
+        watchedStore.attach(watched.daemon)
+        defer { watchedStore.detach() }
+        try Data("not a vault".utf8).write(to: watched.paths.vaultFile)
+        await eventually("the daemon puts its file back") { watchedStore.outsideChanges.count == 1 }
+        try FileManager.default.removeItem(at: watched.paths.vaultFile)
+        await eventually("the daemon writes its file again") { watchedStore.outsideChanges.count == 2 }
+        let changed = MainNavigation()
+        changed.show(try Ref("myapp/stripe"))
+        try await draw(
+            MainView(store: watchedStore, navigation: changed, hotkeys: hotkeys, appearance: appearance),
+            size: Self.main, to: "records-changed-from-outside", mainWindow: true, in: folder)
+        try await draw(
+            MainView(store: watchedStore, navigation: changed, hotkeys: hotkeys, appearance: appearance),
+            size: Self.main, to: "records-changed-from-outside-dark", mainWindow: true, appearance: .dark, in: folder)
+        let watchedQuick = QuickAccessModel(search: { watchedStore.search($0) }, recent: { watchedStore.recentlyUsed })
+        watchedQuick.opened()
+        try await draw(
+            QuickAccessView(store: watchedStore, model: watchedQuick, style: .menuBar, onClose: {}, onOpen: { _ in }),
+            size: NSSize(width: menuBar.width, height: menuBar.height + 70), to: "quick-access-changed-from-outside",
+            frameless: true, in: folder)
+
         // The item in the menu bar in each of its states, on a light and
         // on a dark bar: the system colours the pictures, as it does here.
         let states = [MenuBarIcon.key, MenuBarIcon.waiting, MenuBarIcon.done, MenuBarIcon.failed, MenuBarIcon.warning]

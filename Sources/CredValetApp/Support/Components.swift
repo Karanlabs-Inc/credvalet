@@ -35,6 +35,75 @@ struct DevelopmentBanner: View {
     }
 }
 
+/// The notice that stays on screen after the vault file or its key was
+/// changed from outside while the app ran. It is part of the windows a
+/// person works in, like the development banner, and it goes only when
+/// they put it away, which takes their fingerprint.
+///
+/// Nothing in it asks for a decision: the app has put its own back
+/// already. It is there so that a person learns of it at all.
+struct OutsideChangeBanner: View {
+    let store: AppStore
+    /// The menu has room for one change. The main window writes out the
+    /// latest few.
+    var isCompact = false
+
+    var body: some View {
+        if let notice = OutsideChangeNotice(store.outsideChanges) {
+            HStack(alignment: .top, spacing: 9) {
+                Glyph(.warningTriangle, size: 14, line: 1.5)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: notice.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                    ForEach(Array(lines(of: notice).enumerated()), id: \.offset) { line in
+                        Text(verbatim: line.element)
+                            .font(.system(size: 11))
+                            .opacity(0.92)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                Spacer(minLength: 6)
+                Button("Dismiss") {
+                    Task { await store.dismissOutsideChanges() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(.white.opacity(0.45), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+                .disabled(store.isChanging)
+                .opacity(store.isChanging ? 0.6 : 1)
+                .help("Puts this notice away. The Activity page keeps what happened.")
+                .accessibilityLabel("Dismiss the notice about a change from outside")
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.cautionBannerBg)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private func lines(of notice: OutsideChangeNotice) -> [String] {
+        guard isCompact else {
+            return notice.lines + [notice.earlier, notice.advice].compactMap { $0 }
+        }
+        // The newest, and how many there are besides it.
+        let more = store.outsideChanges.count - 1
+        let rest = more > 0 ? ["And \(Formatting.count(more, "change")) before this, in the main window."] : []
+        return Array(notice.lines.prefix(1)) + rest
+    }
+}
+
 /// A small rounded tag: a kind, a level, a label, "Agent".
 struct Chip: View {
     let text: String
