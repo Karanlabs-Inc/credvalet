@@ -18,6 +18,10 @@ import Observation
 ///   request is the one on screen.
 /// - Every request gets exactly one answer. One that is not answered in
 ///   time is refused, shortly before the daemon would give up on it.
+/// - A request the daemon takes back leaves at once, from the screen or
+///   from the queue behind it, and the system's dialog goes with it. The
+///   daemon does that when the client that asked has gone: it cancels the
+///   task that waits here.
 @MainActor
 @Observable
 final class ApprovalCenter {
@@ -107,20 +111,47 @@ final class ApprovalCenter {
 
     // MARK: What the daemon asks
 
-    /// Waits for a person to answer `request`.
+    /// Waits for a person to answer `request`, or for the task this runs
+    /// in to be cancelled, which takes the request back.
     func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
         guard !isShutDown else { return .denied(reason: ApprovalWording.quitting) }
-        return await withCheckedContinuation { continuation in
-            enqueue(.decision(request), answer: .decision(continuation))
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Taken back before it got here: it is never shown.
+                guard !Task.isCancelled else {
+                    return continuation.resume(returning: .denied(reason: ApprovalWording.withdrawn))
+                }
+                enqueue(id, .decision(request), answer: .decision(continuation))
+            }
+        } onCancel: {
+            // Called from whichever thread cancels. The request is in the
+            // queue by the time this gets its turn here, or it never was.
+            Task { @MainActor [weak self] in self?.withdraw(id) }
         }
     }
 
-    /// Waits for a person to type a value. Nil if they declined.
+    /// Waits for a person to type a value. Nil if they declined, or if
+    /// the prompt was taken back the way a request is.
     func promptForSecret(_ prompt: SecretPrompt) async -> Data? {
         guard !isShutDown else { return nil }
-        return await withCheckedContinuation { continuation in
-            enqueue(.secret(prompt), answer: .secret(continuation))
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { return continuation.resume(returning: nil) }
+                enqueue(id, .secret(prompt), answer: .secret(continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.withdraw(id) }
         }
+    }
+
+    /// Takes a request off the screen, or out of the queue, that the
+    /// daemon no longer wants answered. If the system is asking for a
+    /// fingerprint for it, that dialog is taken down, and a confirmation
+    /// that arrives all the same finds no request to approve.
+    private func withdraw(_ id: UUID) {
+        resolve(id, .refused(ApprovalWording.withdrawn))
     }
 
     // MARK: What the person answers
@@ -225,11 +256,10 @@ final class ApprovalCenter {
 
     // MARK: Internals
 
-    private func enqueue(_ content: Pending.Content, answer: Answer) {
-        let pending = Pending(id: UUID(), content: content, arrived: Date())
-        answers[pending.id] = answer
+    private func enqueue(_ id: UUID, _ content: Pending.Content, answer: Answer) {
+        let pending = Pending(id: id, content: content, arrived: Date())
+        answers[id] = answer
 
-        let id = pending.id
         let timeout = self.timeout
         deadlines[id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeout))
@@ -317,6 +347,11 @@ struct AppApprover: Approver {
             + (request.records.isEmpty ? "" : " for \(ApprovalWording.recordList(request.records, limit: 5))")
         log("approval asked: \(summary)")
         let decision = await center.decide(request)
+        // The daemon took the request back, and nobody answered it.
+        guard !Task.isCancelled else {
+            log("approval withdrawn: \(summary)")
+            return decision
+        }
         switch decision {
         case .approved(let remember):
             log("approval answered: approved\(remember ? ", remembered" : "") (\(summary))")
@@ -330,6 +365,10 @@ struct AppApprover: Approver {
         let summary = "'\(prompt.field)' of \(prompt.ref.path) by \(Shown.line(prompt.requester.summary, limit: 80))"
         log("value asked: \(summary)")
         let value = await center.promptForSecret(prompt)
+        guard !Task.isCancelled else {
+            log("value prompt withdrawn: \(summary)")
+            return nil
+        }
         log("value \(value == nil ? "not entered" : "entered"): \(summary)")
         return value
     }

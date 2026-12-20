@@ -136,9 +136,24 @@ public protocol Approver: Sendable {
     /// A daemon whose key is guarded runs with no other kind: see
     /// `Daemon.checkGuards`.
     var confirmsPresence: Bool { get }
+    /// True if this approver answers on the spot, with no person in
+    /// between. What is put to such an approver does not count against
+    /// `Daemon.maximumWaitingPerRequester`: none of it waits.
+    var answersByItself: Bool { get }
+    /// Puts a request to the person.
+    ///
+    /// The daemon cancels the task this runs in when it no longer wants
+    /// the answer: the requester went away, or nobody answered in time.
+    /// An approver then stops asking, takes the question off the screen
+    /// and returns. What it returns after that is not used.
     func decide(_ request: ApprovalRequest) async -> ApprovalDecision
-    /// Returns what the person typed, or nil if they declined.
+    /// Returns what the person typed, or nil if they declined. Cancelled
+    /// like `decide`.
     func promptForSecret(_ prompt: SecretPrompt) async -> Data?
+}
+
+public extension Approver {
+    var answersByItself: Bool { false }
 }
 
 /// Always gives the same answer. `all` is for tests and for machines where
@@ -158,6 +173,7 @@ public struct FixedApprover: Approver {
 
     public var name: String { answer.rawValue }
     public var confirmsPresence: Bool { answer == .none }
+    public var answersByItself: Bool { true }
 
     public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
         switch answer {
@@ -187,6 +203,7 @@ public struct PresenceBackedApprover: Approver {
 
     public var name: String { base.name }
     public var confirmsPresence: Bool { presence.asksPerson || base.confirmsPresence }
+    public var answersByItself: Bool { base.answersByItself && !presence.asksPerson }
 
     public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
         let decision = await base.decide(request)
@@ -194,6 +211,10 @@ public struct PresenceBackedApprover: Approver {
         // There is nothing to confirm: what carries a notice cannot be
         // approved, and nobody is asked for a fingerprint over it.
         guard request.notice == nil else { return .denied(reason: Daemon.declined) }
+        // Nor over a request the daemon has taken back in the meantime.
+        // Taken back from here on, the check itself is cancelled, and the
+        // system's dialog goes away with it.
+        guard !Task.isCancelled else { return .denied(reason: Daemon.requesterGone) }
         do {
             try await presence.confirm(reason: Self.reason(for: request))
         } catch {
@@ -205,7 +226,7 @@ public struct PresenceBackedApprover: Approver {
     /// A typed value is consent to a change, and can replace a secret that
     /// was there. It is confirmed like any other yes.
     public func promptForSecret(_ prompt: SecretPrompt) async -> Data? {
-        guard let value = await base.promptForSecret(prompt), prompt.notice == nil else { return nil }
+        guard let value = await base.promptForSecret(prompt), prompt.notice == nil, !Task.isCancelled else { return nil }
         do {
             try await presence.confirm(reason: "store the value entered for \(prompt.ref.path)")
         } catch {
@@ -254,8 +275,17 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
     /// One prompt at a time, and off the cooperative thread pool: reading
     /// from a terminal blocks for as long as a person takes to answer.
     private let queue = DispatchQueue(label: "credvalet.terminal-approver")
+    /// The terminal that is asked on.
+    private let terminalPath: String
 
-    public init() {}
+    public init() {
+        terminalPath = "/dev/tty"
+    }
+
+    /// For tests, which have no terminal of their own and bring one.
+    init(terminalPath: String) {
+        self.terminalPath = terminalPath
+    }
 
     /// True if there is a terminal to ask on.
     public static var isAvailable: Bool {
@@ -266,22 +296,46 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
     }
 
     public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
-        await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: self.decideBlocking(request)) }
+        let withdrawal = Withdrawal()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: self.decideBlocking(request, unless: withdrawal)) }
+            }
+        } onCancel: {
+            withdrawal.happen()
         }
     }
 
     public func promptForSecret(_ prompt: SecretPrompt) async -> Data? {
-        await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: self.promptBlocking(prompt)) }
+        let withdrawal = Withdrawal()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: self.promptBlocking(prompt, unless: withdrawal)) }
+            }
+        } onCancel: {
+            withdrawal.happen()
         }
     }
 
-    private func decideBlocking(_ request: ApprovalRequest) -> ApprovalDecision {
-        guard let terminal = FileHandle(forUpdatingAtPath: "/dev/tty") else {
-            return .denied(reason: "no terminal to ask for approval on")
-        }
-        defer { try? terminal.close() }
+    /// Set when the daemon takes a question back. The thread that waits
+    /// at the terminal looks at it between two attempts to read.
+    private final class Withdrawal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var withdrawn = false
+        var happened: Bool { lock.withLock { withdrawn } }
+        func happen() { lock.withLock { withdrawn = true } }
+    }
+
+    /// What is printed in place of an answer when a question is taken
+    /// back, so that whoever looks at the terminal knows it is free.
+    private static let withdrawnLine = "\n  (withdrawn: nobody is waiting for this answer any more)\n"
+
+    private func decideBlocking(_ request: ApprovalRequest, unless withdrawal: Withdrawal) -> ApprovalDecision {
+        // Taken back while it waited for its turn: it is never shown.
+        guard !withdrawal.happened else { return .denied(reason: Daemon.requesterGone) }
+        let terminal = open(terminalPath, O_RDWR | O_CLOEXEC | O_NOCTTY)
+        guard terminal >= 0 else { return .denied(reason: "no terminal to ask for approval on") }
+        defer { close(terminal) }
 
         var text = "\n\(Brand.name): \(request.requester.summary) wants to \(request.action)\n"
         for line in request.details { text += "    \(line)\n" }
@@ -292,12 +346,7 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
         if let notice = request.notice {
             // Nothing to say yes to. Whatever is typed, the answer is no.
             text += "  NOTE: \(notice)\nPress Enter to dismiss: "
-            tcflush(terminal.fileDescriptor, TCIFLUSH)
-            terminal.write(Data(text.utf8))
-            _ = Self.readLine(from: terminal)
-            return .denied(reason: Daemon.declined)
-        }
-        if request.rememberable {
+        } else if request.rememberable {
             text += "Allow? [y]es once, [a]lways for \(Self.describe(request.duration)) \(request.rememberScope), [n]o: "
         } else {
             text += "Allow? [y]es, [n]o: "
@@ -305,53 +354,107 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
         // What was typed before the question appeared is not an answer to
         // it: a second Enter meant for the last prompt must not approve
         // this one.
-        tcflush(terminal.fileDescriptor, TCIFLUSH)
-        terminal.write(Data(text.utf8))
+        tcflush(terminal, TCIFLUSH)
+        Self.write(text, to: terminal)
 
-        let answer = Self.readLine(from: terminal).lowercased()
+        guard let typed = Self.readLine(from: terminal, unless: withdrawal) else {
+            Self.write(Self.withdrawnLine, to: terminal)
+            return .denied(reason: Daemon.requesterGone)
+        }
+        let answer = typed.lowercased()
+        guard request.notice == nil else { return .denied(reason: Daemon.declined) }
         if answer == "y" || answer == "yes" { return .approved(remember: false) }
         if request.rememberable, answer == "a" || answer == "always" { return .approved(remember: true) }
         return .denied(reason: Daemon.declined)
     }
 
-    private func promptBlocking(_ prompt: SecretPrompt) -> Data? {
-        guard let terminal = FileHandle(forUpdatingAtPath: "/dev/tty") else { return nil }
-        defer { try? terminal.close() }
-        let descriptor = terminal.fileDescriptor
+    private func promptBlocking(_ prompt: SecretPrompt, unless withdrawal: Withdrawal) -> Data? {
+        guard !withdrawal.happened else { return nil }
+        let terminal = open(terminalPath, O_RDWR | O_CLOEXEC | O_NOCTTY)
+        guard terminal >= 0 else { return nil }
+        defer { close(terminal) }
 
         var text = "\n\(Brand.name): \(prompt.requester.summary) asks you to enter '\(prompt.field)' for \(prompt.ref)\n"
         for line in prompt.details { text += "    \(line)\n" }
         if let notice = prompt.notice {
             // No value is asked for, so none is read as one.
             text += "  NOTE: \(notice)\nPress Enter to dismiss: "
-            tcflush(descriptor, TCIFLUSH)
-            terminal.write(Data(text.utf8))
-            _ = Self.readLine(from: terminal)
+            tcflush(terminal, TCIFLUSH)
+            Self.write(text, to: terminal)
+            if Self.readLine(from: terminal, unless: withdrawal) == nil { Self.write(Self.withdrawnLine, to: terminal) }
             return nil
         }
         text += "Value (hidden, empty to cancel): "
-        tcflush(descriptor, TCIFLUSH)
-        terminal.write(Data(text.utf8))
+        tcflush(terminal, TCIFLUSH)
+        Self.write(text, to: terminal)
 
         var original = termios()
-        let hasTerminal = tcgetattr(descriptor, &original) == 0
+        let hasTerminal = tcgetattr(terminal, &original) == 0
         if hasTerminal {
             var silent = original
             silent.c_lflag &= ~tcflag_t(ECHO)
-            tcsetattr(descriptor, TCSAFLUSH, &silent)
+            tcsetattr(terminal, TCSAFLUSH, &silent)
         }
-        let value = Self.readLine(from: terminal)
-        if hasTerminal { tcsetattr(descriptor, TCSAFLUSH, &original) }
-        terminal.write(Data("\n".utf8))
+        let value = Self.readLine(from: terminal, unless: withdrawal)
+        // The echo comes back whichever way the prompt ended. `TCSAFLUSH`
+        // also drops what was typed and not sent: half a secret must not
+        // be left for whoever reads the terminal next.
+        if hasTerminal { tcsetattr(terminal, TCSAFLUSH, &original) }
+        guard let value else {
+            Self.write(Self.withdrawnLine, to: terminal)
+            return nil
+        }
+        Self.write("\n", to: terminal)
         return value.isEmpty ? nil : Data(value.utf8)
     }
 
-    private static func readLine(from handle: FileHandle) -> String {
+    /// Writes to the terminal, and gives up quietly if it cannot: a
+    /// terminal that went away is no reason for the daemon to stop.
+    private static func write(_ text: String, to descriptor: Int32) {
+        var rest = Array(text.utf8)[...]
+        var patience = 40
+        while !rest.isEmpty {
+            let count = rest.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+            if count > 0 {
+                rest = rest.dropFirst(count)
+            } else if count < 0, errno == EINTR {
+                continue
+            } else if count < 0, errno == EAGAIN, patience > 0 {
+                // The terminal is behind. It gets two seconds to catch up.
+                patience -= 1
+                usleep(50_000)
+            } else {
+                return
+            }
+        }
+    }
+
+    /// Reads one line, or returns nil if the question is taken back
+    /// before one is there.
+    ///
+    /// A read from a terminal waits for as long as a person takes, and
+    /// nothing short of closing the terminal ends it from outside. So the
+    /// descriptor is set not to wait, and this asks again every 50 ms,
+    /// looking in between whether anyone still wants the answer. The
+    /// setting is that of this one opening of the terminal: other programs
+    /// on the same terminal read as they did.
+    private static func readLine(from descriptor: Int32, unless withdrawal: Withdrawal) -> String? {
+        let flags = fcntl(descriptor, F_GETFL)
+        if flags >= 0 { _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) }
         var bytes = [UInt8]()
         var byte: UInt8 = 0
         while bytes.count < 65536 {
-            let count = read(handle.fileDescriptor, &byte, 1)
+            let count = read(descriptor, &byte, 1)
             if count < 0, errno == EINTR { continue }
+            if count < 0, errno == EAGAIN {
+                if withdrawal.happened {
+                    // What was typed so far was for a question that is gone.
+                    tcflush(descriptor, TCIFLUSH)
+                    return nil
+                }
+                usleep(50_000)
+                continue
+            }
             if count <= 0 || byte == 0x0a { break }
             if byte != 0x0d { bytes.append(byte) }
         }

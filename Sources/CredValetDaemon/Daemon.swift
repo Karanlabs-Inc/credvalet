@@ -66,6 +66,9 @@ public final class Daemon: @unchecked Sendable {
     let commands = CommandRegistry()
     /// The requests from clients that are being answered right now.
     let requestsUnderWay = Tally()
+    /// How many requests of each requester wait for a person now. See
+    /// `maximumWaitingPerRequester`.
+    let waiting = WaitingRequests()
 
     public var paths: CredValetPaths { configuration.paths }
 
@@ -395,7 +398,48 @@ public final class Daemon: @unchecked Sendable {
     /// The reason given when a person says no, by every approver.
     public static let declined = "declined"
 
+    /// The reason a request is refused for when the one who made it is no
+    /// longer there to get the answer.
+    public static let requesterGone = "the requester went away"
+
+    /// How many requests of one requester may wait for a person at once.
+    /// One more is refused right away, without the person seeing it.
+    ///
+    /// A program that asks faster than a person answers would otherwise
+    /// fill the screen with one prompt after another, each of them good
+    /// for five minutes, and hold a thread of the daemon for every one. An
+    /// agent that works on several things at once has a handful waiting.
+    /// Sixteen is well above that, and an eighth of the connections the
+    /// daemon takes (`SocketServer.maximumConnections`), so one requester
+    /// cannot use them all up on prompts.
+    ///
+    /// Requesters are told apart the way approvals are, by
+    /// `Requester.scope`. A program that makes itself look like many gets
+    /// a count for each, so this keeps a careless program in check and not
+    /// one that means harm.
+    static let maximumWaitingPerRequester = 16
+
+    /// What a requester is told that has that many waiting already.
+    static var tooManyWaiting: String {
+        "\(maximumWaitingPerRequester) requests from this program are already waiting for an answer. "
+            + "Try again when some of them have been answered."
+    }
+
+    /// How often a thread that waits for a person looks whether the one it
+    /// waits for is still there. A request is taken back within about this
+    /// long after its client has gone.
+    static let departureCheckInterval: TimeInterval = 0.25
+
     /// Asks the approver, from a plain thread.
+    ///
+    /// The thread waits here for as long as a person takes. In that time
+    /// it keeps an eye on the client it works for (`ClientLink.current`).
+    /// If the client goes away, the question is taken back: the approver's
+    /// task is cancelled, which is its cue to take the prompt off the
+    /// screen, and the answer is a no with `requesterGone` as the reason.
+    /// A yes that arrives when the client has just gone is not taken
+    /// either. The callers write the refusal to the audit log as they do
+    /// for any other.
     func ask(_ request: ApprovalRequest) -> ApprovalDecision {
         // The action and details quote what a client sent: a command line,
         // a URL, field values. They must not be able to redraw the prompt,
@@ -413,30 +457,92 @@ public final class Daemon: @unchecked Sendable {
         // The daemon's own words, with a record's name in them.
         request.notice = request.notice.map { Printable.clean($0, limit: 600, showingBlanks: true) }
         let approver = configuration.approver
+        let link = ClientLink.current
+        guard let place = takePlace(for: request.requester, with: approver) else {
+            return .denied(reason: Self.tooManyWaiting)
+        }
+        defer { place.giveBack() }
+
         let result = Mailbox<ApprovalDecision>()
-        Task.detached { result.put(await approver.decide(request)) }
-        let decision = result.take(timeout: Self.approvalTimeout) ?? .denied(reason: "nobody answered the approval request")
-        // A request with a notice is shown to be dismissed. An approver
-        // that says yes to everything says yes to it too, and that yes is
-        // not taken: the requester hears what a person's no sounds like.
-        if request.notice != nil, case .approved = decision { return .denied(reason: Self.declined) }
+        let asking = Task.detached { result.put(await approver.decide(request)) }
+        let decision: ApprovalDecision
+        switch result.take(timeout: Self.approvalTimeout, every: Self.departureCheckInterval, unless: { link?.isGone ?? false }) {
+        case .value(let answer):
+            decision = answer
+        case .timedOut:
+            // Nobody is going to hear the answer, so the question goes too.
+            asking.cancel()
+            decision = .denied(reason: "nobody answered the approval request")
+        case .abandoned:
+            asking.cancel()
+            return .denied(reason: Self.requesterGone)
+        }
+        if case .approved = decision {
+            // The client may have gone in the moment before the answer.
+            if link?.isGone == true { return .denied(reason: Self.requesterGone) }
+            // A request with a notice is shown to be dismissed. An approver
+            // that says yes to everything says yes to it too, and that yes
+            // is not taken: the requester hears what a person's no sounds
+            // like.
+            if request.notice != nil { return .denied(reason: Self.declined) }
+        }
         return decision
     }
 
-    func promptForSecret(_ prompt: SecretPrompt) -> Data? {
+    /// What came of asking a person to type a value.
+    enum TypedValue {
+        case value(Data)
+        /// The person declined, or nobody answered.
+        case nothing
+        /// The daemon did not ask, or stopped asking, for the reason given.
+        case refused(String)
+    }
+
+    /// Asks a person to type a value, from a plain thread. A prompt is
+    /// taken back like a question is: see `ask`.
+    func promptForSecret(_ prompt: SecretPrompt) -> TypedValue {
         var prompt = prompt
         prompt.field = Printable.clean(prompt.field, limit: 100, showingBlanks: true)
         // A value typed here is a yes to what the details say.
-        guard let details = try? Self.promptDetails(prompt.details) else { return nil }
+        guard let details = try? Self.promptDetails(prompt.details) else { return .nothing }
         prompt.details = details
         prompt.notice = prompt.notice.map { Printable.clean($0, limit: 600, showingBlanks: true) }
         let approver = configuration.approver
+        let link = ClientLink.current
+        guard let place = takePlace(for: prompt.requester, with: approver) else {
+            return .refused(Self.tooManyWaiting)
+        }
+        defer { place.giveBack() }
+
         let result = Mailbox<Data?>()
-        Task.detached { result.put(await approver.promptForSecret(prompt)) }
-        let value = result.take(timeout: Self.approvalTimeout) ?? nil
+        let asking = Task.detached { result.put(await approver.promptForSecret(prompt)) }
+        let typed: Data?
+        switch result.take(timeout: Self.approvalTimeout, every: Self.departureCheckInterval, unless: { link?.isGone ?? false }) {
+        case .value(let value):
+            typed = value
+        case .timedOut:
+            asking.cancel()
+            typed = nil
+        case .abandoned:
+            asking.cancel()
+            return .refused(Self.requesterGone)
+        }
         // Whatever comes back from a prompt that said nothing would be
         // stored, nothing is.
-        return prompt.notice == nil ? value : nil
+        guard let typed, prompt.notice == nil else { return .nothing }
+        // Typed for a client that went away in the moment before.
+        if link?.isGone == true { return .refused(Self.requesterGone) }
+        return .value(typed)
+    }
+
+    /// A place among the requests of this requester that wait for a
+    /// person, or nil if it has `maximumWaitingPerRequester` waiting.
+    ///
+    /// An approver that answers by itself keeps nobody waiting, and a
+    /// burst of requests to it is not what the limit is for.
+    private func takePlace(for requester: Requester, with approver: any Approver) -> WaitingRequests.Place? {
+        if approver.answersByItself { return WaitingRequests.Place() }
+        return waiting.enter(requester.scope, limit: Self.maximumWaitingPerRequester)
     }
 
     /// Waits for the person to show they are there, from a plain thread.
@@ -537,6 +643,14 @@ final class Mailbox<Value: Sendable>: @unchecked Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     private var value: Value?
 
+    /// How a wait that can be given up ended.
+    enum Taken {
+        case value(Value)
+        case timedOut
+        /// Whoever the value was for is no longer there.
+        case abandoned
+    }
+
     func put(_ value: Value) {
         lock.lock()
         self.value = value
@@ -549,6 +663,140 @@ final class Mailbox<Value: Sendable>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+
+    /// Waits for the value for at most `timeout` seconds, and gives up
+    /// earlier if `abandoned` turns true. It is asked every `interval`
+    /// seconds, on the waiting thread.
+    func take(timeout: TimeInterval, every interval: TimeInterval, unless abandoned: () -> Bool) -> Taken {
+        let deadline = DispatchTime.now() + timeout
+        while true {
+            let step = min(DispatchTime.now() + interval, deadline)
+            if semaphore.wait(timeout: step) == .success {
+                lock.lock()
+                defer { lock.unlock() }
+                // Put before the semaphore was signalled, so it is there.
+                return value.map(Taken.value) ?? .timedOut
+            }
+            if abandoned() { return .abandoned }
+            if DispatchTime.now() >= deadline { return .timedOut }
+        }
+    }
+}
+
+/// The client a thread of the daemon is working for, and whether it is
+/// still there.
+///
+/// A thread that serves a request sets this for as long as it does
+/// (`current`), and the code that waits for a person reads it. That way a
+/// request is taken back when its client goes away, without every function
+/// in between having to pass the connection along. Where nothing is set,
+/// as for what the app does itself, nothing is ever taken back.
+final class ClientLink: @unchecked Sendable {
+    /// The link of the request this thread is serving. Set with
+    /// `$current.withValue`, which also works on a plain thread.
+    @TaskLocal static var current: ClientLink?
+
+    private let lock = NSLock()
+    private var gone = false
+    private let socket: Int32?
+
+    /// For a client on a socket this thread reads requests from. The
+    /// socket has to stay open for as long as the link is in use.
+    init(socket: Int32) {
+        self.socket = socket
+    }
+
+    /// For a client somebody else watches, who calls `markGone`.
+    init() {
+        socket = nil
+    }
+
+    func markGone() {
+        lock.lock()
+        gone = true
+        lock.unlock()
+    }
+
+    /// True once the client has closed its connection, or was reported
+    /// gone.
+    ///
+    /// Nobody reads from the socket while a request is being served, so
+    /// this asks the system instead, without reading and without waiting.
+    /// A socket whose other end is closed reports that it was hung up. One
+    /// whose other end only stopped sending does not: such a client is
+    /// still there to hear the answer.
+    var isGone: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if gone { return true }
+        guard let socket else { return false }
+        var watched = pollfd(fd: socket, events: Int16(POLLOUT), revents: 0)
+        guard poll(&watched, 1, 0) > 0 else { return false }
+        if Int32(watched.revents) & (POLLHUP | POLLERR | POLLNVAL) != 0 { gone = true }
+        return gone
+    }
+}
+
+extension ClientLink {
+    /// Runs `work` on a thread of its own and returns what it returns, for
+    /// async code that serves a client of its own: the SSH agent and the
+    /// proxy.
+    ///
+    /// The work may wait for a person, which must not hold up one of the
+    /// few threads async code shares. Both servers cancel the task of a
+    /// request when the program that made it closes its connection, and
+    /// that is passed on here: the thread runs with a link that is marked
+    /// gone, and a wait for a person ends.
+    static func onOwnThread<Value: Sendable>(
+        named name: String, _ work: @escaping @Sendable () -> Value
+    ) async -> Value {
+        let link = ClientLink()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let thread = Thread {
+                    continuation.resume(returning: ClientLink.$current.withValue(link) { work() })
+                }
+                thread.name = name
+                thread.start()
+            }
+        } onCancel: {
+            link.markGone()
+        }
+    }
+}
+
+/// Counts, for each requester, the requests that wait for a person.
+final class WaitingRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    /// One request's place in the count. Given back once.
+    struct Place {
+        fileprivate var release: (() -> Void)?
+
+        /// A place that is not counted.
+        init() {}
+
+        func giveBack() { release?() }
+    }
+
+    /// Takes a place for a requester, or returns nil if it has `limit`
+    /// already.
+    func enter(_ scope: String, limit: Int) -> Place? {
+        lock.lock()
+        defer { lock.unlock() }
+        let count = counts[scope, default: 0]
+        guard count < limit else { return nil }
+        counts[scope] = count + 1
+        var place = Place()
+        place.release = { [self] in
+            lock.lock()
+            defer { lock.unlock() }
+            let left = counts[scope, default: 1] - 1
+            counts[scope] = left > 0 ? left : nil
+        }
+        return place
     }
 }
 

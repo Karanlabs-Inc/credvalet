@@ -51,17 +51,13 @@ private final class VaultKeys: SSHAgentBackend, @unchecked Sendable {
 
     func sign(data: Data, publicKeyBlob: Data, flags: UInt32, peer: SSHAgentPeer) async throws -> Data {
         guard let daemon else { throw CredValetError.unavailable("the daemon has stopped") }
-        // Deciding can mean waiting for a person. That must not hold up
-        // one of the few threads async code shares.
-        return try await withCheckedThrowingContinuation { continuation in
-            let thread = Thread {
-                continuation.resume(with: Result {
-                    try Self.sign(data: data, publicKeyBlob: publicKeyBlob, flags: flags, peer: peer, daemon: daemon)
-                })
-            }
-            thread.name = "credvalet.ssh.sign"
-            thread.start()
+        // Deciding can mean waiting for a person, on a thread of its own.
+        // The agent cancels this task when the program that asked closes
+        // its connection, and the wait ends with it.
+        let outcome: Result<Data, Error> = await ClientLink.onOwnThread(named: "credvalet.ssh.sign") {
+            Result { try Self.sign(data: data, publicKeyBlob: publicKeyBlob, flags: flags, peer: peer, daemon: daemon) }
         }
+        return try outcome.get()
     }
 
     private static func sign(

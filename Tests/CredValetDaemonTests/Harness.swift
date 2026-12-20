@@ -104,11 +104,13 @@ final class Harness {
     /// - Parameter log: receives the daemon's diagnostic lines.
     /// - Parameter home: the folder of an earlier harness whose daemon was
     ///   stopped, to start a daemon on the vault and the log it left.
+    /// - Parameter custom: an approver of the test's own, in place of
+    ///   `approver`, which is then asked nothing.
     init(
         present: Bool = true, sshAgent: Bool = false, proxy: Bool = false,
         storageCheckInterval: TimeInterval = Daemon.storageCheckInterval,
         log: @escaping @Sendable (String) -> Void = { _ in },
-        home existing: URL? = nil
+        home existing: URL? = nil, approver custom: (any Approver)? = nil
     ) throws {
         // Short, because a Unix socket path is limited to 103 bytes.
         home = existing ?? URL(fileURLWithPath: "/tmp/credvalet-t-" + UUID().uuidString.prefix(8).lowercased())
@@ -117,7 +119,7 @@ final class Harness {
         paths = CredValetPaths(home: home)
         presence = RecordingPresence(present: present)
         var configuration = DaemonConfiguration(
-            paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
+            paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: custom ?? approver,
             presence: presence,
             trampolineExecutable: Self.trampoline, enableSSHAgent: sshAgent, enableProxy: proxy, log: log)
         configuration.storageCheckInterval = storageCheckInterval
