@@ -761,6 +761,42 @@ It is worth knowing where it stops.
 
 [SECURITY.md](SECURITY.md) has the full list and the reasoning.
 
+## How credvalet compares
+
+credvalet sits between traditional password managers (`1Password`) and the newer wave of AI-agent credential proxies (`Infisical Agent Vault`, `OneCLI`, `AgentSecrets`, `Janee`, `kow`, `Varlock`).
+
+Legend: `✓` built in · `◐` partial or different mechanism · `—` not included · `Later` on [docs/ROADMAP.md](docs/ROADMAP.md). An interactive version with per-tool notes and category filters is on the [project page](https://karanlabs.com/credvalet/#compare).
+
+| Capability | **CredValet** | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | AgentSecrets | Janee | kow *(Keys on the Wire)* | Varlock |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Proxy / broker keeps raw key from agent** | **✓** `http` + proxy | ◐ env only | ✓ MITM | ✓ HTTPS | ✓ proxy | ✓ MCP exec | ✓ wire swap | — env only |
+| **Response redaction & echo revocation** | **✓** +revoke | — | ◐ scrubbing | ✓ filter | ◐ log only | ◐ basic | — | ✓ logs/stdout |
+| **Host / method / path rules & rate limit** | **✓** rules + limit | — | ✓ +MCP rules | ✓ +limit | ◐ SSRF | ✓ path/method | ✓ fail-closed | — schema |
+| **Paste guard (chat prompt hook)** | **✓** 3 agents | — | — | — | — | — | — | ◐ git scan |
+| **Tamper-evident audit log** | **✓** hash chain | ◐ Business | ✓ central | ✓ log | ✓ JSONL | ✓ local | ✓ append | — |
+| **Touch ID & granular approvals** | **✓** Touch ID | ◐ prompt fatigue | ✓ Web/CLI | ✓ Web UI | — | ◐ TTL | — | — |
+| **Native macOS menu bar app** | **✓** SwiftUI | ✓ mature | ◐ Web | ◐ Web | — CLI | — CLI | — CLI | — CLI |
+| **MCP + migrating other MCP keys** | **✓** +`mcp-keys` | ◐ Env MCP | ✓ gateway | ◐ proxy | ✓ MCP | ✓ native | ✓ `kow mcp` | ◐ `run` |
+| **SSH agent & verified Git signing** | **✓** SSH + Git | ✓ SSH + Git | ◐ SSH/DB | ◐ env | — | — | — | — |
+| **Built-in service catalog & live `test`** | **✓** 76 + `test` | — | ◐ templates | ◐ templates | — | — | ◐ auth modes | — |
+| **Local-only / zero cloud** | **✓** Keychain | — cloud | ◐ self-host | ✓ local | ✓ Keychain | ✓ local | ✓ local | ◐ backend |
+| **OAuth2 auto-refresh & AWS SigV4** | **Later** | ◐ limited | ✓ OAuth | ✓ OAuth | — | — | ✓ +SigV4 | ◐ backend |
+| **Database protocol proxy** | **Later** | — | ✓ DB tunnel | — | — | — | — | — |
+| **Connect existing vaults (BYO)** | **Later** | — own | ◐ sync | — own | ◐ OS KC | — own | ✓ multi | ✓ 7+ vaults |
+| **Cross-platform & packaged install** | **◐** macOS src | ✓ packaged | ✓ Docker | ✓ Docker | ✓ 3 OS | ✓ Mac/Lin | ✓ Mac/Lin | ✓ `npx` |
+
+**Where credvalet stands out:**
+
+- **One local macOS package, no cloud:** Menu bar app, Quick Search (`⌃⌥⌘K`), anti-clickjacking Touch ID approval panels, local HTTPS proxy, MCP server, and SSH/Git signing live in one native app backed by your Mac's Keychain.
+- **Agent-specific safety rails:** `UserPromptSubmit` paste guard for Claude Code, Codex and Gemini CLI; `credvalet mcp-keys` to pull plaintext keys out of other MCP configs; automatic grant revocation on echoed secrets; `off-limits` records hidden from agent queries and sealed in the audit log.
+- **Zero-config services:** 76 built-in service definitions with allowed hosts, auth recipes, format-preserving placeholders, expiry/idle `review`, and live `credvalet test` probes.
+
+**Where alternatives are ahead today:**
+
+- **Packaged distribution:** Most alternatives install in seconds via Homebrew, `npx`, single binaries, or Docker. credvalet v0.1 still builds from source until signed/notarized releases ship.
+- **OAuth2 & AWS SigV4:** `Infisical Agent Vault`, `OneCLI`, `Authsome`, and `kow` handle OAuth token refresh or SigV4 today; credvalet currently targets API keys, tokens, and SSH keys.
+- **Cross-platform, DB proxies, and BYO vaults:** `Infisical Agent Vault` tunnels database connections, `OneCLI`/`AgentSecrets`/`kow` run on Linux and in containers, and `Varlock`/`kow` plug directly into existing 1Password, Bitwarden, AWS, or Vault stores.
+
 ## Documentation
 
 **User & visual documentation (website):**
