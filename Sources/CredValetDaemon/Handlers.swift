@@ -730,6 +730,23 @@ extension Daemon {
         if records.contains(where: { $0.kind == .sshKey }) {
             details.append("For SSH keys it covers every login and every signature made with them.")
         }
+        // A record may go to a plain-http port on this machine, which is
+        // whichever program holds it. The ones that listen now are named,
+        // and the session covers requests to them. It does not cover a
+        // program that takes such a port later: that one is asked about.
+        let listening = records.map { record in
+            (record: record, destinations: listeners(of: record, requester: requester))
+        }
+        var named: [String] = []
+        for item in listening {
+            for destination in item.destinations {
+                for line in promptLines(for: destination, record: item.record, use: .http, requester: requester)
+                where !named.contains(line) { named.append(line) }
+            }
+        }
+        // Named in full, or not covered.
+        let namesListeners = !named.isEmpty && (try? Self.promptDetails(details + named)) != nil
+        if namesListeners { details += named }
         let decision = ask(ApprovalRequest(
             kind: .session, requester: requester,
             action: "use \(records.count) record\(records.count == 1 ? "" : "s") for \(TerminalApprover.describe(request.duration)) without asking again",
@@ -746,8 +763,16 @@ extension Daemon {
             requester: requester.summary, processID: requester.processID, operation: "startSession",
             records: records.map(\.ref.path), outcome: .approved,
             detail: "session \(session), \(Int(request.duration)) s"))
-        let grants = records.map {
-            state.addGrant(record: $0, requester: requester, duration: request.duration, session: session, handsOver: true)
+        let grants = listening.map { item in
+            var approved: [String: ApprovedListener] = [:]
+            if namesListeners {
+                for destination in item.destinations {
+                    approved[destination.endpoint.description] = destination.program?.approved
+                }
+            }
+            return state.addGrant(
+                record: item.record, requester: requester, duration: request.duration, session: session,
+                handsOver: true, listeners: approved)
         }
         return ListGrants.Reply(grants: grants)
     }
@@ -805,9 +830,19 @@ extension Daemon {
         } else {
             throw CredValetError.invalid("name a record or a URL to check")
         }
+        // A request to a plain-http host on this machine depends on who
+        // holds the port, as the request itself would.
+        var local: LocalDestination?
+        if let shape, record.allowsHost(scheme: shape.scheme, host: shape.host, port: shape.port) {
+            do {
+                local = try LocalListener.look(at: shape, requester: requester, commands: commands)
+            } catch let error as CredValetError {
+                return Check.Reply(decision: "deny", reason: error.message, ref: record.ref)
+            }
+        }
         let decision = Policy.decide(
             record: record, use: request.use, request: shape,
-            hasGrant: state.hasGrant(recordID: record.id, scope: requester.scope, use: request.use),
+            hasGrant: hasApproval(for: record, use: request.use, local: local, requester: requester),
             globalRules: state.read { $0.contents.settings.rules },
             overLimit: { self.state.isOverLimit($0, limit: $1) })
         switch decision {

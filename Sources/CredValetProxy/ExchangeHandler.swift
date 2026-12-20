@@ -70,6 +70,9 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         /// Method of the request as sent to the origin.
         var originMethod: HTTPMethod = .GET
         var redactor: StreamRedactor?
+        /// What the policy wants checked on the origin connection before
+        /// this request is written to it.
+        var check: ProxyOriginCheck?
         var deadline: Scheduled<Void>?
         var originWasReused = false
         /// The end of the request has been read from the client.
@@ -470,7 +473,8 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         case .deny(let status, let reason):
             self.answer(status: (400...599).contains(status) ? status : 403, reason: reason)
 
-        case .forward(let rewritten, let redact):
+        case .forward(let rewritten, let redact, let check):
+            exchange.check = check
             guard let request = self.originRequest(from: rewritten, redact: redact, for: exchange) else {
                 return self.answer(
                     status: 502,
@@ -583,8 +587,13 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         // A kept connection on which something went wrong is not used again,
         // even while it still counts as open: closing a TLS connection waits
         // for the other side to answer, and that can take a while.
+        //
+        // Nor is a connection used for a request whose check it did not
+        // pass. A connection that passed the same check goes to the same
+        // socket as before, and so to the program that was looked at.
         if let origin = self.origin, !self.originBusy, origin.isActive, origin.failure == nil,
-            origin.target == target, origin.usesTLS == exchange.usesTLS
+            origin.target == target, origin.usesTLS == exchange.usesTLS,
+            origin.checked == exchange.check?.identity
         {
             exchange.originWasReused = true
             self.send(request, to: origin, for: exchange)
@@ -609,6 +618,7 @@ final class ExchangeHandler: ChannelDuplexHandler, RemovableChannelHandler {
         OriginHandler.connect(
             to: target,
             usesTLS: exchange.usesTLS,
+            check: exchange.check,
             runtime: self.runtime,
             eventLoop: context.eventLoop
         ) { result in

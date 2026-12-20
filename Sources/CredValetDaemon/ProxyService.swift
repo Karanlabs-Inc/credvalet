@@ -23,6 +23,9 @@ final class ProxySession: @unchecked Sendable {
     private let lock = NSLock()
     private var seen = 0
     private var revoked = false
+    /// The programs on this machine the person said yes to for this
+    /// command, by record and address.
+    private var listeners: [String: ApprovedListener] = [:]
     private let onClose: @Sendable () -> Void
 
     init(
@@ -52,6 +55,25 @@ final class ProxySession: @unchecked Sendable {
     }
 
     func close() { onClose() }
+
+    /// The program this command was approved for at one address of this
+    /// machine, for one record's secret.
+    ///
+    /// A command is approved once, and its requests are not asked about
+    /// again. For a plain-http host on this machine that holds only while
+    /// the program on the port is the one the person was told about.
+    func approvedListener(record: UUID, at address: String) -> ApprovedListener? {
+        lock.lock()
+        defer { lock.unlock() }
+        return listeners["\(record.uuidString) \(address)"]
+    }
+
+    func approve(record: UUID, destination: LocalDestination) {
+        guard let program = destination.program else { return }
+        lock.lock()
+        listeners["\(record.uuidString) \(destination.endpoint)"] = program.approved
+        lock.unlock()
+    }
 
     /// Whether the approval the command was started with has been taken
     /// back. Its placeholders are then worth nothing.
@@ -374,13 +396,53 @@ final class ProxyService: @unchecked Sendable {
                 redact += Self.writtenForms(of: secret, recipe: item.recipe, in: head)
             }
         }
+        let refs = uses.map(\.record.ref.path)
+        let state = daemon.state
+        let note: @Sendable (AuditEntry.Outcome, String) -> Void = { [summary] outcome, reason in
+            state.record(AuditEntry(
+                requester: session.requester.summary, processID: session.requester.processID,
+                operation: "proxy", records: refs, target: summary, outcome: outcome, detail: reason))
+        }
+        // A plain-http host is on this machine, and is whichever program
+        // holds the port. Which one that is has to be known before the
+        // secret is on its way there.
+        var local: LocalDestination?
+        do {
+            local = try LocalListener.look(
+                at: RequestShape(
+                    scheme: original.scheme, host: host, port: original.port, method: original.method, path: "/"),
+                requester: session.requester, commands: daemon.commands)
+        } catch let error as CredValetError {
+            let refused = error.code == .denied
+            note(refused ? .denied : .failed, error.message)
+            return .deny(status: refused ? 403 : 502, reason: "\(Brand.name): \(error.message)\n")
+        } catch {
+            return .deny(status: 502, reason: "\(Brand.name): the destination could not be looked at\n")
+        }
+        if let local {
+            for index in uses.indices {
+                uses[index].local = local
+                uses[index].approvedBefore = session.approvedListener(
+                    record: uses[index].record.id, at: local.endpoint.description)
+            }
+        }
         do {
             // The person approved the command with these records. What is
-            // left to decide for each request is whether the rules allow it.
-            try daemon.authorize(
-                uses, requester: session.requester, operation: "proxy",
-                action: "send \(summary) with \(uses.map(\.record.ref.path).joined(separator: ", "))",
-                details: ["from the command: \(session.command)"], target: summary, levelSatisfied: true)
+            // left to decide for each request is whether the rules allow
+            // it, and, where it goes to a program on this machine,
+            // whether that is the program the command was approved for.
+            // If it is another one, the person is asked about it.
+            let verdict = try daemon.authorization(
+                for: uses, requester: session.requester, operation: "proxy",
+                action: "send \(summary) with \(refs.joined(separator: ", "))",
+                details: ["from the command: \(session.command)"], target: summary,
+                levelSatisfied: { use in
+                    guard let local = use.local else { return true }
+                    guard let program = local.program, let approved = use.approvedBefore else { return false }
+                    return program.isSame(as: approved)
+                })
+            // A yes to the program holds for the rest of the command.
+            for item in verdict.listeners { session.approve(record: item.record, destination: item.destination) }
         } catch let error as CredValetError {
             return .deny(status: 403, reason: "\(Brand.name): \(error.message)\n")
         } catch {
@@ -390,7 +452,24 @@ final class ProxyService: @unchecked Sendable {
         // has something to remove from it. Another character set would
         // hide an echo just as well.
         head.headers.removeAll { $0.name.lowercased() == "accept-charset" }
-        return .forward(head, redact: redact)
+        // The proxy connects to the address that was looked at, and shows
+        // the connection here before it writes the request: the port may
+        // have changed hands while a person was reading a prompt.
+        let check = local.map { local in
+            ProxyOriginCheck(
+                address: local.endpoint.literal,
+                identity: "\(local.endpoint) \(local.program.map { "\($0.pid) \($0.startTime)" } ?? "-")",
+                confirm: { address, port in
+                    do {
+                        try LocalListener.confirm(local, source: (address, port))
+                        return true
+                    } catch {
+                        note(.denied, CredValetError.wrap(error).message)
+                        return false
+                    }
+                })
+        }
+        return .forward(head, redact: redact, check: check)
     }
 
     /// The value of a field as it goes into a request.

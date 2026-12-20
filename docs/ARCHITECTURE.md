@@ -209,6 +209,10 @@ expiry (four hours by default), and what it covers.
   signatures of one kind.
 - A **session** (`credvalet session start`) creates grants for several records
   with one question, for a task that will need them for a while.
+- A grant reaches a plain-http port on this machine only for the program
+  it names there (`Grant.listeners`: the address, and the process id and
+  start time of the program that held it when the person said yes). See
+  [A host on this machine](#a-host-on-this-machine).
 - Grants live in memory. Restarting the daemon ends them.
 
 The **requester** is derived from the process that connected
@@ -261,6 +265,51 @@ says, sends the request and returns the response with echoes of the secret
 removed (`HTTPBroker`). A client may not supply the header the credential
 goes in. Redirects are returned, not followed.
 
+### A host on this machine
+
+A plain `http` host is always this machine: `localhost`, `127.x.y.z` or
+`::1`. Such a destination is whichever program holds the port, on each of
+the two loopback addresses separately, and any program of the same user
+can take a port that is free. So both ways of sending a request, `http`
+and the proxy, go through `LocalListener` first:
+
+1. **Look.** The listening TCP sockets of the user's processes are read
+   with libproc (`proc_listpids`, `PROC_PIDLISTFDS`, `PROC_PIDFDSOCKETINFO`).
+   For each loopback address the request's host stands for, the sockets a
+   connection can arrive on are the ones bound to that address, or, if
+   there are none, the ones bound to every address. A socket shared by a
+   server and its workers counts as the process that has run longest. The
+   result per address is nobody, one program, several programs, or a
+   listener that cannot be looked at (something accepts a connection there
+   and no visible process holds the socket).
+2. **Refuse what cannot be asked about.** Nothing listening is a failure.
+   Several programs on one address, or different programs on the two
+   addresses of `localhost`, are refused with both named. Nobody is asked
+   in either case.
+3. **Ask, for that program.** `Daemon.authorize` gets the destination with
+   the use. The prompt's first line names the program and how it relates
+   to the requester (`ProcessInspector` walks up from the listener: the
+   requester's own process, started by it or by a command the daemon runs
+   for it, or neither). A grant counts only if it names the same program
+   for that address; if it names another, the prompt says so. A yes that
+   is remembered is noted on the grant. A listener that cannot be looked
+   at is never remembered.
+4. **Connect to that address, and check who took the connection.** The
+   connection is made to the address that was looked at. Before anything
+   is written, the accepted socket (local port: the destination's, foreign
+   port: the daemon's source port) has to be in the hands of the named
+   program, of a process that holds its listening socket, or of a
+   descendant. It shows up there when the program accepts, so the daemon
+   waits for it, up to five seconds. Otherwise the connection is closed
+   unused and the request refused.
+
+URLSession looks `localhost` up itself and writes as soon as it has a
+connection, so `http` sends these requests over a socket of its own with a
+small HTTP/1.1 client (`LoopbackHTTP`): one request, `Connection: close`,
+the answer parsed strictly, gzip undone before the search for echoes. All
+other requests still go through URLSession. The proxy gets the address and
+the check with its verdict (`ProxyOriginCheck`).
+
 ### `credvalet run`: a command with secrets
 
 The daemon starts the command (`RunBroker`). The client passes its terminal
@@ -292,6 +341,12 @@ proxy:
 The command's approval covers the record's level for all of its requests.
 Rules that deny or ask still apply to each one. The session ends with the
 command.
+
+For a plain-http host on this machine the approval covers the programs
+that were listening when the command was approved, which its prompt names.
+A request to a port that another program holds by then, or that nobody
+held, is asked about on its own, and the answer holds for the rest of the
+command (see [A host on this machine](#a-host-on-this-machine)).
 
 **In the environment.** For everything else the value goes into the child's
 environment, and the daemon removes it and its common encodings from the
@@ -459,6 +514,8 @@ what each intercepted request becomes. Whatever the policy says, the proxy:
 - listens on the loopback interface only,
 - sends a request to the host and port of the connection it arrived on,
   and rejects a `Host` header that disagrees,
+- connects to the address a verdict's check names, when it has one, and
+  writes the request only after the check has agreed to the connection,
 - verifies the origin's certificate, with no switch to turn that off,
 - builds what the origin receives from parsed parts, never from the
   client's bytes, and rejects ambiguous body framing,
