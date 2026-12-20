@@ -57,17 +57,26 @@ extension Daemon {
             // Before a value is taken from anywhere: a record that cannot
             // be shown in full is not one to ask about, at a prompt for a
             // yes or at one for the value.
-            _ = try Self.promptDetails(planned.details + Self.sourceDetails(request.secrets))
+            // With room for a line about each value in hand, whether or
+            // not it will be there. See `roomForGuessableNotes`.
+            _ = try Self.promptDetails(
+                planned.details + Self.sourceDetails(request.secrets)
+                    + Self.roomForGuessableNotes(request.secrets, in: planned.record))
         }
-        var cleanups = try fill(&planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester)
+        var weak: [String?] = []
+        var cleanups = try fill(
+            &planned.record, from: request.secrets.filter { !$0.isTyped }, details: [], requester: requester, weak: &weak)
         let typed = request.secrets.filter(\.isTyped)
         if typed.isEmpty || typed.count < request.secrets.count {
             try approveChange(
                 requester: requester, operation: "add", action: "add the record \(planned.record.ref)",
-                details: planned.details + Self.sourceDetails(request.secrets), records: [planned.record.ref],
+                details: planned.details + Self.sourceDetails(request.secrets)
+                    + Self.guessableNotes(fields: weak, in: planned.record),
+                records: [planned.record.ref],
                 origin: origin, ownerReason: Self.ownerReason(adding: planned.record))
         }
-        cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester)
+        // A value typed at the daemon's own prompt is looked at there.
+        cleanups += try fill(&planned.record, from: typed, details: planned.details, requester: requester, weak: &weak)
         try planned.record.validate()
 
         let record = planned.record
@@ -280,14 +289,19 @@ extension Daemon {
 
     /// Obtains the values of the given inputs, seals them into the record
     /// and returns what to run once the record is stored.
+    ///
+    /// - Parameter weak: the inputs whose values can be guessed are added
+    ///   here, by the field they named. For the prompt and nothing else.
     private func fill(
-        _ record: inout Record, from inputs: [SecretInput], details: [String], requester: Requester
+        _ record: inout Record, from inputs: [SecretInput], details: [String], requester: Requester,
+        weak: inout [String?]
     ) throws -> [() -> Void] {
         var cleanups: [() -> Void] = []
         for input in inputs {
             let name = input.field ?? record.kind.primarySecretName
             try Field.validateName(name)
             let resolved = try resolve(input, ref: record.ref, field: name, details: details, requester: requester, into: &record)
+            if input.source != .generateSSHKey, GuessableValue.isGuessable(resolved.value) { weak.append(input.field) }
             if record.kind == .sshKey, name == SSHKeys.privateField {
                 try SSHKeys.adopt(resolved.value, into: &record)
             }
@@ -315,7 +329,10 @@ extension Daemon {
             // the clipboard would keep it readable by any program.
             return (Data(text.trimmingCharacters(in: .newlines).utf8), { Clipboard.clear(ifStillContains: text) })
         case .prompt:
-            guard let value = promptForSecret(SecretPrompt(requester: requester, ref: ref, field: field, details: details)) else {
+            guard let value = promptForSecret(SecretPrompt(
+                requester: requester, ref: ref, field: field, details: details,
+                sentInRequests: Self.isSentInRequests(record)))
+            else {
                 throw CredValetError.denied("nobody entered a value")
             }
             return (value, nil)
@@ -361,16 +378,23 @@ extension Daemon {
                 break
             }
         }
-        if origin == .client { _ = try Self.promptDetails(details + Self.sourceDetails([request.secret])) }
+        if origin == .client {
+            // With room for the line about a value that can be guessed,
+            // whether or not it will be there. See `roomForGuessableNotes`.
+            _ = try Self.promptDetails(
+                details + Self.sourceDetails([request.secret]) + Self.roomForGuessableNotes([request.secret], in: record))
+        }
         if !request.secret.isTyped {
             // Taken before asking, so it is the value the request was made with.
             let early = try resolve(request.secret, ref: record.ref, field: name, details: [], requester: requester, into: &record)
             if record.kind == .sshKey, name == SSHKeys.privateField {
                 try SSHKeys.adopt(early.value, into: &record)
             }
+            let weak = GuessableValue.isGuessable(early.value) ? [request.secret.field] : []
             try approveChange(
                 requester: requester, operation: "setSecret", action: "set '\(name)' of \(record.ref)",
-                details: details + Self.sourceDetails([request.secret]), records: [record.ref], origin: origin)
+                details: details + Self.sourceDetails([request.secret]) + Self.guessableNotes(fields: weak, in: record),
+                records: [record.ref], origin: origin)
             return try store(
                 early.value, cleanup: early.cleanup, field: name, in: record, expiry: expiry, requester: requester)
         }
@@ -420,6 +444,8 @@ extension Daemon {
         var skipped: [ImportRecords.Reply.Skipped] = []
         var seen = Set<Ref>()
         let addOnly = Set(request.addOnly ?? [])
+        // The records whose new values can be guessed, for the prompt.
+        var guessable: [Ref] = []
 
         for item in request.items {
             let ref = item.record.ref
@@ -444,6 +470,9 @@ extension Daemon {
                         skipped.append(.init(ref: ref, reason: "the new value is not an SSH private key that can be used"))
                     } else {
                         replacements.append((existing, input))
+                        if Self.isSentInRequests(existing), let value = input.value, GuessableValue.isGuessable(value) {
+                            guessable.append(ref)
+                        }
                     }
                 } else {
                     skipped.append(.init(ref: ref, reason: "exists"))
@@ -452,9 +481,11 @@ extension Daemon {
             }
             do {
                 var record = try plan(item, origin: origin)
-                _ = try fill(&record.record, from: item.secrets, details: [], requester: requester)
+                var weak: [String?] = []
+                _ = try fill(&record.record, from: item.secrets, details: [], requester: requester, weak: &weak)
                 try record.record.validate()
                 planned.append(record)
+                if !weak.isEmpty, Self.isSentInRequests(record.record) { guessable.append(ref) }
             } catch let error as CredValetError {
                 skipped.append(.init(ref: ref, reason: error.message))
             }
@@ -483,13 +514,17 @@ extension Daemon {
         }
         details += planned.filter { !$0.plain }.map(line)
         let ordinary = planned.filter(\.plain)
-        if (try? Self.promptDetails(details + ordinary.map(line))) != nil {
+        // The values came with the request, so its sender knows them, and
+        // a line that is there for weak ones tells it nothing.
+        let notes = guessable.isEmpty ? [] : [Self.guessableNote(records: guessable)]
+        if (try? Self.promptDetails(details + ordinary.map(line) + notes)) != nil {
             details += ordinary.map(line)
         } else if !ordinary.isEmpty {
             details.append(
                 "\(ordinary.count) new record\(ordinary.count == 1 ? "" : "s") with nothing chosen but a name and a value: "
                 + "each may be sent where the catalog says its service is, or nowhere. They are listed with the records.")
         }
+        details += notes
         let count = planned.count + replacements.count
         try approveChange(
             requester: requester, operation: "import",
@@ -537,9 +572,21 @@ extension Daemon {
         // dialog names what the change does to where the secret may go
         // and who may use it.
         let action = "change the record \(record.ref)"
+        // A value stored where nothing is sent starts being sent with its
+        // first host, and this is when the person hears that it is one
+        // that can be guessed. The line is for the prompt only: `summary`
+        // goes into the log. Room for it is checked whatever the value
+        // is, so that a refusal does not say what it is.
+        var shown = summary
+        if origin == .client, !Self.isSentInRequests(record), Self.isSentInRequests(updated) {
+            let fields = record.fields.filter(\.isSecret).map(\.name)
+            _ = try Self.promptDetails(summary + fields.map { Self.guessableNote(field: $0) })
+            let primary = record.primarySecretField?.name
+            shown += guessableFields(of: record).map { Self.guessableNote(field: $0 == primary ? nil : $0) }
+        }
         try approveChange(
             requester: requester, operation: "edit", action: action,
-            details: summary, records: [record.ref], origin: origin,
+            details: shown, records: [record.ref], origin: origin,
             ownerReason: policy.isEmpty ? action : "\(action): \(policy.joined(separator: ", "))")
 
         let info = try state.write { vault -> RecordInfo in
