@@ -2,7 +2,7 @@
 
 **A local macOS vault for the keys you hand to AI coding agents.**
 
-Keep your API keys, tokens, SSH keys, and server details in one encrypted vault on your Mac. Tell Claude Code, Codex, Gemini CLI, or OpenCode *"use the Stripe key for myapp"* — credvalet does the authenticated work so the agent never reads the secret.
+Keep your API keys, tokens, SSH keys, and server details in one encrypted vault on your Mac. Tell Claude Code, Codex, Gemini CLI, or OpenCode *"use the Stripe key for myapp"*, and credvalet does the authenticated work so the agent never reads the secret.
 
 [Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Roadmap](docs/ROADMAP.md)
 
@@ -40,45 +40,45 @@ credvalet sits between traditional password managers and the new wave of AI-agen
 
 | Capability | **CredValet** | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | kow / AgentSecrets / Janee | Varlock |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Keeps raw key from agent (proxy)** | **✓** | ◐ env only | ✓ | ✓ | ✓ | — env only |
-| **Response redaction & echo revoke** | **✓** | — | ◐ | ✓ | ◐ | ✓ logs |
-| **Host / method / path rules & limits** | **✓** | — | ✓ | ✓ | ✓ | — schema |
-| **Chat Paste Guard hook** | **✓** | — | — | — | — | ◐ git scan |
-| **Touch ID + granular session grants** | **✓** | ◐ fatigue | ✓ Web/CLI | ✓ Web UI | ◐ TTL | — |
-| **Native macOS menu bar app** | **✓** | ✓ | ◐ Web | ◐ Web | — CLI | — CLI |
+| **Keeps raw key from agent (proxy)** | **✓** | ◐ env only | ✓ | ✓ | ✓ | ✗ env only |
+| **Response redaction & echo revoke** | **✓** | ✗ | ◐ | ✓ | ◐ | ✓ logs |
+| **Host / method / path rules & limits** | **✓** | ✗ | ✓ | ✓ | ✓ | ✗ schema |
+| **Chat Paste Guard hook** | **✓** | ✗ | ✗ | ✗ | ✗ | ◐ git scan |
+| **Touch ID + granular session grants** | **✓** | ◐ fatigue | ✓ Web/CLI | ✓ Web UI | ◐ TTL | ✗ |
+| **Native macOS menu bar app** | **✓** | ✓ | ◐ Web | ◐ Web | ✗ CLI | ✗ CLI |
 | **MCP + migrate other MCP keys** | **✓** | ◐ Env MCP | ✓ | ◐ proxy | ✓ | ◐ `run` |
-| **SSH agent & verified Git signing** | **✓** | ✓ | ◐ SSH/DB | ◐ env | — | — |
-| **76 built-in services + live `test`** | **✓** | — | ◐ | ◐ | — | — |
-| **Local-only / zero cloud** | **✓** | — cloud | ◐ self-host | ✓ | ✓ | ◐ backend |
+| **SSH agent & verified Git signing** | **✓** | ✓ | ◐ SSH/DB | ◐ env | ✗ | ✗ |
+| **76 built-in services + live `test`** | **✓** | ✗ | ◐ | ◐ | ✗ | ✗ |
+| **Local-only / zero cloud** | **✓** | ✗ cloud | ◐ self-host | ✓ | ✓ | ◐ backend |
 | **OAuth2 auto-refresh / AWS SigV4** | Later | ◐ | ✓ | ✓ | ✓ *(`kow`)* | ◐ |
 | **DB proxy / BYO vault / Linux** | Later | ✓ OS | ✓ DB + Linux | ✓ Linux | ✓ *(`kow` BYO)* | ✓ BYO + OS |
 
-`✓` built in · `◐` partial or different approach · `—` not included · `Later` on [docs/ROADMAP.md](docs/ROADMAP.md)
+`✓` built in · `◐` partial or different approach · `✗` not included · `Later` on [docs/ROADMAP.md](docs/ROADMAP.md)
 
 <details>
 <summary>Full 15-feature × 8-tool comparison table (broken out by tool)</summary>
 
 | Capability | **CredValet** | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | AgentSecrets | Janee | kow *(Keys on the Wire)* | Varlock |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Proxy / broker keeps raw key from agent** | **✓** `http` + proxy | ◐ env only | ✓ MITM | ✓ HTTPS | ✓ proxy | ✓ MCP exec | ✓ wire swap | — env only |
-| **Response redaction & echo revocation** | **✓** +revoke | — | ◐ scrubbing | ✓ filter | ◐ log only | ◐ basic | — | ✓ logs/stdout |
-| **Host / method / path rules & rate limit** | **✓** rules + limit | — | ✓ +MCP rules | ✓ +limit | ◐ SSRF | ✓ path/method | ✓ fail-closed | — schema |
-| **Paste guard (chat prompt hook)** | **✓** 3 agents | — | — | — | — | — | — | ◐ git scan |
-| **Tamper-evident audit log** | **✓** hash chain | ◐ Business | ✓ central | ✓ log | ✓ JSONL | ✓ local | ✓ append | — |
-| **Touch ID & granular approvals** | **✓** Touch ID | ◐ prompt fatigue | ✓ Web/CLI | ✓ Web UI | — | ◐ TTL | — | — |
-| **Native macOS menu bar app** | **✓** SwiftUI | ✓ mature | ◐ Web | ◐ Web | — CLI | — CLI | — CLI | — CLI |
+| **Proxy / broker keeps raw key from agent** | **✓** `http` + proxy | ◐ env only | ✓ MITM | ✓ HTTPS | ✓ proxy | ✓ MCP exec | ✓ wire swap | ✗ env only |
+| **Response redaction & echo revocation** | **✓** +revoke | ✗ | ◐ scrubbing | ✓ filter | ◐ log only | ◐ basic | ✗ | ✓ logs/stdout |
+| **Host / method / path rules & rate limit** | **✓** rules + limit | ✗ | ✓ +MCP rules | ✓ +limit | ◐ SSRF | ✓ path/method | ✓ fail-closed | ✗ schema |
+| **Paste guard (chat prompt hook)** | **✓** 3 agents | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ git scan |
+| **Tamper-evident audit log** | **✓** hash chain | ◐ Business | ✓ central | ✓ log | ✓ JSONL | ✓ local | ✓ append | ✗ |
+| **Touch ID & granular approvals** | **✓** Touch ID | ◐ prompt fatigue | ✓ Web/CLI | ✓ Web UI | ✗ | ◐ TTL | ✗ | ✗ |
+| **Native macOS menu bar app** | **✓** SwiftUI | ✓ mature | ◐ Web | ◐ Web | ✗ CLI | ✗ CLI | ✗ CLI | ✗ CLI |
 | **MCP + migrating other MCP keys** | **✓** +`mcp-keys` | ◐ Env MCP | ✓ gateway | ◐ proxy | ✓ MCP | ✓ native | ✓ `kow mcp` | ◐ `run` |
-| **SSH agent & verified Git signing** | **✓** SSH + Git | ✓ SSH + Git | ◐ SSH/DB | ◐ env | — | — | — | — |
-| **Built-in service catalog & live `test`** | **✓** 76 + `test` | — | ◐ templates | ◐ templates | — | — | ◐ auth modes | — |
-| **Local-only / zero cloud** | **✓** Keychain | — cloud | ◐ self-host | ✓ local | ✓ Keychain | ✓ local | ✓ local | ◐ backend |
-| **OAuth2 auto-refresh & AWS SigV4** | **Later** | ◐ limited | ✓ OAuth | ✓ OAuth | — | — | ✓ +SigV4 | ◐ backend |
-| **Database protocol proxy** | **Later** | — | ✓ DB tunnel | — | — | — | — | — |
-| **Connect existing vaults (BYO)** | **Later** | — own | ◐ sync | — own | ◐ OS KC | — own | ✓ multi | ✓ 7+ vaults |
+| **SSH agent & verified Git signing** | **✓** SSH + Git | ✓ SSH + Git | ◐ SSH/DB | ◐ env | ✗ | ✗ | ✗ | ✗ |
+| **Built-in service catalog & live `test`** | **✓** 76 + `test` | ✗ | ◐ templates | ◐ templates | ✗ | ✗ | ◐ auth modes | ✗ |
+| **Local-only / zero cloud** | **✓** Keychain | ✗ cloud | ◐ self-host | ✓ local | ✓ Keychain | ✓ local | ✓ local | ◐ backend |
+| **OAuth2 auto-refresh & AWS SigV4** | **Later** | ◐ limited | ✓ OAuth | ✓ OAuth | ✗ | ✗ | ✓ +SigV4 | ◐ backend |
+| **Database protocol proxy** | **Later** | ✗ | ✓ DB tunnel | ✗ | ✗ | ✗ | ✗ | ✗ |
+| **Connect existing vaults (BYO)** | **Later** | ✗ own | ◐ sync | ✗ own | ◐ OS KC | ✗ own | ✓ multi | ✓ 7+ vaults |
 | **Cross-platform & packaged install** | **◐** macOS src | ✓ packaged | ✓ Docker | ✓ Docker | ✓ 3 OS | ✓ Mac/Lin | ✓ Mac/Lin | ✓ `npx` |
 
 </details>
 
-- **Where credvalet stands out:** One native, zero-cloud macOS package (menu bar app, `⌃⌥⌘K` Quick Search, Touch ID approvals, HTTPS proxy, MCP, SSH/Git signing), plus agent-specific rails — chat Paste Guard, `credvalet mcp-keys` migration, echo-triggered grant revocation, `off-limits` sealed records, and 76 built-in services with live `credvalet test` probes.
+- **Where credvalet stands out:** One native, zero-cloud macOS package (menu bar app, `⌃⌥⌘K` Quick Search, Touch ID approvals, HTTPS proxy, MCP, SSH/Git signing), plus agent-specific rails: chat Paste Guard, `credvalet mcp-keys` migration, echo-triggered grant revocation, `off-limits` sealed records, and 76 built-in services with live `credvalet test` probes.
 - **Where others are ahead today:** Packaged installs (`brew`/`npx`/Docker vs. credvalet's source build), OAuth2 auto-refresh and AWS SigV4 (`Infisical`, `OneCLI`, `kow`), database protocol proxies (`Infisical`), Linux/container support, and plugging into existing 1Password/Bitwarden vaults (`Varlock`, `kow`).
 
 ## The app
@@ -99,7 +99,7 @@ Built and tested on macOS 27 with **Xcode 27 (Swift 6.4)**; targets macOS 14+ (X
 git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
 ```
 
-**Option A — macOS App + bundled CLI** *(recommended)*
+**Option A: macOS App + bundled CLI** *(recommended)*
 
 ```sh
 scripts/bundle-app.sh
@@ -110,7 +110,7 @@ sudo ln -sf "$PWD/build/CredValet.app/Contents/Helpers/credvalet" /usr/local/bin
 
 > Because `bundle-app.sh` signs locally for your Mac, macOS treats each rebuild as a new binary and asks for your login password once for the Keychain item. See [SECURITY.md](SECURITY.md#known-limits).
 
-**Option B — CLI & headless daemon only**
+**Option B: CLI & headless daemon only**
 
 ```sh
 swift build -c release
@@ -157,7 +157,7 @@ credvalet mcp-keys --print # find plaintext keys in your other MCP server config
 credvalet mcp-keys         # move them into the vault and launch those servers via credvalet run
 ```
 
-- **MCP server:** Lets agents find records, check rules, make requests, run commands, or ask you to store a key — never returns a secret.
+- **MCP server:** Lets agents find records, check rules, make requests, run commands, or ask you to store a key, without ever returning a secret.
 - **Agent rules:** Adds a short block to `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` instructing the agent to use credvalet instead of reading keys.
 - **Paste Guard:** Blocks a chat message before it reaches the model if you accidentally paste a key (bypass with `credvalet-allow`). Every edited file is backed up first.
 
@@ -185,7 +185,7 @@ credvalet review && credvalet test myapp/github
 credvalet audit verify
 ```
 
-> Proxy mode works with tools that honor standard proxy/CA env vars (`curl`, `git`, Node, Python, Deno). Go binaries and macOS system Ruby ignore those vars — use `credvalet http` or `--mode environment` for them.
+> Proxy mode works with tools that honor standard proxy/CA env vars (`curl`, `git`, Node, Python, Deno). Go binaries and macOS system Ruby ignore those vars, so use `credvalet http` or `--mode environment` for them.
 
 <details>
 <summary>All CLI commands (18 commands)</summary>
@@ -224,7 +224,7 @@ Every command supports `--help`, and most support `--json`.
 
 ## Documentation
 
-- **Illustrated guides (website):** [Docs Hub](https://karanlabs.com/credvalet/docs/) — [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records & 76 Services](https://karanlabs.com/credvalet/docs/records-and-services/) · [Agents & MCP](https://karanlabs.com/credvalet/docs/agents-and-mcp/) · [Running & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) · [SSH & Git](https://karanlabs.com/credvalet/docs/ssh-and-git/) · [Security & Rules](https://karanlabs.com/credvalet/docs/security-and-rules/) · [CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) · [FAQ](https://karanlabs.com/credvalet/docs/faq/)
+- **Illustrated guides (website):** [Docs Hub](https://karanlabs.com/credvalet/docs/) · [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records & 76 Services](https://karanlabs.com/credvalet/docs/records-and-services/) · [Agents & MCP](https://karanlabs.com/credvalet/docs/agents-and-mcp/) · [Running & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) · [SSH & Git](https://karanlabs.com/credvalet/docs/ssh-and-git/) · [Security & Rules](https://karanlabs.com/credvalet/docs/security-and-rules/) · [CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) · [FAQ](https://karanlabs.com/credvalet/docs/faq/)
 - **In this repository:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
