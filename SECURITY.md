@@ -398,6 +398,15 @@ not been proven yet.
   header of a remote server or in a server's arguments is pointed out and
   left where it is, and Codex's file is not written: you get the lines to
   change.
+- JSON lets a name stand twice in one object and does not say which of
+  the two counts: most programs read the last, credvalet's reader the
+  first. A file in which `mcpServers` is there twice is not looked at,
+  and a server whose name is there twice is pointed out and not changed,
+  when the file is read and again when it is written. So is a server
+  with a name twice inside its entry: two `env` blocks, or one variable
+  twice. Otherwise a key could be moved out of an entry the agent never
+  reads, with the server reported as changed, or the key the server was
+  really given could be taken out of the file and kept nowhere.
 - A variable of a server that is written as a `credvalet://` reference is
   text for as long as the agent starts the server itself. `credvalet run`
   reads every such variable as a binding. So a server that has one is not

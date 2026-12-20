@@ -741,6 +741,169 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(machine.changes, [])
     }
 
+    // MARK: - A name that stands twice
+
+    func testAListThatStandsTwiceInAFileIsNotRead() throws {
+        // JSON lets a name stand twice in one object and does not say
+        // which of the two counts. The agent reads the last `mcpServers`.
+        let text = """
+            {
+              "mcpServers": {"hub": {"command": "hub-mcp", "env": {"GITHUB_TOKEN": "\(Keys.gitHub)"}}},
+              "theme": "dark",
+              "mcpServers": {"hub": {"command": "other-mcp", "env": {"GITHUB_TOKEN": "\(Keys.other)"}}}
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        try machine.write(text, to: machine.projectFile)
+        // Claude Code's own file, where its list and the list of this
+        // project are each there twice.
+        let project = "{\"mcpServers\": {\"database\": {\"command\": \"db-mcp\", \"env\": {\"DB_PASSWORD\": \"\(Keys.database)\"}}}}"
+        let claude = """
+            {
+              "mcpServers": {"scrape": {"command": "scrape-mcp", "env": {"FIRECRAWL_API_KEY": "\(Keys.scrape)"}}},
+              "mcpServers": {},
+              "projects": {"\(machine.project.path)": \(project)}
+            }
+
+            """
+        try machine.write(claude, to: machine.claudeFile)
+        let before = machine.snapshot()
+        let keys = machine.keys()
+        var listing = keys.find()
+
+        // Changing the first would be a change the agent never sees,
+        // with "is now started through credvalet" said of it.
+        XCTAssertEqual(listing.servers.map(\.name), [])
+        XCTAssertEqual(listing.notes, [
+            "~/.claude.json has \"mcpServers\" more than once, and programs differ in which one they read, so Claude Code's servers were not looked at.",
+            ".mcp.json has \"mcpServers\" more than once, and programs differ in which one they read, so its servers were not looked at.",
+            "~/.gemini/settings.json has \"mcpServers\" more than once, and programs differ in which one they read, so its servers were not looked at.",
+        ])
+        XCTAssertTrue(try keys.plan(listing.servers).moves.isEmpty)
+
+        // The list of this project twice, by its path or inside it.
+        for twice in [
+            "{\"projects\": {\"\(machine.project.path)\": \(project), \"/other\": {}, \"\(machine.project.path)\": {}}}",
+            "{\"projects\": {\"\(machine.project.path)\": {\"mcpServers\": {}, \"mcpServers\": \(project.dropFirst(15))}}",
+        ] {
+            try machine.write(twice, to: machine.claudeFile)
+            listing = keys.find(agents: [.claude])
+            XCTAssertEqual(listing.servers.map(\.name), [], twice.replacingOccurrences(of: Keys.database, with: "<the key>"))
+            XCTAssertEqual(listing.notes.first, """
+                ~/.claude.json has this project or its "mcpServers" more than once, and programs differ in which one they read, \
+                so Claude Code's servers for this project were not looked at.
+                """)
+        }
+        try machine.write(claude, to: machine.claudeFile)
+        XCTAssertEqual(machine.snapshot(), before)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAServerThatStandsTwiceInAListIsLeftAlone() throws {
+        let text = """
+            {
+              "mcpServers": {
+                "hub": {"command": "hub-mcp", "env": {"GITHUB_TOKEN": "\(Keys.gitHub)"}},
+                "calm": {"command": "calm-mcp", "env": {"CALM_API_KEY": "\(Keys.search)"}},
+                "hub": {"command": "other-mcp"}
+              }
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        try machine.write([
+            "mcpServers": .object([
+                JSON.Member("scrape", server("npx", ["scrape-mcp"], env: ["FIRECRAWL_API_KEY": Keys.scrape])),
+                JSON.Member("scrape", server("npx", ["scrape-mcp"], env: ["FIRECRAWL_API_KEY": Keys.other])),
+            ]),
+        ], to: machine.claudeFile)
+        let claude = machine.read(machine.claudeFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+
+        // The one whose name is there once can be moved. The others are
+        // pointed out: which entry the agent starts is not for us to say.
+        XCTAssertEqual(listing.servers.map(\.name), ["scrape", "scrape", "hub", "calm"])
+        XCTAssertEqual(listing.servers.map(\.movable), [false, false, false, true])
+        XCTAssertEqual(listing.servers[0].hindrance, "its name is in the list more than once, and programs differ in which entry they read")
+        XCTAssertEqual(listing.servers[2].hindrance, "its name is in the list more than once, and programs differ in which entry they read")
+        let plan = try keys.plan(listing.servers)
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/calm"])
+        // Even if it were asked for by name.
+        let forced = ServerKeys.Move(server: listing.servers[2], bindings: [.init(variable: "GITHUB_TOKEN", ref: try Ref("mcp/hub"))])
+        XCTAssertEqual(keys.rewrite(forced).status, .manual)
+        XCTAssertEqual(machine.read(machine.geminiFile), text)
+
+        for move in plan.moves { XCTAssertEqual(keys.rewrite(move).status, .changed) }
+        let after = try XCTUnwrap(machine.read(machine.geminiFile))
+        // Both entries of that name are as they were, to the byte.
+        XCTAssertTrue(after.contains("\"hub\": {\"command\": \"hub-mcp\", \"env\": {\"GITHUB_TOKEN\": \"\(Keys.gitHub)\"}},"))
+        XCTAssertTrue(after.contains("\"hub\": {\"command\": \"other-mcp\"}"))
+        XCTAssertFalse(after.contains(Keys.search))
+        XCTAssertEqual(machine.read(machine.claudeFile), claude)
+        XCTAssertEqual(machine.changes, [])
+    }
+
+    func testAnEntryWithANameTwiceIsLeftAlone() throws {
+        // Inside an entry it is the same question: the reader here takes
+        // the first `env`, and the agent hands its server the last.
+        let text = """
+            {
+              "mcpServers": {
+                "hub": {"command": "hub-mcp", "env": {"GITHUB_TOKEN": "\(Keys.gitHub)"}, "env": {"GITHUB_TOKEN": "\(Keys.other)"}},
+                "pair": {"command": "pair-mcp", "env": {"PAIR_API_KEY": "\(Keys.search)", "PAIR_API_KEY": "\(Keys.scrape)"}},
+                "deep": {"command": "deep-mcp", "env": {"DEEP_API_KEY": "\(Keys.database)"}, "options": {"a": 1, "a": 2}}
+              }
+            }
+
+            """
+        try machine.write(text, to: machine.geminiFile)
+        let keys = machine.keys()
+        let listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.name), ["hub", "pair", "deep"])
+        XCTAssertEqual(listing.servers.map(\.variables), [["GITHUB_TOKEN"], ["PAIR_API_KEY"], ["DEEP_API_KEY"]])
+        XCTAssertEqual(listing.servers.map(\.movable), [false, false, false])
+        XCTAssertEqual(listing.servers.map(\.hindrance), [
+            "its entry has \"env\" more than once, and programs differ in which one they read",
+            "its entry has \"PAIR_API_KEY\" more than once, and programs differ in which one they read",
+            "its entry has \"a\" more than once, and programs differ in which one they read",
+        ])
+        XCTAssertTrue(try keys.plan(listing.servers).moves.isEmpty)
+        // Moved, the key of the first `env` would be in the vault, and
+        // the one the server was really given would be in no place at all.
+        for found in listing.servers {
+            let forced = ServerKeys.Move(server: found, bindings: [.init(variable: found.variables[0], ref: try Ref("mcp/x"))])
+            XCTAssertEqual(keys.rewrite(forced).status, .manual)
+        }
+        XCTAssertEqual(machine.read(machine.geminiFile), text)
+    }
+
+    func testANameThatStandsTwiceByTheTimeOfWritingIsNotWritten() throws {
+        let entry = "{\"command\": \"hub-mcp\", \"env\": {\"GITHUB_TOKEN\": \"\(Keys.gitHub)\"}}"
+        try machine.write("{\"mcpServers\": {\"hub\": \(entry)}}", to: machine.geminiFile)
+        let keys = machine.keys()
+        let move = try onlyMove(keys)
+
+        // The file is written again in between. What was read is still
+        // there, first, and the agent reads what comes after it.
+        let lists = "{\"mcpServers\": {\"hub\": \(entry)}, \"mcpServers\": {\"hub\": {\"command\": \"other-mcp\"}}}"
+        let names = "{\"mcpServers\": {\"hub\": \(entry), \"hub\": {\"command\": \"other-mcp\"}}}"
+        for (text, said) in [
+            (lists, "~/.gemini/settings.json has \"mcpServers\" more than once, and programs differ in which one they read. It was left alone."),
+            (names, "~/.gemini/settings.json has a server of this name more than once, and programs differ in which one they read. It was left alone."),
+        ] {
+            try machine.write(text, to: machine.geminiFile)
+            for dryRun in [true, false] {
+                let outcome = keys.rewrite(move, dryRun: dryRun)
+                XCTAssertEqual(outcome.status, .failed)
+                XCTAssertEqual(outcome.summary, said)
+                assertNoKey(shown(outcome))
+            }
+            XCTAssertEqual(machine.read(machine.geminiFile), text)
+        }
+    }
+
     // MARK: - Copies of a file
 
     func testTheCopiesSetupMadeOfAFileAreNamed() throws {

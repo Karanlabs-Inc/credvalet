@@ -182,18 +182,38 @@ public struct ServerKeys: Sendable {
         return listing
     }
 
+    /// What is said of a name that more than one member of an object has.
+    ///
+    /// JSON allows that, and does not say which of them counts. Most
+    /// programs take the last, and the reader here takes the first. A
+    /// key moved out of the one would still be in the one the agent
+    /// reads, and "is now started through credvalet" would be said of a
+    /// server the agent starts as it always did. `HookSettings` refuses
+    /// such a file for the hooks, and so does everything here: a list or
+    /// a server whose name is there twice is pointed out and not touched.
+    private static let twice = "more than once, and programs differ in which one they read"
+
     private func findClaude(_ listing: inout Listing) {
-        if let file = locations.serverFile(.claude), let data = FileManager.default.contents(atPath: file.path) {
+        claude: if let file = locations.serverFile(.claude), let data = FileManager.default.contents(atPath: file.path) {
             if let root = try? JSON.parse(data), root.members != nil {
                 let shown = locations.shown(file)
+                if let name = ["mcpServers", "projects"].first(where: { root.count(of: $0) > 1 }) {
+                    listing.notes.append("\(shown) has \"\(name)\" \(Self.twice), so Claude Code's servers were not looked at.")
+                    break claude
+                }
                 add(root["mcpServers"], agent: .claude, place: "\(shown), every project", to: &listing) { _ in
                     .claude(scope: "user")
                 }
                 // Servers added for one project are kept under its path.
                 let here = Set([directory.path, directory.resolvingSymlinksInPath().path])
                 var elsewhere: [String] = []
+                var unsure = false
                 for project in root["projects"]?.members ?? [] {
                     if here.contains(project.key) {
+                        guard root["projects"]?.count(of: project.key) == 1, project.value.count(of: "mcpServers") <= 1 else {
+                            unsure = true
+                            continue
+                        }
                         add(project.value["mcpServers"], agent: .claude, place: "\(shown), this project", to: &listing) { _ in
                             .claude(scope: "local")
                         }
@@ -201,6 +221,10 @@ public struct ServerKeys: Sendable {
                         let theirs = servers(in: project.value["mcpServers"], agent: .claude, place: "", location: { _ in .claude(scope: "local") })
                         if theirs.contains(where: \.movable) { elsewhere.append(project.key) }
                     }
+                }
+                if unsure {
+                    listing.notes.append(
+                        "\(shown) has this project or its \"mcpServers\" \(Self.twice), so Claude Code's servers for this project were not looked at.")
                 }
                 if !elsewhere.isEmpty {
                     listing.notes.append(
@@ -262,6 +286,10 @@ public struct ServerKeys: Sendable {
             }
             return
         }
+        guard root.count(of: "mcpServers") <= 1 else {
+            listing.notes.append("\(shown(file)) has \"mcpServers\" \(Self.twice), so its servers were not looked at.")
+            return
+        }
         var found = servers(in: root["mcpServers"], agent: agent, place: shown(file)) { _ in
             .file(file, key: "mcpServers")
         }
@@ -318,7 +346,15 @@ public struct ServerKeys: Sendable {
 
     private func servers(in list: JSON?, agent: Agent, place: String, location: (String) -> Location) -> [Server] {
         (list?.members ?? []).compactMap { member in
-            server(name: member.key, entry: member.value, agent: agent, place: place, location: location(member.key))
+            guard var found = server(name: member.key, entry: member.value, agent: agent, place: place, location: location(member.key)) else {
+                return nil
+            }
+            // Which of the entries the agent starts is not for us to say,
+            // so none of them is changed. See `twice`.
+            if list?.count(of: member.key) != 1, !found.variables.isEmpty {
+                found.hindrance = "its name is in the list more than once, and programs differ in which entry they read"
+            }
+            return found
         }
     }
 
@@ -355,7 +391,7 @@ public struct ServerKeys: Sendable {
                 kept.append(value)
                 continue
             }
-            variables.append(member.key)
+            if !variables.contains(member.key) { variables.append(member.key) }
             values[member.key] = value
         }
 
@@ -384,6 +420,14 @@ public struct ServerKeys: Sendable {
         // line, whatever it looks like.
         if hindrance == nil, case .claude = location, !elsewhere.isEmpty {
             hindrance = "its entry holds another key that cannot be moved, and changing Claude Code's list would put that key on a command line"
+        }
+        // A name that is twice in the entry itself: two `env` blocks,
+        // one variable twice. The first is what was read here and the
+        // last is what the agent gives the server, so the key that would
+        // go to the vault is not the one in use, and taking the variable
+        // out would take that one out of the file for good. See `twice`.
+        if let name = entry.repeatedName {
+            hindrance = "its entry has \"\(Printable.clean(name, limit: 60))\" \(Self.twice)"
         }
         // A variable that is written as a reference is only text for as
         // long as the agent starts the server itself. `credvalet run`
@@ -653,6 +697,16 @@ public struct ServerKeys: Sendable {
             }
             do {
                 var document = try JSONDocument(text)
+                // The file as it is now, not as it was when the server
+                // was found: every name on the way to the entry has to
+                // be there once, or the entry that is changed may not be
+                // the one the agent reads.
+                guard document.root.count(of: key) <= 1 else {
+                    return outcome(.failed, "\(shown(file)) has \"\(key)\" \(Self.twice). It was left alone.")
+                }
+                guard (document.node(at: [.key(key)])?.count(of: server.name) ?? 0) <= 1 else {
+                    return outcome(.failed, "\(shown(file)) has a server of this name \(Self.twice). It was left alone.")
+                }
                 let path: [JSONDocument.Step] = [.key(key), .key(server.name)]
                 // The file may have changed since it was read.
                 guard document.node(at: path)?.json == server.entry else {
