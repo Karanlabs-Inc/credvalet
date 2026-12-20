@@ -283,6 +283,9 @@ final class AppApproverTests: XCTestCase {
         XCTAssertEqual(vault.owner.records().map(\.ref.path), ["myapp/stripe"])
         XCTAssertNil(center.current)
 
+        await eventually("the refusal is in the audit log", timeout: 3) {
+            vault.owner.auditEntries(limit: 50).contains { $0.outcome == .denied }
+        }
         let refused = vault.owner.auditEntries(limit: 50).filter { $0.outcome == .denied }
         XCTAssertEqual(refused.map(\.operation), ["add"])
         XCTAssertEqual(refused.first?.records, ["myapp/gone"])
@@ -306,6 +309,9 @@ final class AppApproverTests: XCTestCase {
         await eventually("the app's log says so") { log.all.contains { $0.hasPrefix("value prompt withdrawn: ") } }
         XCTAssertFalse(log.all.contains { $0.hasPrefix("value entered") || $0.hasPrefix("value not entered") }, "\(log.all)")
         XCTAssertTrue(vault.owner.records().isEmpty)
+        await eventually("the refusal is in the audit log", timeout: 3) {
+            vault.owner.auditEntries(limit: 50).contains { $0.outcome == .denied }
+        }
         let refused = vault.owner.auditEntries(limit: 50).filter { $0.outcome == .denied }
         XCTAssertEqual(refused.map(\.detail), ["the requester went away"])
     }
