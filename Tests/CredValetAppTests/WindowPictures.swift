@@ -36,9 +36,9 @@ final class WindowPictures: XCTestCase {
         // Its own defaults, so the picture does not depend on the machine
         // and nothing is written to a person's settings. Never activated:
         // no shortcut is registered.
-        let suite = "credvalet-pictures-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = TestSettings()
+        defer { settings.remove() }
+        let defaults = settings.defaults
         let hotkeys = HotkeyController(defaults: defaults)
         let appearance = AppearanceController(defaults: defaults)
         appearance.change(to: .light)

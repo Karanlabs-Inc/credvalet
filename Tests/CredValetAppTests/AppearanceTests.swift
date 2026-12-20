@@ -5,19 +5,17 @@ import XCTest
 
 @MainActor
 final class AppearanceTests: XCTestCase {
-    private var suite: String!
-    private var defaults: UserDefaults!
+    private var settings: TestSettings!
+    private var defaults: UserDefaults { settings.defaults }
 
     override func setUp() {
         super.setUp()
-        suite = "credvalet-appearance-tests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)!
+        settings = TestSettings()
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
-        defaults = nil
-        suite = nil
+        settings.remove()
+        settings = nil
         super.tearDown()
     }
 
@@ -91,5 +89,32 @@ final class AppearanceTests: XCTestCase {
         let darkCanvas = Theme.resolvedNSColor(Theme.canvasBg, for: .dark)
         XCTAssertGreaterThan(lightCanvas.brightnessComponent, 0.9)
         XCTAssertLessThan(darkCanvas.brightnessComponent, 0.2)
+    }
+}
+
+/// Settings of a test's own, in a file of the test's own.
+///
+/// A suite with a plain name is a file in `~/Library/Preferences`, and
+/// taking the suite away again leaves that file there, empty: one for
+/// every test, in the settings of whoever runs the tests. A suite whose
+/// name is a path is kept at that path, so this one is in a temporary
+/// directory that goes when the test is done.
+struct TestSettings {
+    let defaults: UserDefaults
+    private let directory: URL
+    private let suite: String
+
+    init() {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("credvalet-settings-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        suite = directory.appendingPathComponent("settings").path
+        // Never the settings of the program that runs the tests.
+        defaults = UserDefaults(suiteName: suite)!
+    }
+
+    func remove() {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
     }
 }
