@@ -377,8 +377,12 @@ not been proven yet.
 **Hosts**
 
 - A record does not list every host under a domain where anybody can have
-  one, such as `*.supabase.co`, `*.vercel.app` or `*.amazonaws.com`: the
-  secret would go to whoever registers a name there. Adding a key for such
+  one, such as `*.supabase.co`, `*.vercel.app` or `*.amazonaws.com`, or
+  under a name a country's registry hands out names under, such as
+  `*.co.uk` or `*.com.tr`: the
+  secret would go to whoever registers a name there. The list of such
+  domains is not complete, so read a pattern with `*` in it before you
+  approve it. Adding a key for such
   a service asks for the host that is yours. A record from an older
   version that still lists such a pattern is not used for it until it
   names the host: `credvalet edit myapp/supabase --host NAME.supabase.co`.

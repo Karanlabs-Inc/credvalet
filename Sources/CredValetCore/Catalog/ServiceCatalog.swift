@@ -321,7 +321,42 @@ public enum ServiceCatalog {
     public static func sharedDomain(of pattern: HostPattern) -> String? {
         guard pattern.isWildcard else { return nil }
         let suffix = String(pattern.host.dropFirst(2))
-        return sharedDomains.first { suffix == $0 || suffix.hasSuffix("." + $0) }
+        if let shared = sharedDomains.first(where: { suffix == $0 || suffix.hasSuffix("." + $0) }) { return shared }
+        return isCountryRegistry(suffix) ? suffix : nil
+    }
+
+    /// The second labels under which the registries of most countries
+    /// hand out names: `co.uk`, `com.au`, `or.jp`, `ac.nz`.
+    private static let registryLabels: Set<String> = [
+        "co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "mil", "gen", "ltd", "plc", "sch", "nom",
+        "k12",
+    ]
+
+    /// Further ones that only some countries use.
+    private static let registryLabelsByCountry: [String: Set<String>] = [
+        "tr": ["web", "info", "biz", "name", "tv", "bel", "pol", "tsk", "av", "dr", "bbs", "tel", "kep"],
+        "uk": ["me"],
+        "jp": ["ad", "ed", "gr", "lg"],
+        "br": ["art", "blog", "eco", "ind", "inf", "tec", "tv", "wiki"],
+        "au": ["id", "asn"],
+        "in": ["firm", "ind"],
+    ]
+
+    /// Whether a name is one that a country's registry hands out names
+    /// under, such as `co.uk` or `com.tr`.
+    ///
+    /// `*.co.uk` is no more a set of hosts that belong together than
+    /// `*.com` is, which is refused for having one label: it is every
+    /// company in the country, and the next name anybody registers. The
+    /// names are told by their shape, a known label and a country's two
+    /// letters. This is not the whole list of such names. It is the part
+    /// of it that people write by mistake.
+    static func isCountryRegistry(_ domain: String) -> Bool {
+        let labels = domain.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard labels.count == 2, labels[1].count == 2, labels[1].allSatisfy({ $0.isASCII && $0.isLetter }) else {
+            return false
+        }
+        return registryLabels.contains(labels[0]) || registryLabelsByCountry[labels[1]]?.contains(labels[0]) == true
     }
 
     /// The service that conventionally uses this environment variable.

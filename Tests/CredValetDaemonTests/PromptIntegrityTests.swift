@@ -179,6 +179,18 @@ final class PromptIntegrityTests: XCTestCase {
             assertFails(.invalid) { try harness.call(Edit(ref: try Ref("proj/supabase"), changes: changes)) }
         }
 
+        // The names a country's registry hands out names under are the
+        // same: every company in the country, and the next one.
+        for host in ["*.co.uk", "*.com.tr", "*.co.jp", "*.com.au", "*.gen.tr", "*.me.uk", "*.CO.UK"] {
+            let message = assertFails(.invalid) { try harness.add("proj/other", hosts: [host], auth: .bearer) }
+            XCTAssertTrue(message.contains("anybody can have one there"), message)
+        }
+        // A name somebody has there is theirs, and so is a name that only
+        // looks like a registry's.
+        for (index, host) in ["*.example.co.uk", "*.sirket.com.tr", "*.go.dev", "*.web.de", "*.co.example"].enumerated() {
+            XCTAssertEqual(try harness.add("own/host\(index)", hosts: [host], auth: .bearer).hosts, [host])
+        }
+
         // The project's own host is what a record names.
         var changes = RecordChanges()
         changes.hosts = ["abcd1234.supabase.co"]
@@ -195,6 +207,9 @@ final class PromptIntegrityTests: XCTestCase {
         let old = Record(
             ref: try Ref("old/supabase"), kind: .apiKey, hosts: [try HostPattern("*.supabase.co")], auth: .bearer)
         XCTAssertEqual(old.sharedWildcard(scheme: "https", host: "evil.supabase.co", port: nil)?.domain, "supabase.co")
+        let country = Record(
+            ref: try Ref("old/country"), kind: .apiKey, hosts: [try HostPattern("*.co.uk")], auth: .bearer)
+        XCTAssertEqual(country.sharedWildcard(scheme: "https", host: "anybody.co.uk", port: nil)?.domain, "co.uk")
         let decision = Policy.decide(
             record: old, use: .http,
             request: RequestShape(scheme: "https", host: "evil.supabase.co", port: nil, method: "GET", path: "/"),
