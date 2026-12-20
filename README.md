@@ -450,7 +450,10 @@ Only variables whose value was stored get a line. A `.credvalet.env` that is
 there already keeps every line and comment it has, and new lines go at
 its end. A record that already exists is left as it is and its variable
 is not added: the vault may hold another value than the file. credvalet says
-which those are, and `--overwrite` replaces them.
+which those are, and `--overwrite` replaces them. If one of the names
+belongs to a record you closed to agents, nothing is imported: the prompt
+tells you which name it is, and the command is told only that the import
+was not approved.
 
 ### Find things
 
@@ -600,7 +603,7 @@ Every record has a level. It says how often an agent has to ask.
 | `open` | uses it without asking |
 | `standard` | asks, and you can say yes once or for a while (the default) |
 | `strict` | asks every time |
-| `off-limits` | cannot use it, find it or read anything about it. One that guesses its exact name can tell that the name is taken |
+| `off-limits` | cannot use it, find it or read anything about it. Asking to add a record under its name ends the way a request you declined does. The audit log still names it |
 
 ```sh
 credvalet edit myapp/stripe/prod --level strict

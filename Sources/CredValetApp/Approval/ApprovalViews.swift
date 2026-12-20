@@ -117,6 +117,42 @@ private struct RequesterHeader: View {
     }
 }
 
+/// Why the request on screen can only be dismissed.
+///
+/// The words are the daemon's own (`ApprovalRequest.notice`). They stand
+/// above the part that scrolls, where nothing a client wrote can push
+/// them out of sight.
+private struct NoticeCallout: View {
+    let title: String
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Glyph(.lock, size: 17, line: 1.5)
+                .foregroundStyle(Theme.caution)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.caution)
+                Text(verbatim: Shown.line(text, limit: 700))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cautionSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Theme.cautionLine, lineWidth: 1)
+        )
+    }
+}
+
 /// A request to say yes or no to.
 private struct DecisionView: View {
     let center: ApprovalCenter
@@ -142,6 +178,11 @@ private struct DecisionView: View {
             // and this is the one line that must be read.
             if let warning = request.handOverWarning {
                 handOverCallout(warning)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
+            }
+            if let notice = request.notice {
+                NoticeCallout(title: ApprovalWording.noticeTitle, text: notice)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
             }
@@ -290,7 +331,9 @@ private struct DecisionView: View {
                     center.deny(id)
                 } label: {
                     HStack(spacing: 6) {
-                        Text("Deny")
+                        // With a notice there is nothing to deny: the
+                        // answer is no already.
+                        Text(request.notice == nil ? "Deny" : "Dismiss")
                         Keycap(text: "esc", fontSize: 10)
                     }
                 }
@@ -304,15 +347,18 @@ private struct DecisionView: View {
 
                 Spacer(minLength: 6)
 
-                Button(ApprovalWording.allowTitle(for: request)) { center.allow(id, remember: false) }
-                    .credValetButton(.primary, size: .large)
-                    .disabled(!canAllow)
-
-                if let title = ApprovalWording.rememberTitle(for: request) {
-                    Button(title) { center.allow(id, remember: true) }
-                        .credValetButton(.secondary, size: .large)
+                // And nothing to allow.
+                if request.notice == nil {
+                    Button(ApprovalWording.allowTitle(for: request)) { center.allow(id, remember: false) }
+                        .credValetButton(.primary, size: .large)
                         .disabled(!canAllow)
-                        .help(ApprovalWording.rememberScope(for: request) ?? "")
+
+                    if let title = ApprovalWording.rememberTitle(for: request) {
+                        Button(title) { center.allow(id, remember: true) }
+                            .credValetButton(.secondary, size: .large)
+                            .disabled(!canAllow)
+                            .help(ApprovalWording.rememberScope(for: request) ?? "")
+                    }
                 }
             }
         }
@@ -391,6 +437,12 @@ private struct SecretPromptView: View {
                 icon: .passwordCursor
             )
 
+            if let notice = prompt.notice {
+                NoticeCallout(title: ApprovalWording.secretNoticeTitle, text: notice)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -459,6 +511,9 @@ private struct SecretPromptView: View {
         // of thing on the clipboard is asked for. What it is stays unread
         // until the button is clicked.
         .task {
+            // Nothing is taken from the clipboard for a prompt that
+            // stores nothing, so it is not looked at either.
+            guard prompt.notice == nil else { return }
             var watch = ClipboardWatch()
             while !Task.isCancelled {
                 let holdsText = watch.look()
@@ -477,55 +532,30 @@ private struct SecretPromptView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Return saves only from inside the field, which a person has
-            // to click first. A key press meant for another window cannot
-            // end up stored as a secret.
-            CredValetFieldBox {
-                HStack(spacing: 8) {
-                    Glyph(.lock, size: 14)
-                        .foregroundStyle(Theme.textTertiary)
-                        .accessibilityHidden(true)
-                    SecureField(
-                        "",
-                        text: $text,
-                        prompt: Text("Click here, then type or paste the secret").foregroundStyle(Theme.textTertiary)
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .onSubmit(save)
-                    .disabled(center.stage != .asking)
-                }
-            }
-
-            HStack(spacing: 6) {
-                Glyph(.shieldCheck, size: 14)
-                    .foregroundStyle(Theme.good)
-                    .accessibilityHidden(true)
-                Text("Stored directly in your vault. The requesting program never sees it.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.textSecondary)
-            }
-
-            ProblemText(message: problem)
+            if prompt.notice == nil { entry }
             StatusLines(center: center)
 
             HStack(spacing: 9) {
-                Button("Cancel") { center.deny(id) }
+                Button(prompt.notice == nil ? "Cancel" : "Dismiss") { center.deny(id) }
                     .credValetButton(.secondary, size: .large)
                     .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 6)
-                Button {
-                    useClipboard()
-                } label: {
-                    GlyphLabel("Use Clipboard", .pasteClipboard)
-                }
-                .credValetButton(.secondary, size: .large)
-                .disabled(!canStore || !clipboardHasText)
-                .help("Store what is on the clipboard, for a value with several lines such as a private key. It is not shown, and the clipboard is cleared afterwards.")
+                // A prompt with a notice has no field and nothing that
+                // stores: it is read and dismissed.
+                if prompt.notice == nil {
+                    Button {
+                        useClipboard()
+                    } label: {
+                        GlyphLabel("Use Clipboard", .pasteClipboard)
+                    }
+                    .credValetButton(.secondary, size: .large)
+                    .disabled(!canStore || !clipboardHasText)
+                    .help("Store what is on the clipboard, for a value with several lines such as a private key. It is not shown, and the clipboard is cleared afterwards.")
 
-                Button("Save") { save() }
-                    .credValetButton(.primary, size: .large)
-                    .disabled(!canStore || SecretEntry.bytes(typed: text) == nil)
+                    Button("Save") { save() }
+                        .credValetButton(.primary, size: .large)
+                        .disabled(!canStore || SecretEntry.bytes(typed: text) == nil)
+                }
             }
         }
         .padding(.horizontal, 20)
@@ -533,6 +563,40 @@ private struct SecretPromptView: View {
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.panelFooterBg)
+    }
+
+    /// The field the value is typed into, and what is said about it.
+    @ViewBuilder private var entry: some View {
+        // Return saves only from inside the field, which a person has
+        // to click first. A key press meant for another window cannot
+        // end up stored as a secret.
+        CredValetFieldBox {
+            HStack(spacing: 8) {
+                Glyph(.lock, size: 14)
+                    .foregroundStyle(Theme.textTertiary)
+                    .accessibilityHidden(true)
+                SecureField(
+                    "",
+                    text: $text,
+                    prompt: Text("Click here, then type or paste the secret").foregroundStyle(Theme.textTertiary)
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+                .onSubmit(save)
+                .disabled(center.stage != .asking)
+            }
+        }
+
+        HStack(spacing: 6) {
+            Glyph(.shieldCheck, size: 14)
+                .foregroundStyle(Theme.good)
+                .accessibilityHidden(true)
+            Text("Stored directly in your vault. The requesting program never sees it.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textSecondary)
+        }
+
+        ProblemText(message: problem)
     }
 
     private var canStore: Bool { armed && center.stage == .asking }

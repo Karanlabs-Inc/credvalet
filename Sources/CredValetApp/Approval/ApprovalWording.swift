@@ -33,6 +33,12 @@ enum ApprovalWording {
         }
     }
 
+    /// What stands above the daemon's words when a request can only be
+    /// dismissed (`ApprovalRequest.notice`), and when a prompt takes no
+    /// value (`SecretPrompt.notice`).
+    static let noticeTitle = "This cannot be approved"
+    static let secretNoticeTitle = "No value will be stored"
+
     /// The button that says yes to this request and nothing after it.
     ///
     /// A session is the exception: it is a request for a period of time, so

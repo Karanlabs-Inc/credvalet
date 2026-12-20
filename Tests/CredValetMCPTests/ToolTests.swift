@@ -788,6 +788,36 @@ final class ToolTests: XCTestCase {
         XCTAssertTrue(session.call("credvalet_describe", ["ref": "acme/unwanted"]).isError, "nothing should have been stored")
     }
 
+    func testSaveSaysNothingAboutARecordThatIsClosedToAgents() throws {
+        // `credvalet_save` looks a name up and adds what is not there. A
+        // record that is closed to agents is not there, as far as a tool
+        // can tell, and the add must not say otherwise.
+        try harness.add("vault/root-password", kind: .login, level: .offLimits)
+        harness.approver.forget()
+        harness.approver.type { _ in nil }
+
+        let onFree = session.call("credvalet_save", ["ref": "vault/nothing-here", "source": "prompt"])
+        let onClosed = session.call("credvalet_save", ["ref": "vault/root-password", "source": "prompt"])
+        XCTAssertTrue(onFree.isError)
+        XCTAssertEqual(onFree.text, "nobody entered a value\n" + Self.stopText)
+        XCTAssertEqual(onClosed.isError, onFree.isError)
+        XCTAssertEqual(onClosed.text, onFree.text)
+
+        // The person was shown both, and told about the second.
+        XCTAssertEqual(harness.approver.prompts.count, 2)
+        XCTAssertNil(harness.approver.prompts.first?.notice)
+        XCTAssertTrue(harness.approver.prompts.last?.notice?.contains("closed to agents") ?? false)
+
+        // Typing at it stores nothing either.
+        harness.approver.type { _ in Data("typed-FAKE-value-0003".utf8) }
+        let typed = session.call("credvalet_save", ["ref": "vault/root-password", "source": "prompt"])
+        XCTAssertEqual(typed.text, onFree.text)
+        XCTAssertEqual(
+            session.call("credvalet_describe", ["ref": "vault/root-password"]).text,
+            session.call("credvalet_describe", ["ref": "vault/never-there"]).text
+                .replacingOccurrences(of: "vault/never-there", with: "vault/root-password"))
+    }
+
     func testSaveRefusesAValueHoweverItIsOffered() {
         harness.approver.type { _ in Data("typed-FAKE-value".utf8) }
         let token = Fixture.gitHubToken

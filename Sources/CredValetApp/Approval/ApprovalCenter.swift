@@ -147,11 +147,14 @@ final class ApprovalCenter {
 
     /// Approves a request, once the person has shown they are there.
     ///
+    /// A request that carries a notice cannot be approved: the panel shows
+    /// no button for it, and a call that comes anyway is dropped.
+    ///
     /// - Parameter remember: also allow later uses for a while. Ignored
     ///   unless the request offers it.
     func allow(_ id: UUID, remember: Bool) {
         guard let pending = current, pending.id == id, stage == .asking,
-              case .decision(let request) = pending.content else { return }
+              case .decision(let request) = pending.content, request.notice == nil else { return }
         let remember = remember && request.rememberable
         confirm(
             pending, reason: ApprovalWording.presenceReason(for: request, remember: remember),
@@ -173,8 +176,9 @@ final class ApprovalCenter {
     func submitSecret(
         _ value: Data, for id: UUID, fromClipboard: Bool = false, then handedOver: (@MainActor () -> Void)? = nil
     ) {
+        // No value is taken for a prompt that says none will be stored.
         guard let pending = current, pending.id == id, stage == .asking,
-              case .secret(let prompt) = pending.content, !value.isEmpty else { return }
+              case .secret(let prompt) = pending.content, prompt.notice == nil, !value.isEmpty else { return }
         confirm(
             pending, reason: ApprovalWording.presenceReason(for: prompt, fromClipboard: fromClipboard),
             then: .value(value), afterwards: handedOver)

@@ -37,11 +37,20 @@ public struct ApprovalRequest: Sendable, Identifiable {
     /// for 4 hours ...": "for any program it starts", "for SSH logins as
     /// 'deploy'". Show this next to that choice.
     public var rememberScope: String
+    /// Set when the daemon already knows that this cannot go ahead, for a
+    /// reason the person may know and the requester may not: the name is
+    /// taken by a record that is closed to agents. The request is shown
+    /// with these words and can only be dismissed. The requester is told
+    /// what it is told when a person says no.
+    ///
+    /// The words are the daemon's own. Every approver shows them from
+    /// here, and offers no way to say yes.
+    public var notice: String?
 
     public init(
         id: UUID = UUID(), kind: Kind, requester: Requester, action: String, details: [String] = [],
         records: [Ref], rememberable: Bool, duration: TimeInterval, handsOver: Bool = false,
-        handedNames: [String] = [], rememberScope: String? = nil
+        handedNames: [String] = [], rememberScope: String? = nil, notice: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -55,6 +64,7 @@ public struct ApprovalRequest: Sendable, Identifiable {
         self.handedNames = handedNames
         self.rememberScope = rememberScope
             ?? (handsOver ? "for any program it starts" : "for requests made through \(Brand.name)")
+        self.notice = notice
     }
 
     /// What a person has to know before saying yes to a hand-over, or nil
@@ -97,12 +107,18 @@ public struct SecretPrompt: Sendable {
     /// What the person should know before typing: where the value may be
     /// sent, whether it replaces one.
     public var details: [String]
+    /// Set when no value will be stored whatever is typed, for a reason
+    /// the person may know and the requester may not. The prompt is shown
+    /// with these words in place of the field, and can only be dismissed.
+    /// See `ApprovalRequest.notice`.
+    public var notice: String?
 
-    public init(requester: Requester, ref: Ref, field: String, details: [String] = []) {
+    public init(requester: Requester, ref: Ref, field: String, details: [String] = [], notice: String? = nil) {
         self.requester = requester
         self.ref = ref
         self.field = field
         self.details = details
+        self.notice = notice
     }
 }
 
@@ -175,6 +191,9 @@ public struct PresenceBackedApprover: Approver {
     public func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
         let decision = await base.decide(request)
         guard case .approved = decision else { return decision }
+        // There is nothing to confirm: what carries a notice cannot be
+        // approved, and nobody is asked for a fingerprint over it.
+        guard request.notice == nil else { return .denied(reason: Daemon.declined) }
         do {
             try await presence.confirm(reason: Self.reason(for: request))
         } catch {
@@ -186,7 +205,7 @@ public struct PresenceBackedApprover: Approver {
     /// A typed value is consent to a change, and can replace a secret that
     /// was there. It is confirmed like any other yes.
     public func promptForSecret(_ prompt: SecretPrompt) async -> Data? {
-        guard let value = await base.promptForSecret(prompt) else { return nil }
+        guard let value = await base.promptForSecret(prompt), prompt.notice == nil else { return nil }
         do {
             try await presence.confirm(reason: "store the value entered for \(prompt.ref.path)")
         } catch {
@@ -270,6 +289,14 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
         if !request.records.isEmpty {
             text += "  using: \(request.records.map(\.path).joined(separator: ", "))\n"
         }
+        if let notice = request.notice {
+            // Nothing to say yes to. Whatever is typed, the answer is no.
+            text += "  NOTE: \(notice)\nPress Enter to dismiss: "
+            tcflush(terminal.fileDescriptor, TCIFLUSH)
+            terminal.write(Data(text.utf8))
+            _ = Self.readLine(from: terminal)
+            return .denied(reason: Daemon.declined)
+        }
         if request.rememberable {
             text += "Allow? [y]es once, [a]lways for \(Self.describe(request.duration)) \(request.rememberScope), [n]o: "
         } else {
@@ -284,7 +311,7 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
         let answer = Self.readLine(from: terminal).lowercased()
         if answer == "y" || answer == "yes" { return .approved(remember: false) }
         if request.rememberable, answer == "a" || answer == "always" { return .approved(remember: true) }
-        return .denied(reason: "declined")
+        return .denied(reason: Daemon.declined)
     }
 
     private func promptBlocking(_ prompt: SecretPrompt) -> Data? {
@@ -294,6 +321,14 @@ public final class TerminalApprover: Approver, @unchecked Sendable {
 
         var text = "\n\(Brand.name): \(prompt.requester.summary) asks you to enter '\(prompt.field)' for \(prompt.ref)\n"
         for line in prompt.details { text += "    \(line)\n" }
+        if let notice = prompt.notice {
+            // No value is asked for, so none is read as one.
+            text += "  NOTE: \(notice)\nPress Enter to dismiss: "
+            tcflush(descriptor, TCIFLUSH)
+            terminal.write(Data(text.utf8))
+            _ = Self.readLine(from: terminal)
+            return nil
+        }
         text += "Value (hidden, empty to cancel): "
         tcflush(descriptor, TCIFLUSH)
         terminal.write(Data(text.utf8))

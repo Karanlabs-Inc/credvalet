@@ -371,8 +371,21 @@ not been proven yet.
   connections and closes one that sends no request within half a minute,
   descriptors sent to the daemon's sockets are closed, and requests made
   at the same moment do not all fit under a rate limit.
-- A name that is closed to agents is still a name. An agent that tries to
-  add a record under it is told that one exists.
+- A name that is closed to agents is kept from a client as far as the
+  daemon's answers go, and no further. A client that asks to add a record
+  under such a name, to import one, or to give a record that name gets
+  what it would get for a free name that you said no to: the same words,
+  the same exit status, the same wait. You are shown the request with a
+  note that the name is taken, and can only dismiss it. An import with one
+  such name in it brings nothing in. What still gives the name away:
+  - The audit log names every record that was added, changed or used,
+    closed ones included. Any program running as you can read the file,
+    or ask for it with `credvalet audit`.
+  - The note is on your screen, or on the terminal of `credvaletd`. A
+    program that can see either reads it there.
+  - A yes tells a client that a name was free. That is all it tells: a no
+    is what it hears for a taken name as well. With `--approve all`,
+    where no person answers, the two can be told apart.
 
 **Hosts**
 
