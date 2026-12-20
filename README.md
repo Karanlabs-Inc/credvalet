@@ -6,7 +6,7 @@ Keep your API keys, tokens, SSH keys, and server details in one encrypted vault 
 
 [Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Roadmap](docs/ROADMAP.md)
 
-> **Status: early (v0.1, macOS, built from source).** Nobody outside the project has audited it yet, and there is no signed/notarized release yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
+> **Status: early (v0.1, macOS).** Nobody outside the project has audited it yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
 
 <img src="docs/images/records.png" width="760" alt="The Records page: records listed under their projects, and the details of myapp/stripe with its hosts, its level and buttons to reveal, copy and replace the value.">
 
@@ -109,17 +109,22 @@ curl -fsSL https://raw.githubusercontent.com/yusufkaran/credvalet/main/install.s
 
 Use one or the other: one vault has one daemon. Both lines take the latest [release](https://github.com/yusufkaran/credvalet/releases), compare it with the release's checksums, and install only programs signed with this project's Developer ID. Writing in `/usr/local/bin` asks for your password; `--prefix ~/.local` does without. `--uninstall` takes out what was installed and leaves your vault and its key. `--help` lists the rest, and [SECURITY.md](SECURITY.md#known-limits) says what the installer does and does not check.
 
-> **No release has been published yet.** Until one is, the same script builds from source, which needs **Xcode 27 (Swift 6.4)**:
->
-> ```sh
-> git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
-> ./install.sh --build --app   # the app
-> ./install.sh --build         # or: command line only
-> ```
->
-> A build of your own is signed for your Mac only, and anew each time: after a rebuild macOS asks once for your login password, for the vault's key. See [SECURITY.md](SECURITY.md#known-limits).
-
 With the command line setup, `credvalet service status` shows how the daemon stands and `credvalet service remove` takes it out again.
+
+<details>
+<summary>Build from source</summary>
+
+The same script builds what it installs, which needs **Xcode 27 (Swift 6.4)**:
+
+```sh
+git clone https://github.com/yusufkaran/credvalet.git && cd credvalet
+./install.sh --build --app   # the app
+./install.sh --build         # or: command line only
+```
+
+A build of your own is signed for your Mac only, and anew each time: after a rebuild macOS asks once for your login password, for the vault's key. See [SECURITY.md](SECURITY.md#known-limits).
+
+</details>
 
 For development, `swift build -c release` leaves `credvalet` and `credvaletd` in `.build/release`, without the hardened runtime. Run `credvaletd` in a terminal and it asks there. `scripts/bundle-app.sh` and `scripts/build-cli.sh` make the app and the two programs in `build/` and install nothing.
 
@@ -226,7 +231,7 @@ Every command supports `--help`, and most support `--json`.
 - **Environment mode hides; proxy mode withholds:** A program given a secret via `--mode environment` (or a wrapped MCP server) can read its own env; use proxy mode / `credvalet http` whenever possible.
 - **An approved call can still do harm:** Use narrowly scoped keys and `deny` / `limit` rules for destructive or billable endpoints.
 - **Clipboard is shared for 30s:** Copy a secret only when typing it yourself; copy the `credvalet://` reference (`⇧⏎`) for agents.
-- **Self-built binaries are weaker than signed releases:** Until notarized builds ship, Keychain code-signing protection is weaker than the release design in [SECURITY.md](SECURITY.md).
+- **Self-built binaries are weaker than the release:** A build of your own is signed for your Mac only, and anew each time, so the Keychain's code-signing protection is weaker than what [SECURITY.md](SECURITY.md) describes for release builds.
 
 ## Documentation
 

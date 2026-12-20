@@ -40,9 +40,9 @@ Roughly in this order.
 1. **A release you can install.** `scripts/release.sh` makes one: the app
    and the command line programs, signed with a Developer ID and the
    hardened runtime, and notarized. `install.sh` installs it with one
-   command. Still to do: publish the first one, a Homebrew cask, and start
-   at login for the app. Until a release is published the protection of
-   the master key is not what [SECURITY.md](../SECURITY.md) describes for
+   command. 0.1.0 is the first. Still to do: a Homebrew cask, and start
+   at login for the app. A build of your own does not have the protection
+   of the master key that [SECURITY.md](../SECURITY.md) describes for
    release builds.
 2. **Verification on a release build.** Keychain access lists, Touch ID
    and the approval window have been built against documentation and

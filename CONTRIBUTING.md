@@ -139,9 +139,6 @@ Without `--upload` nothing is uploaded. `--adhoc` tries the script without
 an identity. The head of the script says the rest, with how the profile
 for notarizing is made, once.
 
-After the first release, take the note that there is none out of the
-README's Install section, and change the status line at its top.
-
 ## Where things are
 
 | Path | What |

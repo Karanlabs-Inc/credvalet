@@ -252,7 +252,9 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
 - The protection of the master key rests on code signing. A release build
   is meant to be signed with the hardened runtime, so that other programs
   cannot attach to it, and its Keychain item is tied to that signature.
-  There is no such release yet.
+  The first such release is 0.1.0, of 2026-12-20. What the keychain asks
+  when a release replaces an earlier one has not been measured yet: there
+  is no second release to measure it with.
 - A build made with `swift build` has neither. On a Mac with developer
   tools, a program running as you can attach to it and read its memory.
 - `scripts/bundle-app.sh` signs the app with the hardened runtime, for
@@ -276,13 +278,17 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   up all the same.
 - `scripts/release.sh` makes the files of a release: the app and the two
   programs, for Apple silicon and Intel, signed with a Developer ID and
-  the hardened runtime, and notarized. No release has been published yet.
-  On 2026-12-20 the script was run to the end with a Developer ID and
-  without notarizing or uploading, and once signed ad hoc. What it built
-  was started on a throwaway vault and served it, in both halves, the
-  Intel one under Rosetta: the daemon and the tool as built, the app as a
-  copy under another bundle identifier, signed ad hoc. Notarizing and
-  uploading have not been run.
+  the hardened runtime, and notarized. Release 0.1.0 was made with it on
+  2026-12-20. Apple accepted the app and the two programs, the app
+  carries Apple's answer, and the files taken back from GitHub were the
+  ones that were built: the installer took them, and Gatekeeper called
+  the app a notarized Developer ID app. Of that build only the tool was
+  run, and only to say its version. Earlier the same day the script was
+  run without notarizing, with a Developer ID and once signed ad hoc.
+  What those runs built was started on a throwaway vault and served it,
+  in both halves, the Intel one under Rosetta: the daemon and the tool as
+  built, the app as a copy under another bundle identifier, signed ad
+  hoc.
 - `install.sh` installs a release. It compares what it downloaded with
   the release's list of checksums. That list comes from the same place as
   the files, so it shows that a file arrived whole and nothing more. What
@@ -298,7 +304,9 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   and whoever can change this repository can change it. If that matters
   to you, download it, read it, and then run it. It does not ask whether
   a release is notarized. It was not tried with the real `sudo`, only
-  with a stand-in.
+  with a stand-in, and not against GitHub's own address, which answers
+  only once the repository is public: the files were taken from a folder,
+  and over HTTP from the same Mac.
 - With `--insecure-file-key` any program running as you can read the key.
 - The first start is a moment of trust. If there is no vault yet and a
   master key is already waiting in the keychain, credvalet refuses to start
