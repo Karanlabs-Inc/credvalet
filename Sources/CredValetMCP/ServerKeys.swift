@@ -246,18 +246,91 @@ public struct ServerKeys: Sendable {
 
     private func findCodex(_ listing: inout Listing) {
         guard let program = environment.locate(Agent.codex.program) else { return }
-        let result = environment.run([program, "mcp", "list", "--json"])
-        guard result.status == 0, let list = (try? JSON.parse(result.output))?.array else {
+        let ask = [program, "mcp", "list", "--json"]
+        func list(_ result: AgentSetup.CommandResult) -> [JSON]? {
+            result.status == 0 ? (try? JSON.parse(result.output))?.array : nil
+        }
+        guard let here = list(environment.run(ask)) else {
             listing.notes.append("Codex's list of servers could not be read (`codex mcp list --json`), so it was not looked at.")
             return
         }
-        let place = locations.shown(locations.directory(.codex).appendingPathComponent("config.toml"))
-        for item in list {
+        let place = locations.shown(codexFile)
+        var found: [Server] = []
+        for item in here {
             guard let name = item["name"]?.string, let transport = item["transport"], transport.members != nil else { continue }
             if let server = server(name: name, entry: transport, agent: .codex, place: place, location: .codex) {
-                listing.servers.append(server)
+                found.append(server)
             }
         }
+        // Nothing with a key in it: nothing whose origin matters.
+        guard !found.isEmpty else { return }
+
+        // Codex reads more than the person's own `config.toml`. In a
+        // project they told it to trust, it also reads `.codex/config.toml`
+        // of every directory from the project's root down to where it was
+        // started, and what such a file says of a server comes on top of
+        // what their own says. Its list is the sum, and does not say
+        // which part is from where. (Seen with Codex 0.153.)
+        //
+        // So it is asked again from a directory that is no project's,
+        // where the list is the person's own. A server that is not there,
+        // or is not the same there, has something of the project's file
+        // in it, and is treated as that file's: it may have come with a
+        // repository, written by somebody else.
+        guard let away = list(environment.run(Self.elsewhere(ask))) else {
+            listing.notes.append(
+                "Codex's list of servers could not be read away from this project, so its own servers cannot be told from the project's. It was not looked at.")
+            return
+        }
+        var own: [String: JSON] = [:]
+        for item in away {
+            if let name = item["name"]?.string { own[name] = item["transport"] }
+        }
+        let files = codexProjectFiles()
+        for index in found.indices where own[found[index].name] != found[index].entry {
+            if files.isEmpty {
+                found[index].place = "a file of this project"
+                found[index].projectFile = "a file of the project \(directory.path) that Codex reads"
+            } else {
+                // Which of them, if there are several, only Codex knows.
+                found[index].place = shown(files[0]) + (files.count > 1 ? " or one further up" : "")
+                found[index].projectFile = files.map(locations.shown).joined(separator: " or ")
+            }
+        }
+        listing.servers += found
+    }
+
+    /// Codex's own file of settings, the person's.
+    private var codexFile: URL { locations.directory(.codex).appendingPathComponent("config.toml") }
+
+    /// A command, started in another directory: one that is no project's.
+    ///
+    /// Codex has no option that keeps it from reading a project's file:
+    /// neither `--cd` nor an override of the project's trust changed what
+    /// `codex mcp list` printed. Where it is started is all that counts.
+    /// The words of the command are handed to the shell as arguments and
+    /// are never part of what it reads as its script.
+    static func elsewhere(_ command: [String], directory: String = "/") -> [String] {
+        ["/bin/sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh", directory] + command
+    }
+
+    /// The files of this project that Codex may have read its servers
+    /// from, the nearest first: `.codex/config.toml` here and in every
+    /// directory above. Only for a person to read. Whether a server is
+    /// from one of them is not decided by this.
+    private func codexProjectFiles() -> [URL] {
+        let own = Self.real(codexFile)
+        var files: [URL] = []
+        // The directory as it was given, so that a file in it is shown
+        // by the project. At most as many steps as the path has parts.
+        var folder = directory
+        for _ in 0..<directory.pathComponents.count {
+            let file = folder.appendingPathComponent(".codex/config.toml")
+            if let real = Self.real(file), real != own { files.append(file) }
+            if folder.path == "/" { break }
+            folder = folder.deletingLastPathComponent()
+        }
+        return files
     }
 
     /// The servers of a settings file that holds them under `mcpServers`.
@@ -536,7 +609,7 @@ public struct ServerKeys: Sendable {
                     let isURL = SecretHeuristics.urlCarriesCredentials(value)
                     var notes = "The key of the MCP server '\(Printable.clean(server.name, limit: 80))' of \(server.agent.displayName)."
                     if let file = server.projectFile {
-                        notes += " Its value was found in a file of a project, \(Printable.clean(file, limit: 300)), which somebody else may have written."
+                        notes += " Its value was found in a file of a project, \(Printable.clean(file, limit: 600)), which somebody else may have written."
                     }
                     let draft = RecordDraft(
                         ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey), service: definition?.id,

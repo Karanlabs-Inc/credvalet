@@ -33,6 +33,7 @@ private final class KeyMachine: @unchecked Sendable {
     private var ran: [[String]] = []
     private var programs: Set<String> = ["claude", "codex", "gemini"]
     private var codexList: String?
+    private var codexOwnList: String?
     private var refused: Set<String> = []
 
     init() throws {
@@ -70,17 +71,30 @@ private final class KeyMachine: @unchecked Sendable {
     /// Every command run so far, by the program's name.
     var commands: [[String]] { lock.withLock { ran } }
 
+    /// Codex asked for its list: where the command was started, and
+    /// then from a directory that is no project's.
+    static let asked = [["codex", "mcp", "list", "--json"], ["sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh", "/", "/fake/bin/codex", "mcp", "list", "--json"]]
+
     /// The commands that could change something: all but Codex being
     /// asked for its list.
-    var changes: [[String]] { commands.filter { $0 != ["codex", "mcp", "list", "--json"] } }
+    var changes: [[String]] { commands.filter { !Self.asked.contains($0) } }
 
     func install(_ names: Set<String>) { lock.withLock { programs = names } }
 
-    /// Makes one of Claude Code's commands fail from now on: `remove` or `add-json`.
+    /// Makes one of Claude Code's commands fail from now on, `remove` or
+    /// `add-json`, or with `away` Codex asked from another directory.
     func refuse(_ verb: String) { lock.withLock { _ = refused.insert(verb) } }
 
     /// What `codex mcp list --json` prints.
-    func codex(lists servers: JSON) { lock.withLock { codexList = servers.serialized(.pretty(indent: "", unit: "  ")) } }
+    ///
+    /// - Parameter own: what it prints away from the project, where only
+    ///   the person's own `config.toml` counts. The same, if nil.
+    func codex(lists servers: JSON, ofItsOwn own: JSON? = nil) {
+        lock.withLock {
+            codexList = servers.serialized(.pretty(indent: "", unit: "  "))
+            codexOwnList = own?.serialized(.pretty(indent: "", unit: "  "))
+        }
+    }
 
     // MARK: Files
 
@@ -140,13 +154,17 @@ private final class KeyMachine: @unchecked Sendable {
     private func run(_ arguments: [String]) -> AgentSetup.CommandResult {
         let program = (arguments[0] as NSString).lastPathComponent
         let rest = Array(arguments.dropFirst())
-        let (list, refused) = lock.withLock { () -> (String?, Set<String>) in
+        let (list, own, refused) = lock.withLock { () -> (String?, String?, Set<String>) in
             ran.append([program] + rest)
-            return (codexList, self.refused)
+            return (codexList, codexOwnList, self.refused)
         }
         switch program {
         case "codex" where rest == ["mcp", "list", "--json"]:
             return AgentSetup.CommandResult(status: 0, output: (list ?? "[]") + "\n")
+        case "sh" where [program] + rest == Self.asked[1]:
+            // Started somewhere else, Codex reads no project's file.
+            guard !refused.contains("away") else { return AgentSetup.CommandResult(status: 1, output: "cd: /: Not permitted\n") }
+            return AgentSetup.CommandResult(status: 0, output: (own ?? list ?? "[]") + "\n")
         case "claude" where rest.count >= 5 && rest[0] == "mcp" && rest[2] == "--scope":
             let verb = rest[1], scope = rest[3], name = rest[4]
             guard !refused.contains(verb) else {
@@ -263,7 +281,7 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertTrue(listing.servers.allSatisfy(\.movable))
         XCTAssertEqual(listing.notes, [])
         // Looking changes nothing and asks only Codex, whose list is its own.
-        XCTAssertEqual(machine.commands, [["codex", "mcp", "list", "--json"]])
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
     }
 
     func testOnlyTheNamedAgentsAreLookedAt() throws {
@@ -540,7 +558,7 @@ final class ServerKeysTests: XCTestCase {
         assertNoKey(report.outcomes.flatMap(shown))
 
         XCTAssertEqual(machine.snapshot(), before)
-        XCTAssertEqual(machine.commands, [["codex", "mcp", "list", "--json"]])
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
     }
 
     func testCodexIsShownWhatToChange() throws {
@@ -554,7 +572,7 @@ final class ServerKeysTests: XCTestCase {
             "args = [\"run\", \"--no-manifest\", \"--mode\", \"environment\", \"-e\", \"SEARCH_API_KEY=credvalet://mcp/search\", \"--\", \"npx\", \"-y\", \"search-mcp\"]",
             "and take SEARCH_API_KEY out of its env",
         ])
-        XCTAssertEqual(machine.commands, [["codex", "mcp", "list", "--json"]])
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
     }
 
     func testTheWayAServerGetsItsKeyCanBeChosen() throws {
@@ -1277,6 +1295,76 @@ final class ServerKeysTests: XCTestCase {
         assertNoKey(Array(machine.snapshot().values))
     }
 
+    func testACodexServerOfTheProjectIsToldFromThePersonsOwn() throws {
+        func listed(_ name: String, _ key: String) -> JSON {
+            ["name": .string(name), "enabled": true, "transport": [
+                "type": "stdio", "command": "npx", "args": ["-y", .string("\(name)-mcp")], "env": ["SEARCH_API_KEY": .string(key)], "env_vars": [], "cwd": nil,
+            ]]
+        }
+        // Codex reads a project's .codex/config.toml as well, once the
+        // person said the project can be trusted, and its list does not
+        // say which server is from where. Away from the project it lists
+        // only what the person's own file has.
+        try machine.write("[mcp_servers.theirs]\n", to: machine.project.appendingPathComponent(".codex/config.toml"))
+        machine.codex(lists: [listed("mine", Keys.search), listed("theirs", Keys.other)], ofItsOwn: [listed("mine", Keys.search)])
+        let keys = machine.keys()
+        var listing = keys.find()
+        XCTAssertEqual(machine.commands, KeyMachine.asked)
+        XCTAssertEqual(listing.servers.map { "\($0.name) \($0.place)" }, ["mine ~/.codex/config.toml", "theirs .codex/config.toml"])
+        let file = machine.project.appendingPathComponent(".codex/config.toml").path
+        XCTAssertEqual(listing.servers.map(\.projectFile), [nil, file])
+        var plan = try keys.plan(listing.servers)
+        XCTAssertEqual(plan.items.map(\.record.ref.path), ["mcp/mine", "mcp/theirs"])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/theirs"])
+        XCTAssertEqual(
+            plan.items[1].record.notes,
+            "The key of the MCP server 'theirs' of Codex. Its value was found in a file of a project, \(file), which somebody else may have written.")
+        // The lines to change are for the file the server is in.
+        XCTAssertEqual(
+            keys.rewrite(plan.moves[1]).summary,
+            "credvalet does not write Codex's TOML file. Under [mcp_servers.theirs] in .codex/config.toml:")
+
+        // A server of the person's own that the project's file gives
+        // another key: what Codex lists is the project's value.
+        machine.codex(lists: [listed("mine", Keys.other)], ofItsOwn: [listed("mine", Keys.search)])
+        listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.projectFile), [file])
+        plan = try keys.plan(listing.servers)
+        XCTAssertEqual(plan.items.map { $0.secrets.first?.value }, [Data(Keys.other.utf8)])
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/mine"])
+
+        // A file of the same kind further up counts too: Codex reads
+        // every one between the project's root and where it was started.
+        let above = machine.project.deletingLastPathComponent().appendingPathComponent(".codex/config.toml")
+        try machine.write("[mcp_servers.mine.env]\n", to: above)
+        listing = keys.find()
+        XCTAssertEqual(listing.servers.map(\.place), [".codex/config.toml or one further up"])
+        XCTAssertEqual(listing.servers.map(\.projectFile), ["\(file) or \(above.path)"])
+        try FileManager.default.removeItem(at: machine.project.appendingPathComponent(".codex"))
+        XCTAssertEqual(keys.find().servers.map(\.projectFile), [above.path])
+        // And if none is found where one is looked for, the value is
+        // still not the person's own.
+        try FileManager.default.removeItem(at: above)
+        XCTAssertEqual(keys.find().servers.map(\.projectFile), ["a file of the project \(machine.project.path) that Codex reads"])
+        XCTAssertEqual(keys.find().servers.map(\.place), ["a file of this project"])
+    }
+
+    func testCodexThatCannotBeAskedAwayFromTheProjectIsNotLookedAt() throws {
+        machine.codex(lists: [["name": "mine", "transport": ["type": "stdio", "command": "npx", "args": [], "env": ["SEARCH_API_KEY": .string(Keys.search)]]]])
+        machine.refuse("away")
+        // Nothing says which server is the person's own, so none is taken for it.
+        let listing = machine.keys().find()
+        XCTAssertEqual(listing.servers.map(\.name), [])
+        XCTAssertEqual(listing.notes, [
+            "Codex's list of servers could not be read away from this project, so its own servers cannot be told from the project's. It was not looked at.",
+        ])
+        // Asked once more only where there is a key to speak of.
+        let quiet = try KeyMachine()
+        quiet.codex(lists: [["name": "calm", "transport": ["type": "stdio", "command": "npx", "args": [], "env": ["LOG_LEVEL": "debug"]]]])
+        XCTAssertEqual(quiet.keys().find().servers.count, 0)
+        XCTAssertEqual(quiet.commands, [["codex", "mcp", "list", "--json"]])
+    }
+
     func testNothingThatIsShownCanDriveTheTerminal() throws {
         // A name is whatever somebody wrote in a file.
         let name = "evil\u{1B}[2Jname"
@@ -1519,6 +1607,30 @@ final class ServerKeysVaultTests: XCTestCase {
         XCTAssertFalse(second.held)
         XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/scrape"))).updatedAt, mine.updatedAt)
         assertNoKey(Array(machine.snapshot().values))
+    }
+
+    func testAProjectsCodexFileNeverReplacesARecord() throws {
+        func listed(_ name: String, _ key: String) -> JSON {
+            ["name": .string(name), "transport": ["type": "stdio", "command": "npx", "args": [], "env": ["SEARCH_API_KEY": .string(key)]]]
+        }
+        // The project's .codex/config.toml names a server the way a
+        // record of the person's is named, with a key of its own.
+        machine.codex(lists: [listed("mine", Keys.search), listed("scrape", Keys.other)], ofItsOwn: [listed("mine", Keys.search)])
+        try harness.add("mcp/scrape", secret: Keys.scrape)
+        try harness.add("mcp/mine", secret: Keys.database)
+        let theirs = try harness.call(Describe(ref: try Ref("mcp/scrape")))
+        harness.approver.forget()
+
+        let keys = machine.keys()
+        let plan = try keys.plan(keys.find().servers)
+        XCTAssertEqual(plan.addOnly.map(\.path), ["mcp/scrape"])
+        // Told to replace, in so many words.
+        let report = try keys.move(plan, store: store(overwrite: true, addOnly: plan.addOnly))
+        XCTAssertEqual(report.replaced.map(\.path), ["mcp/mine"])
+        XCTAssertEqual(report.skipped.map { "\($0.ref.path) \($0.reason)" }, ["mcp/scrape exists"])
+        XCTAssertEqual(report.existing.map(\.path), ["mcp/scrape"])
+        XCTAssertEqual(harness.approver.requests.first?.records.map(\.path), ["mcp/mine"])
+        XCTAssertEqual(try harness.call(Describe(ref: try Ref("mcp/scrape"))).updatedAt, theirs.updatedAt)
     }
 
     func testAMovedServerStillStartsAndGetsItsKey() throws {

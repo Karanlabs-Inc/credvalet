@@ -414,17 +414,26 @@ not been proven yet.
   entry as it is. Otherwise a file, one that came with a repository for
   instance, could have a record of yours handed to its server by putting
   the record's name next to a made-up key.
-- A file that came with a project, `.mcp.json` or a project's
-  `.gemini/settings.json`, may have been written by somebody else. A key
-  from there can become a new record. It never replaces a record that
-  exists, with `--overwrite` or without: the daemon refuses, not the
-  command. Nor does it take the name a record of yours would get: the
+- A file that came with a project, `.mcp.json`, a project's
+  `.gemini/settings.json` or a project's `.codex/config.toml`, may have
+  been written by somebody else. A key from there can become a new
+  record. It never replaces a record that exists, with `--overwrite` or
+  without: the daemon refuses, not the command. Nor does it take the
+  name a record of yours would get: the
   servers of your own lists are named first, and a server of the project
   with the same name is told apart (`mcp/search-claude`). What is listed,
   and the notes of the record, say that the value was found in the
   project's file. Such a file can still name a server and a program of
   its own choosing, as it could before. Look at what `--print` shows for
   a project you did not write.
+- Codex's list (`codex mcp list --json`) is the sum of your own
+  `config.toml` and, in a project you told Codex to trust, of every
+  `.codex/config.toml` from the project's root down, and it does not say
+  which server is from where. So credvalet asks Codex twice: where the
+  command was started, and from `/`, where only your own file counts. A
+  server that is not in the second list, or is not the same there, is
+  treated as the project's. If the second list cannot be read, Codex's
+  servers are not looked at.
 - A project's file is read and changed only inside the project. A
   repository can hold `.mcp.json`, or the `.gemini` folder, as a link to
   a file of yours somewhere else. Such a file is not read as the

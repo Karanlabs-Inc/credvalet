@@ -333,15 +333,16 @@ Five things to know:
   variable that is already written as a `credvalet://` reference is left
   alone too, and the reference is shown: started through `credvalet run`
   it would become a binding, to a record the file chose.
-- **A file that came with a project only adds.** `.mcp.json` and a
-  project's `.gemini/settings.json` may have been written by somebody
-  else. A key from there becomes a new record and never replaces one
-  that exists, with `--overwrite` or without. Your own servers are named
-  first, so a server of the project that is called what one of yours is
-  called gets the longer name, `mcp/search-claude`, and yours the plain
-  one. The listing and the record's notes say which file the value is
-  from. A project's file that is a link to somewhere outside the project
-  is not read and not written: you are told where it leads.
+- **A file that came with a project only adds.** `.mcp.json`, a
+  project's `.gemini/settings.json` and a project's `.codex/config.toml`
+  may have been written by somebody else. A key from there becomes a
+  new record and never replaces one that exists, with `--overwrite` or
+  without. Your own servers are named first, so a server of the project
+  that is called what one of yours is called gets the longer name,
+  `mcp/search-claude`, and yours the plain one. The listing and the
+  record's notes say which file the value is from. A project's file
+  that is a link to somewhere outside the project is not read and not
+  written: you are told where it leads.
 - **Codex gets instructions.** credvalet does not write Codex's TOML file:
   it stores the key and shows the lines to change.
 - **The old key may still be around.** Claude Code keeps copies of its
