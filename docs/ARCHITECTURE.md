@@ -150,6 +150,54 @@ Where the 256-bit master key lives depends on how the daemon was started:
 If a vault exists and its key does not, the daemon stops. It never makes a
 new key for an old vault.
 
+**What the running daemon puts back.** The vault file and the stored key
+are the person's, so every program running as them can delete or swap
+them. The daemon holds both, and `VaultState.checkStorage` looks every 30
+seconds (`Daemon.storageCheckInterval`) and before each write of the
+vault whether what is stored is still its own. What it finds and does is
+an `OutsideChange`: an audit entry (`vault` or `key`), a line in the log,
+and a notice the app shows (`OutsideChangeNotice`) until the person
+dismisses it.
+
+- *The file.* `Vault` keeps a `FileFingerprint`, size and SHA-256, of the
+  bytes it last read or wrote. A file that is missing or is not that one
+  is written again by `Vault.putBack`. What was found gets a second name
+  first, `vault.credvalet-vault.found-<time>`, so that a backup a person
+  moved there is not lost. At most ten are kept, and none is ever
+  removed.
+- *The key.* `KeyWatch` looks with `MasterKeyProvider.peek` and writes
+  with `replace`. Neither may bring up a dialog. For the login keychain
+  that decides what can be done at all, and it was measured, not assumed
+  (`RealKeychainTests`): with its dialogs off a program can read, add and
+  remove items it made and list the account names of a service. It is
+  refused the data of another program's item (-25293) and its removal
+  (-25244), and changing such an item's attributes brings up the
+  password dialog although the dialogs are off. So an item the daemon
+  made is removed and the key stored anew, and an item another program
+  made is left as it is, with the key stored in a second item beside it:
+  account `<account> second place <time> <random>`. The notice names the
+  item to delete. Once it is gone, the key goes back to its own place.
+  While the key is kept beside an item, what stands in the first place
+  is still compared from look to look.
+- *A start* first tries the keys the program is given without asking,
+  the key's own place and then the second places, newest first
+  (`keysWithoutAsking`), and takes the one that opens the vault file.
+  Only if none does is the read made that may ask the person, and the
+  app says why before macOS does (`Daemon.startAsksForPassword`).
+- *After "Allow".* A rebuilt program is another program to the keychain.
+  If the person lets it read the older build's item once, without
+  "Always Allow", every later look would find an item it is not given,
+  which is also what a swapped item looks like. So `KeyWatch.takeOwnership`
+  stores the key once in an item of this build's own. That is the
+  daemon's doing and is logged as such, not as a change from outside.
+
+With the daemon not running there is nothing to compare with. A vault
+file and a key swapped as a pair are opened like the vault itself.
+`SECURITY.md` says what a person sees then.
+
+The audit log is not put back. Its chain and `audit.head` say that
+entries are missing, to whoever runs `credvalet audit verify`.
+
 A key in the keychain comes with a condition on everything else. The
 daemon serves such a vault only when a yes cannot be had without a person:
 see [The guard](#the-guard).
