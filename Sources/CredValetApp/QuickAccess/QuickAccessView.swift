@@ -444,12 +444,17 @@ private struct QuickAccessRow: View {
         .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
         .onHover { hovered = $0 }
         .onTapGesture(perform: onCopy)
-        .help("Click to copy the value. \(Brand.displayName) asks for Touch ID or your password first.")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        // A tap is not something assistive software can press. Without
+        // this the row says it is a button and has nothing to press.
+        .accessibilityAction(.default, onCopy)
         .accessibilityAction(named: "Copy the value", onCopy)
         .accessibilityAction(named: "Copy the reference", onCopyReference)
         .accessibilityAction(named: "Open in the main window", onOpen)
+        // After the parts are made one, so that it is said once and not
+        // once for each of them.
+        .help("Click to copy the value. \(Brand.displayName) asks for Touch ID or your password first.")
     }
 
     /// `project/` a step back, the record's own name in front.
@@ -644,6 +649,8 @@ enum MenuBarIcon {
 final class QuickAccessPanelController: NSObject, NSWindowDelegate {
     private unowned let controller: AppController
     private var panel: FloatingPanel?
+    /// What fills the panel. It is asked how much room it needs.
+    private var host: NSHostingController<QuickAccessView>?
     private let model: QuickAccessModel
 
     init(controller: AppController) {
@@ -675,6 +682,11 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
         }
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        // What is in the panel is not the same each time it comes up:
+        // approvals in effect add a line to it.
+        if let host {
+            panel.setFrame(NSRect(origin: panel.frame.origin, size: Self.size(of: host)), display: false)
+        }
         panel.placeOnActiveScreen()
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -690,19 +702,43 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
     }
 
     private func makePanel() -> FloatingPanel {
-        let view = QuickAccessView(
-            store: controller.store, model: model, style: .palette,
+        let made = Self.makePanel(
+            store: controller.store, model: model, appearance: controller.appearance.setting.nsAppearance,
             onClose: { [weak self] in self?.close() },
             onOpen: { [weak self] destination in
                 self?.close()
                 self?.controller.open(destination)
             })
+        made.panel.delegate = self
+        host = made.host
+        return made.panel
+    }
+
+    /// The palette's window, and what fills it.
+    static func makePanel(
+        store: AppStore, model: QuickAccessModel, appearance: NSAppearance?,
+        onClose: @escaping () -> Void, onOpen: @escaping (QuickAccessDestination) -> Void
+    ) -> (panel: FloatingPanel, host: NSHostingController<QuickAccessView>) {
+        let view = QuickAccessView(store: store, model: model, style: .palette, onClose: onClose, onOpen: onOpen)
         let host = NSHostingController(rootView: view)
         host.safeAreaRegions = []
         host.sizingOptions = []
-        let panel = FloatingPanel.make(
-            size: host.view.fittingSize, content: host, appearance: controller.appearance.setting.nsAppearance)
-        panel.delegate = self
-        return panel
+        let panel = FloatingPanel.make(size: size(of: host), content: host, appearance: appearance)
+        return (panel, host)
+    }
+
+    /// The size the palette's window is given: as wide as the palette, and
+    /// as tall as its content while the list has the least room it takes.
+    ///
+    /// The content is asked directly. The hosting view's `fittingSize` goes
+    /// by the constraints the view hands its window, and a host that is
+    /// told to leave the window's size alone hands it none. The answer was
+    /// zero, and the panel came up with no size at all: nothing to see,
+    /// and the keyboard went to it all the same.
+    static func size(of host: NSHostingController<QuickAccessView>) -> NSSize {
+        let width = QuickAccessStyle.palette.width
+        // No height offered, so every part answers with the least it takes.
+        let least = host.sizeThatFits(in: NSSize(width: width, height: 0))
+        return NSSize(width: width, height: least.height.rounded(.up))
     }
 }

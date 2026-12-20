@@ -15,12 +15,16 @@ struct DevelopmentBanner: View {
                     .padding(.top, 1)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
+                    // A warning is never cut short, however little room
+                    // the window around it offers.
                     Text("Development mode — do not store real secrets here.")
                         .font(.system(size: 11.5, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(options.warnings, id: \.self) { warning in
                         Text(verbatim: warning)
                             .font(.system(size: 11))
                             .opacity(0.9)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 0)
