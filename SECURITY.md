@@ -326,8 +326,13 @@ not been proven yet.
   is confirmed in the system's dialog, which names the records and not the
   details of the request. Use the app when that matters.
 - An agent running as you can delete or damage the vault file and the
-  audit log. credvalet cannot stop the damage. Keep a backup of the vault
-  directory.
+  audit log, and it can delete the vault's key from the keychain: the
+  keychain asks for your password before it gives the key to another
+  program, and asks nothing before it deletes it. credvalet cannot stop
+  the damage. Nothing is given away by it, but a vault without its key
+  cannot be read by anyone. Keep a backup that has both the vault
+  directory and your login keychain (`~/Library/Keychains`), as a backup
+  of your whole home folder has.
 - What the audit log notices, and what it does not. An entry that was
   changed or removed, and a log that was cut short, are found by
   `credvalet audit verify`, also when the daemon was started again in
