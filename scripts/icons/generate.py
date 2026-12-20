@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Turns the icons in scripts/icons/iconoir into Swift.
+"""Turns the icons in scripts/icons/iconoir and the logos in
+scripts/icons/services into Swift.
 
     python3 scripts/icons/generate.py
 
@@ -8,9 +9,16 @@ picture files. To add an icon, put its SVG from https://iconoir.com (the
 "regular" set) into scripts/icons/iconoir and run this again: the file name
 becomes the case of `Icon`, `shield-check.svg` as `.shieldCheck`.
 
+The mark of a service is drawn the same way. To add one, put its SVG into a
+folder of scripts/icons/services, as it came, and add a line to logos.json
+there: the case of `ServiceLogo` it becomes, the file, the colour of the
+brand, and the names of the services it stands in front of. A mark is one
+colour and is drawn in a box of 24 by 24.
+
 Every path is rewritten with the three commands the app reads: M, L and C,
 with absolute coordinates, and Z. Needs nothing but Python 3.
 """
+import json
 import math
 import pathlib
 import re
@@ -19,7 +27,10 @@ import xml.etree.ElementTree as ET
 
 HERE = pathlib.Path(__file__).resolve().parent
 SOURCE = HERE / "iconoir"
-TARGET = HERE.parents[1] / "Sources" / "CredValetApp" / "Support" / "IconDrawings.swift"
+SUPPORT = HERE.parents[1] / "Sources" / "CredValetApp" / "Support"
+TARGET = SUPPORT / "IconDrawings.swift"
+LOGOS = HERE / "services"
+LOGO_TARGET = SUPPORT / "ServiceLogoDrawings.swift"
 BOX = 24.0
 
 NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
@@ -185,14 +196,7 @@ def written(commands):
 
 def drawing(path):
     """The lines and the filled shapes of one SVG, as two strings."""
-    text = path.read_text()
-    # An icon declares no entities. A file that does is not read at all,
-    # so nothing in it can be expanded or fetched by the parser.
-    if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        raise ValueError(f"{path.name}: a DOCTYPE or an entity, which an icon has no use for")
-    root = ET.fromstring(text)
-    if root.get("viewBox") != "0 0 24 24":
-        raise ValueError(f"{path.name}: the icons are drawn in a box of 24 by 24")
+    root = parsed(path)
     lines, shapes = [], []
     for element in root.iter():
         tag = element.tag.split("}")[-1]
@@ -219,7 +223,62 @@ def case(name):
     return first + "".join(part.capitalize() for part in rest)
 
 
-def main():
+def parsed(path):
+    """The root of an SVG file that declares no entities."""
+    text = path.read_text()
+    # A drawing declares no entities. A file that does is not read at all,
+    # so nothing in it can be expanded or fetched by the parser.
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        raise ValueError(f"{path.name}: a DOCTYPE or an entity, which a drawing has no use for")
+    root = ET.fromstring(text)
+    if root.get("viewBox") != "0 0 24 24":
+        raise ValueError(f"{path.name}: the drawings are made in a box of 24 by 24")
+    return root
+
+
+def mark(path):
+    """The shapes of a logo, each with how opaque it is, and whether they
+    are filled by the even-odd rule."""
+    root = parsed(path)
+    # A mark is one colour. A file that names others is a different
+    # picture from the one that would be drawn.
+    if root.get("fill", "currentColor") != "currentColor" or root.get("stroke", "none") != "none":
+        raise ValueError(f"{path.name}: a fill or a stroke on the whole drawing")
+    shapes, rules = [], set()
+    for element in root.iter():
+        tag = element.tag.split("}")[-1]
+        if tag in ("svg", "title"):
+            continue
+        if tag != "path":
+            raise ValueError(f"{path.name}: <{tag}>, which this script does not read")
+        unread = set(element.keys()) - {"d", "fill-rule", "clip-rule", "fill-opacity"}
+        if unread:
+            raise ValueError(f"{path.name}: {', '.join(sorted(unread))} on a path, which this script does not read")
+        commands = plain(element.get("d", ""))
+        for kind, values in commands:
+            # Where a line or a curve ends. What bends a curve on its way
+            # there may lie outside the box without the curve leaving it.
+            for value in values[-2:]:
+                if not -1 <= value <= BOX + 1:
+                    raise ValueError(f"{path.name}: a point outside the box: {value}")
+        opacity = float(element.get("fill-opacity", "1"))
+        if not 0 < opacity <= 1:
+            raise ValueError(f"{path.name}: a shape that is not seen, or more than opaque: {opacity}")
+        rules.add(element.get("fill-rule", root.get("fill-rule", "nonzero")))
+        shapes.append((written(commands), opacity))
+    if not shapes:
+        raise ValueError(f"{path.name}: nothing to draw")
+    if len(rules) != 1 or not rules <= {"nonzero", "evenodd"}:
+        raise ValueError(f"{path.name}: shapes filled by different rules: {sorted(rules)}")
+    return shapes, rules == {"evenodd"}
+
+
+def folded(name):
+    """A name as the app looks it up: its letters and digits, in lower case."""
+    return "".join(ch for ch in name.lower() if ch.isascii() and ch.isalnum())
+
+
+def write_icons():
     files = sorted(SOURCE.glob("*.svg"))
     if not files:
         sys.exit(f"no icons in {SOURCE}")
@@ -250,6 +309,91 @@ def main():
     out += ["        }", "    }", "}", ""]
     TARGET.write_text("\n".join(out))
     print(f"wrote {len(files)} icons to {TARGET.relative_to(HERE.parents[1])}")
+
+
+def write_logos():
+    listed = json.loads((LOGOS / "logos.json").read_text())
+    logos, names, files = [], {}, set()
+    for entry in listed["logos"]:
+        name, file, color = entry["logo"], entry["file"], entry["color"]
+        if not re.fullmatch(r"[a-z][A-Za-z0-9]*", name) or name in {logo[0] for logo in logos}:
+            raise ValueError(f"logos.json: {name!r} is not a name a case can have, or is there twice")
+        if not re.fullmatch(r"[0-9A-F]{6}", color):
+            raise ValueError(f"logos.json: {name}: a colour is six digits, as in 635BFF, not {color!r}")
+        if entry["from"] not in listed["sources"]:
+            raise ValueError(f"logos.json: {name}: no source called {entry['from']!r}")
+        if file in files:
+            raise ValueError(f"logos.json: {file} is listed twice")
+        files.add(file)
+        # Only a file of this folder, whatever the list says.
+        source = (LOGOS / file).resolve()
+        if LOGOS.resolve() not in source.parents or source.suffix != ".svg":
+            raise ValueError(f"logos.json: {name}: {file!r} is not a drawing in {LOGOS.name}")
+        shapes, even_odd = mark(source)
+        logos.append((name, color, shapes, even_odd))
+        if not entry["services"]:
+            raise ValueError(f"logos.json: {name} stands in front of no service")
+        for service in entry["services"]:
+            key = folded(service)
+            if not key or names.setdefault(key, name) != name:
+                raise ValueError(f"logos.json: {service!r} is empty or has two logos")
+    unlisted = {str(p.relative_to(LOGOS)) for p in LOGOS.glob("*/*.svg")} - files
+    if unlisted:
+        raise ValueError(f"not in logos.json: {', '.join(sorted(unlisted))}")
+
+    credits = "; ".join(
+        f"{source['name']} {source['version']} ({source['license']})" for source in listed["sources"].values())
+    out = [
+        "// Written by scripts/icons/generate.py from the logos in scripts/icons/services.",
+        "// Do not edit: add or change a logo there and run the script again.",
+        "//",
+        f"// The drawings are from {credits}.",
+        "// The marks are trademarks of their owners, shown to say which service a",
+        "// record is for. See NOTICE.",
+        "",
+        "/// The mark of a service, drawn in one colour.",
+        "enum ServiceLogo: String, CaseIterable, Hashable, Sendable {",
+    ]
+    out += [f"    case {name}" for name, _, _, _ in logos]
+    out += [
+        "",
+        "    /// The colour of the brand, as `0xRRGGBB`.",
+        "    var color: UInt32 {",
+        "        switch self {",
+    ]
+    out += [f"        case .{name}: return 0x{color}" for name, color, _, _ in logos]
+    out += [
+        "        }",
+        "    }",
+        "",
+        "    /// What to fill, in a box of 24 by 24: the shapes, each a path of `M`,",
+        "    /// `L`, `C` and `Z` with absolute coordinates and how opaque it is,",
+        "    /// and whether they are filled by the even-odd rule.",
+        "    var source: (shapes: [(path: String, opacity: Double)], evenOdd: Bool) {",
+        "        switch self {",
+    ]
+    for name, _, shapes, even_odd in logos:
+        out.append(f"        case .{name}:")
+        out.append("            return ([")
+        out += [f'                ("{path}", {number(opacity)}),' for path, opacity in shapes]
+        out.append(f"            ], {'true' if even_odd else 'false'})")
+    out += [
+        "        }",
+        "    }",
+        "",
+        "    /// The names services go by, as their letters and digits in lower",
+        "    /// case, and the logo of each.",
+        "    static let names: [String: ServiceLogo] = [",
+    ]
+    out += [f'        "{key}": .{name},' for key, name in sorted(names.items())]
+    out += ["    ]", "}", ""]
+    LOGO_TARGET.write_text("\n".join(out))
+    print(f"wrote {len(logos)} logos to {LOGO_TARGET.relative_to(HERE.parents[1])}")
+
+
+def main():
+    write_icons()
+    write_logos()
 
 
 if __name__ == "__main__":

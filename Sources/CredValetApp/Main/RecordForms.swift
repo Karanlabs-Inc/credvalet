@@ -641,10 +641,10 @@ struct AddRecordSheet: View {
                                 "",
                                 selection: Binding(get: { form.serviceID }, set: { form.choose(serviceID: $0) })
                             ) {
-                                Text("None of these").tag(String?.none)
+                                NoServiceMenuLabel(kind: form.kind).tag(String?.none)
                                 Divider()
                                 ForEach(Self.services, id: \.id) { service in
-                                    Text(verbatim: service.name).tag(Optional(service.id))
+                                    ServiceMenuLabel(service: service).tag(Optional(service.id))
                                 }
                             }
                             .labelsHidden()

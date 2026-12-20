@@ -9,3 +9,24 @@ in scripts/icons/iconoir/LICENSE and, in the app, in
 Contents/Resources/Iconoir-LICENSE.txt. The icons are the files in
 scripts/icons/iconoir and, as drawings made from them, the file
 Sources/CredValetApp/Support/IconDrawings.swift.
+
+This product includes the marks of services, drawn in one colour: the
+logos that stand in front of records and in the list of services.
+
+- From Simple Icons (https://simpleicons.org), releases 16.41.0 and
+  13.21.0. Released under CC0 1.0 Universal; its text is in
+  scripts/icons/services/simple-icons/LICENSE.md and, in the app, in
+  Contents/Resources/SimpleIcons-LICENSE.md.
+- From Lobe Icons (https://github.com/lobehub/lobe-icons), release 1.107.0.
+  Copyright (c) 2023 LobeHub. Licensed under the MIT License; its text is in
+  scripts/icons/services/lobe-icons/LICENSE and, in the app, in
+  Contents/Resources/LobeIcons-LICENSE.txt.
+
+The files are in scripts/icons/services, unchanged, and scripts/icons/
+services/logos.json says which came from where. As drawings made from
+them they are the file Sources/CredValetApp/Support/ServiceLogoDrawings.swift.
+
+Those licenses are for the drawings. The names and marks are trademarks of
+the companies they stand for, and remain theirs. They are shown for one
+purpose: to say which service a record a person keeps is for. credvalet is
+not affiliated with any of these companies, and none of them endorses it.

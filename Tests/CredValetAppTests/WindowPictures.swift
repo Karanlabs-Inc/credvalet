@@ -287,6 +287,14 @@ final class WindowPictures: XCTestCase {
             },
             size: NSSize(width: 220, height: 56), to: "menu-bar-icons", frameless: true, in: folder)
 
+        // Every logo there is, and after them the letters of services
+        // that have none: to look them over after one was added.
+        for (name, look) in [("service-logos", AppAppearance.light), ("service-logos-dark", .dark)] {
+            try await draw(
+                ServiceLogoSheet(), size: ServiceLogoSheet.size, to: name, frameless: true, appearance: look,
+                in: folder)
+        }
+
         let drawn = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") }
         print("Drew \(drawn.count) pictures into \(folder.path)")
     }
@@ -391,5 +399,73 @@ final class WindowPictures: XCTestCase {
         whole.cacheDisplay(in: whole.bounds, to: bitmap)
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: folder.appendingPathComponent(name + ".png"))
+    }
+}
+
+/// The logos side by side, at the sizes the app shows them in: a list, a
+/// record's page and the search panel.
+private struct ServiceLogoSheet: View {
+    private static let columns = 10
+    private static let lettered = ["pinecone", "serper", "apify", "dataforseo", "polar", "postmark", "openweather", "acme"]
+    static var size: NSSize {
+        let rows = (ServiceLogo.allCases.count + lettered.count + columns - 1) / columns
+        return NSSize(width: CGFloat(columns) * 92 + 32, height: CGFloat(rows) * 78 + 32 + 84 + 48)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(92), spacing: 0), count: Self.columns), spacing: 14) {
+                ForEach(ServiceLogo.allCases, id: \.self) { logo in
+                    cell(logo.rawValue) { ServiceLogoBadge(logo: logo, size: 34) }
+                }
+                ForEach(Self.lettered, id: \.self) { service in
+                    cell(service) {
+                        if case .monogram(let letter, let tone) = RecordEmblem.of(service: service) {
+                            MonogramBadge(letter: letter, tone: tone, size: 34)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 14) {
+                ForEach([ServiceLogo.github, .openai, .stripe, .supabase, .huggingface, .azure, .slack], id: \.self) { logo in
+                    ServiceLogoBadge(logo: logo, size: 52)
+                    ServiceLogoBadge(logo: logo, size: 22)
+                    Image(nsImage: logo.picture(size: 16))
+                }
+            }
+            // The entries of the list of services in the form for a new
+            // record, as the closed list shows the chosen one.
+            HStack(spacing: 14) {
+                ForEach(["stripe", "github", "huggingface", "pinecone"], id: \.self) { id in
+                    Picker("", selection: .constant(Optional(id))) {
+                        NoServiceMenuLabel(kind: .apiKey).tag(String?.none)
+                        if let service = ServiceCatalog.definition(id: id) {
+                            ServiceMenuLabel(service: service).tag(Optional(id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 180)
+                }
+                Picker("", selection: .constant(String?.none)) {
+                    NoServiceMenuLabel(kind: .apiKey).tag(String?.none)
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            }
+        }
+        .padding(16)
+        .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+        .background(Theme.listBg)
+    }
+
+    private func cell<Badge: View>(_ name: String, @ViewBuilder badge: () -> Badge) -> some View {
+        VStack(spacing: 5) {
+            badge()
+            Text(verbatim: name)
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(width: 92, height: 64)
     }
 }

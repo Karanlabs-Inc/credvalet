@@ -441,8 +441,8 @@ struct IconBadge: View {
     }
 }
 
-/// What stands in front of a record: the letter of its service, or the
-/// picture of its kind.
+/// What stands in front of a record: the logo of its service, the letter
+/// of its service, or the picture of its kind.
 struct RecordBadge: View {
     let record: RecordInfo
     var size: CGFloat = 28
@@ -450,17 +450,10 @@ struct RecordBadge: View {
 
     var body: some View {
         switch RecordEmblem.of(record) {
+        case .logo(let logo):
+            ServiceLogoBadge(logo: logo, size: size)
         case .monogram(let letter, let tone):
-            // A solid tile, where a kind has a soft one: a service is
-            // told from a kind before either is read.
-            let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-            Text(verbatim: letter)
-                .font(.system(size: size * 0.42, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .background(Theme.monogramTones[tone % Theme.monogramTones.count], in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-                .accessibilityHidden(true)
+            MonogramBadge(letter: letter, tone: tone, size: size)
         case .kind:
             IconBadge(icon: record.kind.icon, tone: .accent, size: size, iconSize: iconSize)
         }
