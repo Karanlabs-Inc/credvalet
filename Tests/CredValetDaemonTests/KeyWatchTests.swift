@@ -144,6 +144,12 @@ final class MemoryKeychain: KeychainItems, @unchecked Sendable {
         }
     }
 
+    /// The item in the key's place becomes one that the keychain lets
+    /// this program remove.
+    func makeRemovable(_ provider: KeychainKeyProvider) {
+        lock.withLock { items[name(provider.service, provider.account)]?.madeByThisProgram = true }
+    }
+
     /// The program was rebuilt: to the keychain it is another program
     /// now, and the item is one that the program from before made.
     func rebuilt(_ provider: KeychainKeyProvider) {
@@ -432,6 +438,109 @@ final class KeyWatchTests: XCTestCase {
         XCTAssertNotEqual(places.first, third)
         XCTAssertNil(watch.check())
         XCTAssertEqual(keychain.deletes, 0)
+        XCTAssertEqual(keychain.dialogs, 0)
+    }
+
+    func testAnItemPutIntoTheKeysPlaceIsSaidAlsoWhileTheKeyIsKeptBesideIt() throws {
+        // Where a build stands after "Allow": its key in a second item
+        // of its own, and in the key's place the item of the build from
+        // before, which it is not given without asking. That is as it
+        // should be, and nothing is said about it.
+        keychain.rebuilt(provider)
+        keychain.personAnswers(.allow)
+        _ = try provider.load()
+        let watch = watch()
+        XCTAssertEqual(watch.takeOwnership()?.succeeded, true)
+        XCTAssertNil(watch.check())
+
+        // Now another program puts an item of its own there, with a key
+        // of its own that this program is given in silence: the first
+        // half of a pair. The daemon's key is untouched in its second
+        // item, and that must not keep the watch from seeing this.
+        let theirs = MasterKey.generate()
+        keychain.replacedByAnotherProgram(provider, with: theirs.rawRepresentation, forThisProgram: true)
+
+        let change = try XCTUnwrap(watch.check())
+        XCTAssertEqual(change.finding, .placeTaken)
+        XCTAssertTrue(change.isPutBack, change.problem ?? "")
+        XCTAssertEqual(change.kept, provider.account)
+        XCTAssertEqual(
+            change.summary,
+            "another program's item was found in the place of the vault's key in the keychain: the daemon's own "
+                + "key is untouched, in the second item it keeps it in. The item it found is not the daemon's to "
+                + "remove without asking: it is still in the keychain, with the account '\(provider.account)'")
+        for text in [change.summary] + said.all {
+            XCTAssertFalse(text.contains(theirs.rawRepresentation.hexString))
+            XCTAssertFalse(text.contains(key.rawRepresentation.hexString))
+        }
+        // Said once. Nothing had to be written: the key is where it was.
+        for _ in 0..<5 { XCTAssertNil(watch.check()) }
+        XCTAssertEqual(keychain.adds, 2)
+        XCTAssertEqual(keychain.deletes, 0)
+        XCTAssertEqual(keychain.places(of: key, provider).count, 1)
+        XCTAssertEqual(keychain.data(provider), theirs.rawRepresentation, "what was found was changed")
+
+        // Another key after that one is another change, and so is an
+        // item that this program is not given, after one that it was.
+        keychain.replacedByAnotherProgram(provider, with: MasterKey.generate().rawRepresentation, forThisProgram: true)
+        XCTAssertEqual(watch.check()?.finding, .placeTaken)
+        XCTAssertNil(watch.check())
+        keychain.replacedByAnotherProgram(provider, with: Data("not a key".utf8), forThisProgram: true)
+        XCTAssertEqual(watch.check()?.finding, .placeTaken)
+        XCTAssertNil(watch.check())
+        keychain.replacedByAnotherProgram(provider, with: MasterKey.generate().rawRepresentation, forThisProgram: false)
+        XCTAssertEqual(watch.check()?.finding, .placeTaken)
+        XCTAssertNil(watch.check())
+
+        XCTAssertEqual(keychain.adds, 2)
+        XCTAssertEqual(keychain.dialogs, 1, "the person was asked more than the once at the start")
+    }
+
+    func testAnotherKeyFoundInTheKeysPlaceAtAStartIsSaidOnce() throws {
+        // An earlier run stored the key beside another program's item.
+        let earlier = watch()
+        keychain.replacedByAnotherProgram(provider, with: MasterKey.generate().rawRepresentation, forThisProgram: false)
+        _ = try XCTUnwrap(earlier.check())
+        // While nothing ran, that item became one with another key that
+        // this program is given. The vault still opens with the key in
+        // the second item, so the start asks nobody.
+        let theirs = MasterKey.generate()
+        keychain.replacedByAnotherProgram(provider, with: theirs.rawRepresentation, forThisProgram: true)
+        XCTAssertEqual(
+            provider.keysWithoutAsking().map(\.rawRepresentation), [theirs.rawRepresentation, key.rawRepresentation])
+
+        // No build of this program leaves a key there that is not the
+        // vault's. The first look of the new run says so.
+        let watch = watch()
+        let change = try XCTUnwrap(watch.check())
+        XCTAssertEqual(change.finding, .placeTaken)
+        XCTAssertEqual(change.kept, provider.account)
+        XCTAssertTrue(change.isPutBack)
+        for _ in 0..<5 { XCTAssertNil(watch.check()) }
+        XCTAssertEqual(keychain.adds, 2)
+        XCTAssertEqual(keychain.dialogs, 0)
+    }
+
+    func testAnItemInTheKeysPlaceThatTurnsOutToBeTheDaemonsToRemoveIsRemoved() throws {
+        let watch = watch()
+        keychain.replacedByAnotherProgram(provider, with: MasterKey.generate().rawRepresentation, forThisProgram: false)
+        _ = try XCTUnwrap(watch.check())
+
+        // Whatever stands there now is one the keychain lets this
+        // program remove. Then the key goes back to its own place.
+        keychain.replacedByAnotherProgram(provider, with: Data("theirs".utf8), forThisProgram: true)
+        keychain.makeRemovable(provider)
+        let change = try XCTUnwrap(watch.check())
+        XCTAssertEqual(change.finding, .placeTaken)
+        XCTAssertNil(change.kept)
+        XCTAssertTrue(change.isPutBack, change.problem ?? "")
+        XCTAssertEqual(
+            change.summary,
+            "another program's item was found in the place of the vault's key in the keychain: the daemon removed "
+                + "it and stored its own key there again")
+        XCTAssertTrue(storedIsOwn)
+        XCTAssertEqual(keychain.accounts(provider), [provider.account])
+        XCTAssertNil(watch.check())
         XCTAssertEqual(keychain.dialogs, 0)
     }
 
@@ -809,9 +918,16 @@ final class KeychainDaemonTests: XCTestCase {
         XCTAssertEqual(keychain.dialogs, 0)
         XCTAssertNoThrow(try Vault(file: paths.vaultFile, masterKey: key))
         XCTAssertEqual(keychain.data(provider), theirs.rawRepresentation)
+        // Their key is still in the key's place, and this program would
+        // be given it: half of a pair, waiting for the other half. For
+        // as long as it is there, every start says so, once.
         daemon.state.checkStorage()
-        XCTAssertTrue(daemon.owner.outsideChanges().isEmpty, "said again at the next start")
+        XCTAssertEqual(daemon.owner.outsideChanges().map(\.finding), [.placeTaken])
+        XCTAssertEqual(daemon.owner.outsideChanges().map(\.kept), [provider.account])
+        daemon.state.checkStorage()
+        XCTAssertEqual(daemon.owner.outsideChanges().count, 1)
         XCTAssertEqual(keychain.adds, 2)
+        XCTAssertEqual(keychain.dialogs, 0)
     }
 
     func testWhetherAStartWillAskCanBeFoundOutWithoutAsking() throws {

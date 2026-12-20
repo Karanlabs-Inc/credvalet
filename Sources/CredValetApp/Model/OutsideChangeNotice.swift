@@ -77,6 +77,9 @@ struct OutsideChangeNotice: Equatable {
         case (.key, "file"?, _): return "The key file was replaced."
         case (.key, _, .deleted): return "The vault's key was deleted from the keychain."
         case (.key, _, .replaced): return "The vault's key in the keychain was replaced."
+        case (.key, _, .placeTaken):
+            return "An item that is not \(Brand.displayName)'s was found in the place of the vault's key in the "
+                + "keychain."
         case (.key, _, .unreadable):
             return "The vault's key in the keychain was changed, so that macOS would ask you before giving it "
                 + "to \(Brand.displayName)."
@@ -96,9 +99,18 @@ struct OutsideChangeNotice: Equatable {
             // the keychain would ask the person, and the app never has
             // it ask by itself. The person can remove it, and is told
             // which of the two it is.
-            return "\(Brand.displayName) put its own key back, in a second item beside it. The item it found "
+            //
+            // The app's key was either stored beside it just now, or it
+            // was there from before and what changed is the other item.
+            let own = change.finding == .placeTaken
+                ? "\(Brand.displayName)'s own key is untouched, in a second item beside it."
+                : "\(Brand.displayName) put its own key back, in a second item beside it."
+            return own + " The item it found "
                 + "is another program's and still there, because removing it takes you: in Keychain Access, "
                 + "delete the item whose account is exactly \"\(Shown.line(kept, limit: 200))\"."
+        }
+        if change.finding == .placeTaken {
+            return "\(Brand.displayName) removed it and put its own key back."
         }
         if let kept = change.kept {
             return "\(Brand.displayName) put its own back and kept what it found as \(Shown.line(kept, limit: 120))."
