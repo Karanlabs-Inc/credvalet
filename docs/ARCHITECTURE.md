@@ -224,6 +224,16 @@ window that names the requester, the action and the records, and checks
 that a person is there. `credvaletd` has a terminal approver and two fixed ones
 (`--approve none`, `--approve all`) for tests.
 
+A request can carry a **notice** (`ApprovalRequest.notice`,
+`SecretPrompt.notice`): the daemon already knows it will not go ahead, for
+a reason the person may know and the requester may not. Today there is
+one such reason. A client asked to add, import or rename under a name
+that a record closed to agents has, and "already exists" would tell it
+about that record. So the request goes the way it would for a free name,
+up to the person. An approver shows the notice and offers no yes, and
+`Daemon.ask` turns a yes that comes anyway into the refusal a person's no
+gets.
+
 ### The guard
 
 A click can be produced by a program, and so can a line typed into a

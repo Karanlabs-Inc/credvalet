@@ -130,12 +130,16 @@ extension Daemon {
     /// change. Without that, the app would be a way to give a record a
     /// new host or a lower level that the socket does not offer.
     ///
-    /// - Parameter ownerReason: what the system's dialog says is being
-    ///   confirmed for a change made in the app, if `action` alone leaves
-    ///   out something the person should see there.
+    /// - Parameters:
+    ///   - ownerReason: what the system's dialog says is being confirmed
+    ///     for a change made in the app, if `action` alone leaves out
+    ///     something the person should see there.
+    ///   - notice: why the change will not be made whatever the person
+    ///     says, for a client's request. With it this always throws, in
+    ///     the words of a no. See `ApprovalRequest.notice`.
     func approveChange(
         requester: Requester, operation: String, action: String, details: [String] = [], records: [Ref],
-        origin: ChangeOrigin = .client, ownerReason: String? = nil
+        origin: ChangeOrigin = .client, ownerReason: String? = nil, notice: String? = nil
     ) throws {
         func refused(_ reason: String) {
             state.record(AuditEntry(
@@ -151,7 +155,7 @@ extension Daemon {
             _ = try Self.promptDetails(details)
             let decision = ask(ApprovalRequest(
                 kind: .change, requester: requester, action: action, details: details,
-                records: records, rememberable: false, duration: 0))
+                records: records, rememberable: false, duration: 0, notice: notice))
             if case .denied(let reason) = decision {
                 refused(reason)
                 throw CredValetError.denied("not approved: \(reason)")

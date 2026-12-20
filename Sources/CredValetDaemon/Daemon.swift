@@ -302,6 +302,9 @@ public final class Daemon: @unchecked Sendable {
         return text
     }
 
+    /// The reason given when a person says no, by every approver.
+    public static let declined = "declined"
+
     /// Asks the approver, from a plain thread.
     func ask(_ request: ApprovalRequest) -> ApprovalDecision {
         // The action and details quote what a client sent: a command line,
@@ -317,10 +320,17 @@ public final class Daemon: @unchecked Sendable {
             return .denied(reason: "it could not be shown in full in an approval prompt")
         }
         request.rememberScope = Printable.clean(request.rememberScope, limit: 200, showingBlanks: true)
+        // The daemon's own words, with a record's name in them.
+        request.notice = request.notice.map { Printable.clean($0, limit: 600, showingBlanks: true) }
         let approver = configuration.approver
         let result = Mailbox<ApprovalDecision>()
         Task.detached { result.put(await approver.decide(request)) }
-        return result.take(timeout: Self.approvalTimeout) ?? .denied(reason: "nobody answered the approval request")
+        let decision = result.take(timeout: Self.approvalTimeout) ?? .denied(reason: "nobody answered the approval request")
+        // A request with a notice is shown to be dismissed. An approver
+        // that says yes to everything says yes to it too, and that yes is
+        // not taken: the requester hears what a person's no sounds like.
+        if request.notice != nil, case .approved = decision { return .denied(reason: Self.declined) }
+        return decision
     }
 
     func promptForSecret(_ prompt: SecretPrompt) -> Data? {
@@ -329,10 +339,14 @@ public final class Daemon: @unchecked Sendable {
         // A value typed here is a yes to what the details say.
         guard let details = try? Self.promptDetails(prompt.details) else { return nil }
         prompt.details = details
+        prompt.notice = prompt.notice.map { Printable.clean($0, limit: 600, showingBlanks: true) }
         let approver = configuration.approver
         let result = Mailbox<Data?>()
         Task.detached { result.put(await approver.promptForSecret(prompt)) }
-        return result.take(timeout: Self.approvalTimeout) ?? nil
+        let value = result.take(timeout: Self.approvalTimeout) ?? nil
+        // Whatever comes back from a prompt that said nothing would be
+        // stored, nothing is.
+        return prompt.notice == nil ? value : nil
     }
 
     /// Waits for the person to show they are there, from a plain thread.

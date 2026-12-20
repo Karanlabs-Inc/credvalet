@@ -92,6 +92,36 @@ final class WindowPictures: XCTestCase {
         center.denyShown()
         _ = await prompting.value
 
+        // A request the daemon will not grant, and says why: a client
+        // asked for a name that a record closed to agents has. Both
+        // panels can only be dismissed.
+        let closedName = "A record named vault/root-password already exists, and it is closed to agents. "
+            + "Nothing will be added. The requester is not told why: it gets the answer a no gets."
+        let refused = Task {
+            await center.decide(ApprovalRequest(
+                kind: .change, requester: requester, action: "add the record vault/root-password",
+                details: ["kind: API key", "no hosts: its secret can be handed to programs, not sent in requests",
+                          "the secret: a value sent by the requester"],
+                records: [try Ref("vault/root-password")], rememberable: false, duration: 0, notice: closedName))
+        }
+        await eventually("the request reaches the panel") { center.current != nil }
+        try await draw(
+            ApprovalRootView(center: center, options: store.options), size: Self.panel,
+            to: "approval-panel-closed-name", frameless: true, settle: Self.armed, in: folder)
+        center.denyShown()
+        _ = try await refused.value
+        let unstored = Task {
+            await center.promptForSecret(SecretPrompt(
+                requester: requester, ref: try Ref("vault/root-password"), field: "key",
+                details: ["kind: API key"], notice: closedName))
+        }
+        await eventually("the prompt reaches the panel") { center.current != nil }
+        try await draw(
+            ApprovalRootView(center: center, options: store.options), size: Self.panel,
+            to: "secret-prompt-closed-name", frameless: true, settle: Self.armed, in: folder)
+        center.denyShown()
+        _ = try await unstored.value
+
         // The main window, page by page.
         let records = MainNavigation()
         records.show(try Ref("myapp/stripe"))

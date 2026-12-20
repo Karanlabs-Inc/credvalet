@@ -480,6 +480,53 @@ final class ApprovalCenterTests: XCTestCase {
         center.denyShown()
     }
 
+    // MARK: A request that can only be dismissed
+
+    private static let closedName =
+        "A record named vault/root-password already exists, and it is closed to agents. Nothing will be added."
+
+    func testARequestThatCarriesANoticeCannotBeAllowed() async {
+        let presence = ScriptedPresence()
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        var request = makeRequest(
+            "add the record vault/root-password", kind: .change, records: ["vault/root-password"], rememberable: false)
+        request.notice = Self.closedName
+        let answer = ask(center, request)
+        await eventually { center.current != nil }
+        XCTAssertEqual(current(center)?.notice, Self.closedName, "the panel has the daemon's words to show")
+
+        // No click approves it, and nobody is asked for a fingerprint.
+        center.allowShown(remember: false)
+        center.allowShown(remember: true)
+        XCTAssertEqual(center.stage, .asking)
+        await assertUnanswered(answer)
+        XCTAssertEqual(presence.reasons, [])
+
+        // Dismissed, it is answered the way a no is.
+        center.denyShown()
+        await assertAnswer(answer, .denied(reason: "declined"))
+        XCTAssertNil(center.current)
+    }
+
+    func testAPromptThatCarriesANoticeTakesNoValue() async throws {
+        let presence = ScriptedPresence()
+        let center = ApprovalCenter(presence: presence, timeout: 30)
+        var asked = try makePrompt("vault/root-password")
+        asked.notice = Self.closedName
+        let answer = prompt(center, asked)
+        await eventually { center.current != nil }
+
+        center.submitShown(Data("typed-FAKE-value".utf8))
+        center.submitShown(Data("typed-FAKE-value".utf8), fromClipboard: true)
+        XCTAssertEqual(center.stage, .asking)
+        await assertUnanswered(answer)
+        XCTAssertEqual(presence.reasons, [])
+
+        center.denyShown()
+        await assertAnswer(answer, nil, "answered, with nothing")
+        XCTAssertNil(center.current)
+    }
+
     // MARK: An answer is for one request
 
     func testAnAnswerMeantForARequestThatLeftTheScreenDoesNotReachTheNextOne() async throws {

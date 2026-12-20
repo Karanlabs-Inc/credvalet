@@ -97,6 +97,49 @@ final class AppApproverTests: XCTestCase {
         XCTAssertTrue(vault.owner.records().isEmpty)
     }
 
+    func testANameThatIsClosedToAgentsIsShownToBeDismissedAndTheClientHearsANo() async throws {
+        let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
+        let log = Lines()
+        let vault = try TestVault(approver: AppApprover(center: center, log: { log.add($0) }))
+        defer { vault.stop() }
+        // The person's own record, added in the app.
+        let closed = try Ref("vault/root-password")
+        try vault.add(closed.path, kind: .login, level: .offLimits)
+        let before = try vault.owner.record(closed)
+
+        // A client asks for that name. It is not told the name is taken:
+        // the person is, in the panel.
+        let adding = inBackground {
+            try vault.call(Add(
+                record: RecordDraft(ref: closed), secrets: [SecretInput(value: Data(TestVault.madeUpSecret("ffff").utf8))]))
+        }
+        await eventually("the request reaches the panel") { center.current != nil }
+        let request = try XCTUnwrap(decision(center))
+        XCTAssertEqual(request.action, "add the record vault/root-password")
+        let notice = try XCTUnwrap(request.notice)
+        XCTAssertTrue(notice.contains("vault/root-password") && notice.contains("closed to agents"), notice)
+
+        // There is nothing to allow.
+        center.allowShown(remember: false)
+        try? await Task.sleep(for: .milliseconds(60))
+        XCTAssertNotNil(center.current, "a click on allow, if one could be made, does not answer it")
+
+        center.denyShown()
+        do {
+            _ = try await adding.value
+            XCTFail("nothing can be added under a name that is taken")
+        } catch let error as CredValetError {
+            // Word for word what a no gets.
+            XCTAssertEqual(error.code, .denied)
+            XCTAssertEqual(error.message, "not approved: declined")
+        }
+        XCTAssertEqual(try vault.owner.record(closed), before)
+        // And the app's log reads as it does for a no.
+        XCTAssertEqual(log.all.count, 2, "\(log.all)")
+        XCTAssertTrue(log.all[1].hasPrefix("approval answered: denied, declined (change by "), log.all[1])
+        XCTAssertFalse(log.all.contains { $0.contains("closed to agents") }, "\(log.all)")
+    }
+
     func testAClickWithoutAPassedPresenceCheckChangesNothing() async throws {
         let center = ApprovalCenter(presence: FixedPresence(present: false), timeout: 30)
         let vault = try TestVault(approver: AppApprover(center: center))
