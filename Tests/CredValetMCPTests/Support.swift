@@ -73,14 +73,16 @@ final class DaemonHarness {
     let approver = ScriptedApprover()
     let daemon: Daemon
 
-    init() throws {
+    /// - Parameter proxy: whether the daemon runs its proxy, which is how a
+    ///   command is given a placeholder instead of the secret.
+    init(proxy: Bool = false) throws {
         home = Self.unusedHome()
         try FileManager.default.createDirectory(
             at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         paths = CredValetPaths(home: home)
         daemon = try Daemon(configuration: DaemonConfiguration(
             paths: paths, keyProvider: FileKeyProvider(file: paths.keyFile), approver: approver,
-            trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: false))
+            trampolineExecutable: Self.trampoline, enableSSHAgent: false, enableProxy: proxy))
         try daemon.start()
     }
 
@@ -419,6 +421,15 @@ final class EchoServer: @unchecked Sendable {
     private let listener: Int32
     private let lock = NSLock()
     private var seen: [Received] = []
+    private var silent = false
+
+    /// Whether the answers leave out what was received. An answer that
+    /// holds the secret ends the approval the request was sent under, so
+    /// a test about approvals that last talks to a server that is quiet.
+    var isQuiet: Bool {
+        get { lock.withLock { silent } }
+        set { lock.withLock { silent = newValue } }
+    }
 
     var received: [Received] { lock.withLock { seen } }
     var origin: String { "http://127.0.0.1:\(port)" }
@@ -504,7 +515,12 @@ final class EchoServer: @unchecked Sendable {
 
         var payload: Data
         var type = "application/json"
-        if request.target.hasPrefix("/binary") {
+        if isQuiet {
+            payload = Data(#"{"ok": true}"#.utf8)
+            let answer = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+            try? Wire.writeAll(Data(answer.utf8) + payload, to: client)
+            return
+        } else if request.target.hasPrefix("/binary") {
             payload = Self.binary
             type = "application/octet-stream"
         } else if request.target.hasPrefix("/large") {
