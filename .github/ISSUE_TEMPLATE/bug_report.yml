@@ -1,0 +1,75 @@
+name: Bug report
+description: Report something that is not working as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not open a public issue for a security vulnerability.** Use [private vulnerability reporting](https://github.com/Karanlabs-Inc/credvalet/security/advisories/new) instead (see [SECURITY.md](https://github.com/Karanlabs-Inc/credvalet/blob/main/SECURITY.md)).
+
+        **Never paste real secrets, tokens, or private keys here.** Use made-up values.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: A short description of the problem and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, flags, or app steps that trigger the issue.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How credvalet was installed and run
+      options:
+        - Menu bar app (release build via install.sh / CredValet.app.zip)
+        - CLI + headless daemon (release build via install.sh / credvalet-cli.tar.gz)
+        - Built from source (swift build / install.sh --build)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: credvalet version
+      description: Output of `credvalet --version` or commit hash if built from source.
+      placeholder: "e.g. 0.2.0"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: macOS version and architecture
+      placeholder: "e.g. macOS 15.4, Apple silicon (arm64)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or logs
+      description: Redact any real hostnames or sensitive values before pasting.
+      render: shell
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before submitting
+      options:
+        - label: This is not a security vulnerability that could expose a secret.
+          required: true
+        - label: I removed any real secrets, tokens, or private keys from this report.
+          required: true

@@ -1,0 +1,31 @@
+name: Feature request
+description: Propose a change or discuss an approach before opening a pull request.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [docs/ROADMAP.md](https://github.com/Karanlabs-Inc/credvalet/blob/main/docs/ROADMAP.md) and [SECURITY.md](https://github.com/Karanlabs-Inc/credvalet/blob/main/SECURITY.md) first.
+        credvalet will not add any operation that returns the value of a stored secret to a client.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: How should this work? Note any security trade-offs or new permissions it would introduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways you considered solving this, if any.

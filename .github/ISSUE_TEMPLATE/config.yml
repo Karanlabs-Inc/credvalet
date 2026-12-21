@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Karanlabs-Inc/credvalet/security/advisories/new
+    about: Please do not open a public issue for anything that could expose a secret. Report it privately here (see SECURITY.md).
