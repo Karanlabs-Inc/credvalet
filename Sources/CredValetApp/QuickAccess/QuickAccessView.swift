@@ -39,6 +39,7 @@ enum QuickAccessDestination: Equatable {
     case newRecord
     case approvals
     case settings
+    case changelog
 }
 
 /// How much room the panel gives its list.
@@ -325,6 +326,7 @@ struct QuickAccessView: View {
             Button("Open \(Brand.displayName)") { onOpen(.main) }
             Button("New Record…") { onOpen(.newRecord) }
             Button("Settings…") { onOpen(.settings) }
+            Button("Release Notes…") { onOpen(.changelog) }
             Divider()
             Button("Quit \(Brand.displayName)") { AppController.shared.quit() }
         } label: {

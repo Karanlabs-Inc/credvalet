@@ -597,13 +597,20 @@ struct SettingsPage: View {
     @Environment(AppStore.self) private var store
     let hotkeys: HotkeyController
     let appearance: AppearanceController
+    var onShowChangelog: () -> Void = {}
     @State private var isRecording = false
     @State private var problem: String?
 
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: "Settings", subtitle: "Appearance, vault defaults, shortcut, and agent setup") {
-                EmptyView()
+                Button {
+                    onShowChangelog()
+                } label: {
+                    GlyphLabel("What’s New", .page)
+                }
+                .credValetButton(.secondary, size: .regular)
+                .help("View release notes for \(Brand.displayName) \(Brand.version)")
             }
 
             ScrollView {
@@ -775,6 +782,36 @@ struct SettingsPage: View {
                                 )
                                 Hairline()
                                 diagnosticRow("Version", "\(status.version) (pid \(status.processID))")
+                            }
+                        }
+                    }
+
+                    // About & release notes
+                    VStack(alignment: .leading, spacing: 0) {
+                        CredValetSectionHeader(title: "About")
+                        CredValetCard(padding: 14) {
+                            HStack(spacing: 12) {
+                                CredValetBrandMark(size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: "\(Brand.displayName) \(Brand.version)")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text("Local macOS vault for AI coding agents.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
+                                }
+                                Spacer(minLength: 10)
+                                Button("Release Notes…", action: onShowChangelog)
+                                    .credValetButton(.secondary, size: .compact)
+                                Button {
+                                    if let url = URL(string: Changelog.webURLString) {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                } label: {
+                                    GlyphLabel("Changelog", .openNewWindow, size: 13)
+                                }
+                                .credValetButton(.ghost, size: .compact)
+                                .help("Open the full changelog on the web")
                             }
                         }
                     }

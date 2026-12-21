@@ -147,9 +147,9 @@ for program in "$app/Contents/MacOS/$name" "$app/Contents/Helpers/$cli"; do
     keep_system_rpath_only "$program"
 done
 
-# The licenses go where the app goes: its own, and the ones of the icons
-# and logos that are drawn into it.
-cp LICENSE NOTICE "$app/Contents/Resources/"
+# The licenses and changelog go where the app goes: its own, and the
+# licenses of the icons and logos that are drawn into it.
+cp LICENSE NOTICE CHANGELOG.md "$app/Contents/Resources/"
 cp scripts/icons/iconoir/LICENSE "$app/Contents/Resources/Iconoir-LICENSE.txt"
 cp scripts/icons/services/simple-icons/LICENSE.md "$app/Contents/Resources/SimpleIcons-LICENSE.md"
 cp scripts/icons/services/lobe-icons/LICENSE "$app/Contents/Resources/LobeIcons-LICENSE.txt"

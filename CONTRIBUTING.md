@@ -133,8 +133,10 @@ you use. `./install.sh --help` lists the rest.
 ## Making a release
 
 The version is `Brand.version` in `Sources/CredValetCore/Brand.swift`.
-Raise it, commit, and push. Then, on a Mac that has the Developer ID of
-the team `install.sh` names:
+Raise it, add the matching `## [<version>] - YYYY-MM-DD` section to
+[CHANGELOG.md](CHANGELOG.md) (and keep `Sources/CredValetApp/Model/Changelog.swift`
+in step — `swift test` checks both), commit, and push. Then, on a Mac that
+has the Developer ID of the team `install.sh` names:
 
 ```sh
 SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=<name> scripts/release.sh --upload

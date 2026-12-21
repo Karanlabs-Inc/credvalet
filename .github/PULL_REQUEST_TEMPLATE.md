@@ -15,4 +15,5 @@
 - [ ] Any new allow, store, or change action goes through the presence check in the daemon, not only a view.
 - [ ] Tests use made-up secrets (and construct realistic token shapes at run time so secret scanners stay quiet).
 - [ ] `swift build` and `swift test` pass locally.
+- [ ] User-facing changes are noted under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) (when applicable).
 - [ ] Commits follow [Conventional Commits](https://www.conventionalcommits.org/).

@@ -99,6 +99,18 @@ elif [ -z "$identity" ]; then
     fail "set SIGN_IDENTITY to the Developer ID Application identity of team $team (security find-identity -v -p codesigning lists what this Mac has), or pass --adhoc to try the script without one."
 fi
 
+# Extracts the body of `## [<version>]` from CHANGELOG.md, stopping at the
+# next release heading or reference link block.
+changelog_section() {
+    [ -f CHANGELOG.md ] || return 0
+    awk -v ver="$1" '
+        $0 ~ "^## \\[" ver "\\]" { in_section = 1; next }
+        in_section && /^## \[/ { exit }
+        in_section && /^\[[^]]+\]: / { exit }
+        in_section { print }
+    ' CHANGELOG.md
+}
+
 if [ "$upload" = "yes" ]; then
     [ "$identity" != "-" ] || fail "--upload is for a release, and a release is signed with a Developer ID."
     [ -n "$profile" ] || fail "--upload is for a release, and a release is notarized: set NOTARY_PROFILE."
@@ -110,6 +122,8 @@ if [ "$upload" = "yes" ]; then
         fail "commit $commit is not on GitHub yet. Push it first."
     [ -z "$(git tag --list "v$version")" ] ||
         fail "there is a tag v$version already. Raise the version in Sources/CredValetCore/Brand.swift."
+    [ -n "$(changelog_section "$version")" ] ||
+        fail "CHANGELOG.md has no section for $version. Add ## [$version] before releasing."
 fi
 
 echo "Making $name $version for $archs"
@@ -175,7 +189,7 @@ ditto -c -k --keepParent "$app" "$out/$app_archive"
 
 folder="$work/$cli-cli"
 mkdir "$folder"
-cp "$programs/$cli" "$programs/$daemon" LICENSE NOTICE "$folder/"
+cp "$programs/$cli" "$programs/$daemon" LICENSE NOTICE CHANGELOG.md "$folder/"
 # Without this, tar adds a second file beside each file that has extended
 # attributes.
 COPYFILE_DISABLE=1 tar -czf "$out/$cli_archive" -C "$work" "$cli-cli"
@@ -206,8 +220,12 @@ elif [ -z "$profile" ]; then
 fi
 
 if [ "$upload" = "yes" ]; then
+    notes="$work/release-notes.md"
+    changelog_section "$version" > "$notes"
+    printf '\nFull changelog: https://karanlabs.com/credvalet/changelog/ · [CHANGELOG.md](https://github.com/%s/blob/v%s/CHANGELOG.md)\n' \
+        "$repository" "$version" >> "$notes"
     gh release create "v$version" "$out/$app_archive" "$out/$cli_archive" "$out/SHA256SUMS" \
-        --repo "$repository" --target "$commit" --title "$name $version" --draft --generate-notes
+        --repo "$repository" --target "$commit" --title "$name $version" --draft --notes-file "$notes"
     echo "This is a draft. Look at it on GitHub and publish it there:"
     echo "  gh release edit v$version --repo $repository --draft=false"
 fi

@@ -20,6 +20,9 @@ struct MainView: View {
         .tint(Theme.accent)
         .environment(store)
         .frame(minWidth: 880, minHeight: 540)
+        .sheet(isPresented: $navigation.isShowingChangelog) {
+            ChangelogSheet()
+        }
     }
 
     // MARK: Sidebar
@@ -174,7 +177,12 @@ struct MainView: View {
             case .approvals: ApprovalsPage()
             case .activity: ActivityPage()
             case .rules: RulesPage()
-            case .settings: SettingsPage(hotkeys: hotkeys, appearance: appearance)
+            case .settings:
+                SettingsPage(
+                    hotkeys: hotkeys,
+                    appearance: appearance,
+                    onShowChangelog: { navigation.isShowingChangelog = true }
+                )
             }
         }
     }
@@ -569,6 +577,8 @@ final class MainNavigation {
     var kinds: Set<RecordKind> = []
     /// True while the form for a new record is up.
     var isAdding = false
+    /// True while the release notes sheet is up.
+    var isShowingChangelog = false
 
     /// Goes to a record, whatever was being looked at.
     func show(_ ref: Ref) {

@@ -234,6 +234,9 @@ final class AppController {
             openMainWindow(section: .approvals)
         case .settings:
             openMainWindow(section: .settings)
+        case .changelog:
+            openMainWindow(section: .settings)
+            if store.phase == .running { navigation.isShowingChangelog = true }
         }
     }
 

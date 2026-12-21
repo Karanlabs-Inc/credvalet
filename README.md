@@ -4,7 +4,7 @@
 
 Keep your API keys, tokens, SSH keys, and server details in one encrypted vault on your Mac. Tell Claude Code, Codex, Gemini CLI, or OpenCode *"use the Stripe key for myapp"*, and credvalet does the authenticated work so the agent never reads the secret.
 
-[Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Roadmap](docs/ROADMAP.md)
+[Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 > **Status: early (v0.2, macOS).** Nobody outside the project has audited it yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
 
@@ -255,8 +255,8 @@ Every command supports `--help`, and most support `--json`.
 
 ## Documentation
 
-- **Illustrated guides (website):** [Docs Hub](https://karanlabs.com/credvalet/docs/) · [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records & 76 Services](https://karanlabs.com/credvalet/docs/records-and-services/) · [Agents & MCP](https://karanlabs.com/credvalet/docs/agents-and-mcp/) · [Running & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) · [SSH & Git](https://karanlabs.com/credvalet/docs/ssh-and-git/) · [Security & Rules](https://karanlabs.com/credvalet/docs/security-and-rules/) · [CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) · [FAQ](https://karanlabs.com/credvalet/docs/faq/)
-- **In this repository:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Illustrated guides (website):** [Docs Hub](https://karanlabs.com/credvalet/docs/) · [Changelog](https://karanlabs.com/credvalet/changelog/) · [Getting Started](https://karanlabs.com/credvalet/docs/getting-started/) · [macOS App](https://karanlabs.com/credvalet/docs/macos-app/) · [Records & 76 Services](https://karanlabs.com/credvalet/docs/records-and-services/) · [Agents & MCP](https://karanlabs.com/credvalet/docs/agents-and-mcp/) · [Running & `.env`](https://karanlabs.com/credvalet/docs/running-and-dotenv/) · [SSH & Git](https://karanlabs.com/credvalet/docs/ssh-and-git/) · [Security & Rules](https://karanlabs.com/credvalet/docs/security-and-rules/) · [CLI Reference](https://karanlabs.com/credvalet/docs/cli-reference/) · [FAQ](https://karanlabs.com/credvalet/docs/faq/)
+- **In this repository:** [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 

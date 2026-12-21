@@ -191,6 +191,12 @@ final class WindowPictures: XCTestCase {
         try await draw(
             AddRecordSheet { _ in }.environment(store),
             size: NSSize(width: 580, height: 660), to: "add-record", in: folder)
+        try await draw(
+            ChangelogSheet(),
+            size: NSSize(width: 620, height: 540), to: "changelog", in: folder)
+        try await draw(
+            ChangelogSheet(),
+            size: NSSize(width: 620, height: 540), to: "changelog-dark", appearance: .dark, in: folder)
 
         // Search and copy: under the menu bar, and in the panel the
         // shortcut opens.
