@@ -577,8 +577,16 @@ public struct ServerKeys: Sendable {
     /// (`Plan.addOnly`): it becomes a new record or nothing. Its record
     /// says which file the value was found in.
     ///
-    /// - Parameter project: the first part of the new refs.
-    public func plan(_ servers: [Server], project: String = "mcp", level: SecurityLevel? = nil) throws -> Plan {
+    /// - Parameters:
+    ///   - project: the first part of the new refs.
+    ///   - mode: how the servers will get their keys. A server that is
+    ///     handed its key needs a record that may be handed over, and a
+    ///     record of a service the catalog knows is not one unless that
+    ///     is asked for. It is asked for here, and so shown to the
+    ///     person who approves the records.
+    public func plan(
+        _ servers: [Server], project: String = "mcp", level: SecurityLevel? = nil, mode: RunMode = .environment
+    ) throws -> Plan {
         var items: [Add] = []
         var taken: [Ref: String] = [:]
         var vouchedFor = Set<Ref>()
@@ -589,6 +597,13 @@ public struct ServerKeys: Sendable {
         let own = movable.filter { servers[$0].projectFile == nil }
         for index in own + movable.filter({ servers[$0].projectFile != nil }) {
             let server = servers[index]
+            // A server that was moved before is started with records
+            // already. They hold keys that are not in its entry any more,
+            // so nothing here can say that a key added since is the same
+            // as one of them. It gets a record of its own: under the name
+            // of one of those it would be stored over that key, or not
+            // stored at all.
+            let bound = server.moved ? Self.boundRecords(of: server.entry) : []
             for variable in server.variables {
                 guard let value = server.values[variable] else { continue }
                 let definition = ServiceCatalog.definition(forEnvironmentName: variable)
@@ -596,11 +611,11 @@ public struct ServerKeys: Sendable {
                 if name.isEmpty { name = "server" }
                 // One key: the server's name says it all. Several: each
                 // gets the name of its service, or of its variable.
-                if server.variables.count > 1 { name += "-" + (definition?.id ?? Ref.slug(variable)) }
+                if server.variables.count + bound.count > 1 { name += "-" + (definition?.id ?? Ref.slug(variable)) }
 
                 var ref = try Ref("\(project)/\(name)")
                 var attempt = 1
-                while let other = taken[ref], other != value {
+                while bound.contains(ref) || taken[ref].map({ $0 != value }) ?? false {
                     attempt += 1
                     ref = try Ref("\(project)/\(name)-\(attempt == 2 ? server.agent.rawValue : "\(server.agent.rawValue)-\(attempt)")")
                 }
@@ -613,7 +628,8 @@ public struct ServerKeys: Sendable {
                     }
                     let draft = RecordDraft(
                         ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey), service: definition?.id,
-                        tags: ["mcp"], envName: variable, level: level, notes: notes)
+                        tags: ["mcp"], envName: variable, level: level,
+                        allowEnvironment: mode == .environment ? true : nil, notes: notes)
                     items.append(Add(record: draft, secrets: [SecretInput(value: Data(value.utf8))]))
                 }
                 bindings[index, default: []].append(Binding(variable: variable, ref: ref))
@@ -628,6 +644,40 @@ public struct ServerKeys: Sendable {
         // The servers are changed in the order they were listed in.
         let moves = movable.map { Move(server: servers[$0], bindings: bindings[$0] ?? []) }
         return Plan(items: items, moves: moves, addOnly: fromProject.filter { !vouchedFor.contains($0) })
+    }
+
+    /// The records a server that is started through credvalet is given:
+    /// what `-e NAME=ref` and `--with ref` name in its arguments, up to
+    /// the `--` its own command begins after, and what a variable of its
+    /// `env` names that is written as a reference, which `credvalet run`
+    /// reads as a binding too.
+    static func boundRecords(of entry: JSON) -> Set<Ref> {
+        let arguments = entry["args"]?.array?.compactMap(\.string) ?? []
+        var refs = Set<Ref>()
+        for member in entry["env"]?.members ?? [] {
+            guard let value = member.value.string, SecretPointer.looksLikeReference(value) else { continue }
+            if let ref = try? SecretPointer(value).ref { refs.insert(ref) }
+        }
+        var index = 0
+        while index < arguments.count, arguments[index] != "--" {
+            let argument = arguments[index]
+            index += 1
+            var pointer: String?
+            if argument == "-e" || argument == "--env" || argument == "--with" {
+                guard index < arguments.count else { break }
+                pointer = arguments[index]
+                index += 1
+            } else if let equals = argument.firstIndex(of: "="), ["--env", "--with"].contains(String(argument[..<equals])) {
+                pointer = String(argument[argument.index(after: equals)...])
+            }
+            guard var text = pointer else { continue }
+            // `NAME=ref` for a variable, the reference alone for `--with`.
+            if argument.hasPrefix("-e") || argument.hasPrefix("--env"), let equals = text.firstIndex(of: "=") {
+                text = String(text[text.index(after: equals)...])
+            }
+            if let ref = try? SecretPointer(text).ref { refs.insert(ref) }
+        }
+        return refs
     }
 
     /// The entry of a server once its keys are in the vault: started

@@ -615,9 +615,48 @@ final class ServerKeysTests: XCTestCase {
         let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["hub"])
         // Not started through credvalet twice, and by the command it had.
         XCTAssertEqual(entry["command"]?.string, wrapper)
+        // The new key has a record of its own. `mcp/hub` holds the key
+        // that was moved before, and is not this one's to share.
         XCTAssertEqual(strings(entry["args"]), wrapped(
-            ["GITHUB_TOKEN=credvalet://mcp/hub", "HUB_API_KEY=credvalet://mcp/hub"], ["hub-mcp", "--", "--stdio"]))
+            ["GITHUB_TOKEN=credvalet://mcp/hub", "HUB_API_KEY=credvalet://mcp/hub-hub-api-key"], ["hub-mcp", "--", "--stdio"]))
         XCTAssertNil(entry["env"])
+    }
+
+    /// A key that is added to a server moved before is never planned
+    /// under the name of a record the server is started with: that record
+    /// holds another key, which the new one would be stored over.
+    func testAKeyAddedToAMovedServerGetsARecordOfItsOwn() throws {
+        func plan(_ bindings: [String], adding variables: [String: String]) throws -> ServerKeys.Plan {
+            try machine.write(["mcpServers": ["hub": [
+                "command": .string(wrapper),
+                "args": .array(wrapped(bindings, ["hub-mcp"]).map(JSON.string)),
+                "env": .object(variables.sorted { $0.key < $1.key }.map { JSON.Member($0.key, .string($0.value)) }),
+            ]]], to: machine.geminiFile)
+            let keys = machine.keys()
+            return try keys.plan(keys.find().servers)
+        }
+
+        let one = try plan(["GITHUB_TOKEN=credvalet://mcp/hub"], adding: ["HUB_API_KEY": Keys.other])
+        XCTAssertEqual(one.items.map(\.record.ref.path), ["mcp/hub-hub-api-key"])
+        XCTAssertEqual(one.moves.flatMap(\.bindings).map(\.ref.path), ["mcp/hub-hub-api-key"])
+
+        // A service the catalog knows names the record, as it does for a
+        // server found with several keys.
+        let known = try plan(["HUB_API_KEY=credvalet://mcp/hub"], adding: ["GITHUB_TOKEN": Keys.gitHub])
+        XCTAssertEqual(known.items.map(\.record.ref.path), ["mcp/hub-github"])
+
+        // The name the new key would get is one the server has already.
+        let taken = try plan(
+            ["GITHUB_TOKEN=credvalet://mcp/hub", "OTHER=credvalet://mcp/hub-hub-api-key#key"], adding: ["HUB_API_KEY": Keys.other])
+        XCTAssertEqual(taken.items.map(\.record.ref.path), ["mcp/hub-hub-api-key-gemini"])
+        XCTAssertEqual(
+            ServerKeys.boundRecords(of: [
+                "args": ["run", "--mode", "environment", "-e", "A=credvalet://mcp/a", "--env=B=mcp/b#token", "--with", "mcp/c", "--", "x", "-e", "D=mcp/d"],
+                // `credvalet run` reads a variable that is written as a
+                // reference as a binding too.
+                "env": ["E": "credvalet://mcp/e", "PLAIN": "mcp/not-a-reference"],
+            ]).map(\.path).sorted(),
+            ["mcp/a", "mcp/b", "mcp/c", "mcp/e"])
     }
 
     // MARK: - When it goes wrong
@@ -1147,7 +1186,7 @@ final class ServerKeysTests: XCTestCase {
         XCTAssertEqual(keys.rewrite(try onlyMove(keys)).status, .changed)
         let entry = try XCTUnwrap(try machine.json(machine.geminiFile)["mcpServers"]?["hub"])
         XCTAssertEqual(strings(entry["args"]), wrapped(
-            ["GITHUB_TOKEN=credvalet://mcp/hub", "HUB_API_KEY=credvalet://mcp/hub"], ["hub-mcp"]))
+            ["GITHUB_TOKEN=credvalet://mcp/hub", "HUB_API_KEY=credvalet://mcp/hub-hub-api-key"], ["hub-mcp"]))
         XCTAssertEqual(entry["env"], ["HUB_REGION_KEY": "credvalet://mcp/hub-region"])
     }
 

@@ -355,7 +355,7 @@ struct ServerKeysCommand: ParsableCommand {
             let keys = ServerKeys(environment: environment, directory: directory)
             let chosen = agents.isEmpty ? ServerKeys.agents : agents
             let listing = keys.find(agents: chosen)
-            let plan = try keys.plan(listing.servers, project: Ref.slug(project), level: level)
+            let plan = try keys.plan(listing.servers, project: Ref.slug(project), level: level, mode: mode)
 
             guard !listing.servers.isEmpty else {
                 print("No MCP server of \(Self.list(chosen.map(\.displayName))) keeps a key in plain text.")
@@ -417,6 +417,9 @@ struct ServerKeysCommand: ParsableCommand {
                 asked to allow its key, once for each session of the agent. If the agent gives up \
                 waiting, allow it and connect the server again, or set the record's level: \
                 \(Brand.cli) edit <ref> --level open
+                At that level nobody is asked again: any agent on this Mac can then have the key \
+                handed to a command of its choosing, and read it there. Do it for keys you would \
+                give them all.
                 """)
             let copies = keys.agentBackups()
             if !copies.isEmpty, plan.moves.contains(where: { $0.server.agent == .claude }) {
