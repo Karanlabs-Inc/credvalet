@@ -597,6 +597,7 @@ struct SettingsPage: View {
     @Environment(AppStore.self) private var store
     let hotkeys: HotkeyController
     let appearance: AppearanceController
+    var updates: UpdateModel?
     var onShowChangelog: () -> Void = {}
     @State private var isRecording = false
     @State private var problem: String?
@@ -784,6 +785,10 @@ struct SettingsPage: View {
                                 diagnosticRow("Version", "\(status.version) (pid \(status.processID))")
                             }
                         }
+                    }
+
+                    if let updates {
+                        UpdateSettingsSection(updates: updates)
                     }
 
                     // About & release notes

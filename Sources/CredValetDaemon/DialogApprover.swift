@@ -105,6 +105,10 @@ struct SystemDialogs: DialogPresenter {
     /// question whose answer goes nowhere.
     static let longestStay: TimeInterval = Daemon.approvalTimeout + 30
 
+    /// How long the dialogs this one shows stay up. Longer only for one
+    /// that asks about no request: see `DialogApprover.tell`.
+    var stay: TimeInterval = SystemDialogs.longestStay
+
     func show(_ dialog: Dialog, unless withdrawal: DialogWithdrawal) -> DialogAnswer {
         guard !dialog.buttons.isEmpty, dialog.buttons.count <= 3 else {
             return .failed("a dialog has one to three buttons")
@@ -126,7 +130,7 @@ struct SystemDialogs: DialogPresenter {
 
         var error: Int32 = 0
         guard let alert = CFUserNotificationCreate(
-            kCFAllocatorDefault, Self.longestStay, flags, &error, entries as CFDictionary), error == 0
+            kCFAllocatorDefault, stay, flags, &error, entries as CFDictionary), error == 0
         else {
             return .failed("the system showed no dialog (error \(error)). There may be no screen to show one on")
         }
@@ -136,9 +140,9 @@ struct SystemDialogs: DialogPresenter {
         defer { withdrawal.nothingShown() }
 
         var response: CFOptionFlags = 0
-        // The dialog leaves by itself after `longestStay`. The wait is a
-        // little longer, so that it ends with an answer either way.
-        let status = CFUserNotificationReceiveResponse(alert, Self.longestStay + 10, &response)
+        // The dialog leaves by itself after `stay`. The wait is a little
+        // longer, so that it ends with an answer either way.
+        let status = CFUserNotificationReceiveResponse(alert, stay + 10, &response)
         guard status == 0 else {
             CFUserNotificationCancel(alert)
             return .closed
@@ -261,6 +265,30 @@ public final class DialogApprover: Approver, @unchecked Sendable {
 
     static let keyPromptGoOn = "Continue"
     static let keyPromptStop = "Do Not Start"
+
+    /// Tells the person something in a dialog, and waits on the calling
+    /// thread until they have answered it or it has gone.
+    ///
+    /// For what a daemon in the background has to say that is no
+    /// question about a request, such as that there is a newer release.
+    /// Nothing is decided by the answer, so the dialog may stay up for
+    /// long. It is taken down with the others by `takeDownAll`.
+    ///
+    /// - Parameters:
+    ///   - buttons: One to three of them. The first is the one the Return
+    ///     key presses.
+    ///   - stay: How long it stays up if nobody answers, in seconds.
+    /// - Returns: the index of the button that was pressed, or nil if the
+    ///   dialog went away without one.
+    /// - Throws: `CredValetError.unavailable` if it could not be shown.
+    public static func tell(title: String, text: String, buttons: [String], stay: TimeInterval) throws -> Int? {
+        let dialog = Dialog(title: title, text: text, buttons: buttons)
+        switch SystemDialogs(stay: stay).show(dialog, unless: DialogWithdrawal()) {
+        case .button(let index, _): return index
+        case .closed: return nil
+        case .failed(let reason): throw CredValetError.unavailable(reason)
+        }
+    }
 
     /// Takes down the dialogs of this process that are still on screen.
     /// A program that hosts a daemon with this approver calls it when it

@@ -1,6 +1,7 @@
 import AppKit
 import CredValetCore
 import CredValetDaemon
+import CredValetUpdate
 import Observation
 import SwiftUI
 
@@ -17,6 +18,8 @@ final class AppController {
     let hotkeys = HotkeyController()
     let appearance = AppearanceController()
     let navigation = MainNavigation()
+    /// What is known about newer releases, and the update itself.
+    let updates: UpdateModel
 
     private let presence: any PresenceChecker
     private var daemon: Daemon?
@@ -35,7 +38,10 @@ final class AppController {
         store = AppStore(options: options)
         presence = DaemonHost.presence(for: options)
         approvals = ApprovalCenter(presence: presence)
+        updates = UpdateModel()
         appearance.onChange = { [weak self] _ in self?.applyAppearance() }
+        updates.confirm = { [weak self] version in self?.confirmUpdate(to: version) ?? false }
+        updates.restart = { [weak self] in self?.quit() }
     }
 
     // MARK: Life cycle
@@ -114,6 +120,10 @@ final class AppController {
             self.daemon = daemon
             store.attach(daemon)
             hotkeys.activate()
+            finishUpdate()
+            // An app that was started with a development switch asks
+            // GitHub nothing by itself. The button in Settings still does.
+            if !options.isDevelopment { updates.start() }
             // A vault with nothing in it is a first start. With no Dock
             // icon and no window, the app would seem not to have opened.
             if store.records.isEmpty { openMainWindow() }
@@ -124,6 +134,38 @@ final class AppController {
             store.fail(message)
             showFailure(message, home: home)
         }
+    }
+
+    // MARK: Updates
+
+    /// Asks before the app restarts for an update. Agents may be in the
+    /// middle of something, and only the person knows whether this is a
+    /// good moment.
+    ///
+    /// - Returns: false if the update is not to be installed now.
+    private func confirmUpdate(to version: ReleaseVersion) -> Bool {
+        guard stopping == nil else { return false }
+        let words = UpdateNoticeText.confirmation(version, current: updates.current)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = words.title
+        alert.informativeText = words.text
+        alert.addButton(withTitle: UpdateNoticeText.confirm)
+        alert.addButton(withTitle: UpdateNoticeText.notNow)
+        alert.window.appearance = appearance.setting.nsAppearance
+        // An app without a Dock icon is not activated by the system.
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// What is left to do after an update, by the app that was started
+    /// in the place of the old one: the old one is removed, and the
+    /// person is shown what changed.
+    private func finishUpdate() {
+        if case .itself(let bundle) = updates.method { AppInstall.removePrevious(of: bundle) }
+        guard let before = UpdateModel.takeUpdatedFrom() else { return }
+        open(.changelog)
+        store.say(.done, "Updated \(Brand.displayName) from \(before) to \(Brand.version).")
     }
 
     /// Stops serving. The app may quit when this returns.
@@ -145,6 +187,7 @@ final class AppController {
             Clipboard.clearCopiedSecret()
             approvals.shutDown()
             hotkeys.deactivate()
+            updates.stop()
             store.detach()
             if let daemon {
                 self.daemon = nil
@@ -213,6 +256,8 @@ final class AppController {
         }
         if let section { navigation.section = section }
         if let record { navigation.show(record) }
+        // The command line tool may have looked since.
+        updates.refresh()
 
         let window = mainWindow ?? makeMainWindow()
         mainWindow = window
@@ -237,6 +282,9 @@ final class AppController {
         case .changelog:
             openMainWindow(section: .settings)
             if store.phase == .running { navigation.isShowingChangelog = true }
+        case .updates:
+            openMainWindow(section: .settings)
+            Task { await updates.checkNow() }
         }
     }
 
@@ -265,7 +313,8 @@ final class AppController {
 
     private func makeMainWindow() -> NSWindow {
         let host = NSHostingController(
-            rootView: MainView(store: store, navigation: navigation, hotkeys: hotkeys, appearance: appearance))
+            rootView: MainView(
+                store: store, navigation: navigation, hotkeys: hotkeys, appearance: appearance, updates: updates))
 
         let size = NSSize(width: 1080, height: 700)
         let window = MainWindow(

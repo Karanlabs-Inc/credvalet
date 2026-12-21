@@ -40,6 +40,8 @@ enum QuickAccessDestination: Equatable {
     case approvals
     case settings
     case changelog
+    /// Settings, with GitHub asked for the newest release on the way.
+    case updates
 }
 
 /// How much room the panel gives its list.
@@ -78,6 +80,8 @@ struct QuickAccessView: View {
     let store: AppStore
     @Bindable var model: QuickAccessModel
     var style: QuickAccessStyle = .menuBar
+    /// What is known about newer releases. Nil where nobody looks for one.
+    var updates: UpdateModel?
     /// Closes the window this view is in.
     var onClose: () -> Void
     /// Opens the main window at a place.
@@ -91,6 +95,7 @@ struct QuickAccessView: View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: store.options)
             OutsideChangeBanner(store: store, isCompact: true)
+            UpdateBanner(updates: updates, isCompact: true)
             searchField
             PanelDivider()
             if !store.grants.isEmpty {
@@ -117,6 +122,8 @@ struct QuickAccessView: View {
 
     private func begin() {
         model.opened()
+        // The command line tool may have looked since.
+        updates?.refresh()
         searchFocused = true
     }
 
@@ -327,6 +334,9 @@ struct QuickAccessView: View {
             Button("New Record…") { onOpen(.newRecord) }
             Button("Settings…") { onOpen(.settings) }
             Button("Release Notes…") { onOpen(.changelog) }
+            if updates != nil {
+                Button("Check for Updates…") { onOpen(.updates) }
+            }
             Divider()
             Button("Quit \(Brand.displayName)") { AppController.shared.quit() }
         } label: {
@@ -523,7 +533,7 @@ struct MenuBarContent: View {
             switch controller.store.phase {
             case .running:
                 QuickAccessView(
-                    store: controller.store, model: model, style: .menuBar,
+                    store: controller.store, model: model, style: .menuBar, updates: controller.updates,
                     onClose: { window?.close() },
                     onOpen: { destination in
                         window?.close()
@@ -582,6 +592,7 @@ struct MenuBarContent: View {
 struct MenuBarLabel: View {
     let store: AppStore
     let approvals: ApprovalCenter
+    var updates: UpdateModel?
 
     var body: some View {
         // The warning is part of the icon, so it is on screen for as long
@@ -607,6 +618,12 @@ struct MenuBarLabel: View {
         } else if store.flash?.kind == .done {
             Image(nsImage: MenuBarIcon.done)
                 .accessibilityLabel(Brand.displayName)
+        } else if let updates, updates.showsNotice, let available = updates.available {
+            // There is a newer release. Nothing comes up by itself for
+            // that: the dot is there until the notice in the windows is
+            // put away, or the update is installed.
+            Image(nsImage: MenuBarIcon.update)
+                .accessibilityLabel(UpdateNoticeText.menuBarLabel(available))
         } else {
             Image(nsImage: MenuBarIcon.key)
                 .accessibilityLabel(Brand.displayName)
@@ -627,16 +644,18 @@ enum MenuBarIcon {
     static let warning = Icon.warningTriangle.template(size: side, line: 1.5)
     /// The key with a dot at its upper right.
     static let waiting = dotted(.key)
+    /// The key with a dot at its lower right: there is a newer release.
+    static let update = dotted(.key, low: true)
 
-    /// An icon with a dot at its upper right.
-    static func dotted(_ icon: Icon) -> NSImage {
+    /// An icon with a dot at its upper right, or at its lower right.
+    static func dotted(_ icon: Icon, low: Bool = false) -> NSImage {
         let base = icon.template(size: side, line: 1.5)
         let dot: CGFloat = 6
         // Room for the dot beside the icon, so that it does not cover it.
         let size = NSSize(width: base.size.width + dot * 0.75, height: base.size.height)
         let image = NSImage(size: size, flipped: false) { bounds in
             base.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
-            let spot = NSRect(x: bounds.maxX - dot, y: bounds.maxY - dot, width: dot, height: dot)
+            let spot = NSRect(x: bounds.maxX - dot, y: low ? bounds.minY : bounds.maxY - dot, width: dot, height: dot)
             // A gap around the dot keeps it apart from the icon.
             NSGraphicsContext.current?.compositingOperation = .destinationOut
             NSBezierPath(ovalIn: spot.insetBy(dx: -1.5, dy: -1.5)).fill()
@@ -713,6 +732,7 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
     private func makePanel() -> FloatingPanel {
         let made = Self.makePanel(
             store: controller.store, model: model, appearance: controller.appearance.setting.nsAppearance,
+            updates: controller.updates,
             onClose: { [weak self] in self?.close() },
             onOpen: { [weak self] destination in
                 self?.close()
@@ -725,10 +745,11 @@ final class QuickAccessPanelController: NSObject, NSWindowDelegate {
 
     /// The palette's window, and what fills it.
     static func makePanel(
-        store: AppStore, model: QuickAccessModel, appearance: NSAppearance?,
+        store: AppStore, model: QuickAccessModel, appearance: NSAppearance?, updates: UpdateModel? = nil,
         onClose: @escaping () -> Void, onOpen: @escaping (QuickAccessDestination) -> Void
     ) -> (panel: FloatingPanel, host: NSHostingController<QuickAccessView>) {
-        let view = QuickAccessView(store: store, model: model, style: .palette, onClose: onClose, onOpen: onOpen)
+        let view = QuickAccessView(
+            store: store, model: model, style: .palette, updates: updates, onClose: onClose, onOpen: onOpen)
         let host = NSHostingController(rootView: view)
         host.safeAreaRegions = []
         host.sizingOptions = []

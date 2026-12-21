@@ -91,6 +91,11 @@ installer() {
 team="$(installer team)"
 repository="$(installer repository)"
 [ -n "$team" ] && [ -n "$repository" ] || fail "could not read the team and the repository from install.sh"
+# The programs update themselves from the same place, and take only what
+# the same team signed. A release whose two halves disagree would install
+# and then refuse every update, or look for them where there are none.
+[ "$team" = "$(brand releaseTeam)" ] && [ "$repository" = "$(brand repository)" ] ||
+    fail "install.sh names team $team and $repository. Brand.swift names $(brand releaseTeam) and $(brand repository)."
 
 if [ "$adhoc" = "yes" ]; then
     [ -z "$identity" ] || fail "--adhoc signs without an identity. Leave SIGN_IDENTITY out, or leave --adhoc out."

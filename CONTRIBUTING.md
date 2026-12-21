@@ -153,6 +153,23 @@ Without `--upload` nothing is uploaded. `--adhoc` tries the script without
 an identity. The head of the script says the rest, with how the profile
 for notarizing is made, once.
 
+Installed copies find a published release within a day and offer it. To
+see that an older release takes the new one before anybody else does, run
+the update against the files in `dist/` from a copy of the previous
+release, installed under a prefix of its own:
+
+```sh
+credvalet update --from dist
+```
+
+It makes every check it makes on a download from GitHub, the signature
+included, so it takes only files signed with the Developer ID. The same
+checks run as a test on those files:
+
+```sh
+CREDVALET_RELEASE_FILES="$PWD/dist" swift test --filter testAPublishedReleaseIsTaken
+```
+
 ## Where things are
 
 | Path | What |
@@ -162,6 +179,7 @@ for notarizing is made, once.
 | `Sources/CredValetSSH` | ssh-agent protocol and OpenSSH keys. |
 | `Sources/CredValetProxy` | The intercepting proxy. |
 | `Sources/CredValetMCP` | MCP server, agent setup, paste guard. |
+| `Sources/CredValetUpdate` | The look for a newer release, and the update. |
 | `Sources/credvalet`, `Sources/credvaletd` | The command line tool and the headless daemon. |
 | `Sources/CredValetApp` | The menu bar app. |
 

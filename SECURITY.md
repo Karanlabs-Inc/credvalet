@@ -341,6 +341,109 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   gone, and nothing notices. The secrets in the file stay encrypted to a
   key the program does not have.
 
+**Updates**
+
+- To know about a newer release, the app, `credvalet` and the daemon in
+  the background ask GitHub once a day, between them: one request to
+  `github.com/Karanlabs-Inc/credvalet/releases/latest`, whose
+  `User-Agent` names the program and its version. GitHub learns what it
+  learns from any visit: your address, the time, and that version.
+  Nothing about the vault, its records or the machine is sent. The
+  switch is in Settings and `credvalet update --auto-check off`. With it
+  off, nothing is asked until you ask. An app or a daemon whose key is in
+  a file (`--insecure-file-key`) does not ask by itself either, and a
+  daemon asks only where it runs in the background and answers in
+  dialogs.
+- What is taken from GitHub's answer is a version: three numbers, read
+  out of the address it sends on to. It decides that you are told, and
+  nothing else.
+- What is known is kept in `update.json` next to the vault. Any program
+  running as you can write that file. It can make the notice come up
+  for a release that does not exist, keep it away for one that does, or
+  switch the daily look off. It cannot make anything be installed: an
+  update asks GitHub itself, and what it takes is decided by the
+  signature. If you rely on being told, look yourself now and then:
+  `credvalet update --check`.
+- An update installs what `install.sh` would, after the same two checks
+  and two more. The archive has to match the release's list of
+  checksums, which shows that it arrived whole and nothing more. Each
+  program in it has to be signed with this project's Developer ID and
+  built with the hardened runtime, which is what stands between you and
+  a file that somebody swapped. Then the program has to say the version
+  that was asked for, and that version has to be newer than the one that
+  runs: an update never goes back to an older release, signed or not.
+  It does not ask whether a release is notarized.
+- The archive is unpacked before any signature can be read: the
+  signature is on the programs inside it. Until then it is handled as
+  one that anybody could have made. Its names are read first, and it is
+  unpacked only if every one of them lies in the one folder a release
+  holds. `tar` unpacks it, the zip as well: it refuses a name that leads
+  out of the folder and a file that would be written through a link.
+  What lies there afterwards has to be plain files and folders, with no
+  link of either kind among them. Tried on 2026-12-21 with archives made
+  for it: a name with `..` in it, a name that starts at the root, a file
+  beside the release, a link, a file written through a link, and one
+  file under two names were all refused, and nothing was written outside
+  the folder.
+- What that does not close: `tar` has read the archive by the time
+  anything is refused. A fault in the code that reads archives could be
+  reached by whoever can put files into a release, without the Developer
+  ID. A list of checksums signed with a key the programs carry would
+  close it, and there is none yet. `install.sh` unpacks in the same
+  order, the app with `ditto`. Given the same archives on the same day,
+  `ditto` kept a name with `..` and a name from the root inside its
+  folder, and stopped at the file that went through a link.
+- So whoever can publish a release in this repository cannot make your
+  copy install something: they would need the Developer ID as well.
+  Whoever has both can, and you would be told of their release as of any
+  other. Nothing is installed without your click or your command.
+- A copy that this project did not sign does not replace itself: a build
+  of your own, from `./install.sh --build` or `swift build`. The release
+  would be a different program to the keychain, which would then ask for
+  your login password. Such a copy is told how to update from its source
+  instead.
+- The app replaces itself only in a folder you can write, and only an
+  app that your account installed. One that an administrator installed is
+  left alone, and the notice names the line that updates it. For
+  `credvalet` and `credvaletd` in a folder that is not yours, `credvalet
+  update` runs `sudo` to copy the two programs in and to rename them, and
+  `sudo` asks for the password on your terminal. What the administrator
+  copies is a file that was opened as you and handed over open. It is
+  given no name outside that folder, so a link that a program of yours
+  puts in the way cannot make it read a file that is not yours to read.
+- Between the check of what was downloaded and its use, a program
+  running as you can swap it: the folder it is unpacked in is yours. So
+  what is checked last is the copy that is about to take the old one's
+  place: its signature, the hardened runtime, and that it says the
+  version that was downloaded, which keeps out an older release that
+  carries the same signature. For `credvalet` and `credvaletd` in a
+  folder of an administrator's, that copy is one no program of yours can
+  change, and neither is renamed before both have passed. The app is
+  checked where it has arrived, and the old one is put back if it fails.
+- In a folder you can write, the same program can replace what is
+  installed at any other time, with or without an update. For a program
+  that this project did not sign, the keychain then asks for your login
+  password before it gives up the master key, as after a rebuild. For an
+  older release of this project it is not expected to ask: the keychain
+  tells programs apart by their signature, and every release carries the
+  same one. That has not been measured. An install in a folder that only
+  an administrator writes, such as `/usr/local/bin`, does not have this
+  opening.
+- Releases 0.1.0 and 0.2.0 ask nothing and are told nothing. Whoever runs
+  one hears of a newer release only from outside.
+- Tried on 2026-12-21, on one Mac with macOS 27.2: a copy of this code
+  that called itself 0.1.9, signed on that Mac with the project's
+  Developer ID and not notarized, was put in a folder of its own, once
+  as the two programs and once as the app. `credvalet update` took
+  release 0.2.0 from GitHub and put it in their place both times, and
+  what stood there afterwards was the published release, by its
+  signature and to Gatekeeper. The same copy signed ad hoc was told how
+  to update a build, and downloaded nothing. Not tried: the button in
+  the app and the restart after it, the dialog of the daemon in the
+  background, `sudo` for a folder of an administrator's, a background
+  service that is set up again, and what the keychain asks when the
+  release that arrives opens the vault of the one before it.
+
 **Commands started by the daemon**
 
 - `credvalet run` starts the command from the daemon, not from the program that

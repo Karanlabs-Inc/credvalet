@@ -208,6 +208,20 @@ enum Changelog {
 
     /// Fallback copy of the released entries in `CHANGELOG.md` for non-bundled runs.
     static let bundledMarkdown = """
+    ## [0.2.1] - 2026-12-21
+
+    CredValet now says when there is a newer release, and installs it when you tell it to. To know about one it asks GitHub once a day for the number of the latest release: **Added** says what that request carries and where the switch is.
+
+    ### Added
+
+    - CredValet says when there is a newer release. The app shows a band at the top of its windows and a dot on its menu bar item, a command you type at a terminal says it in one line, `credvalet status` has a row for it, and the daemon in the background says it once in a dialog. What an agent reads from a command is not changed.
+    - **Update Now** in the app downloads the release, checks it, puts it in the place of the app and restarts. Settings → Software Update has the same button and **Check Now**. After the restart the app shows what changed.
+    - `credvalet update` replaces `credvalet` and `credvaletd` where they are and starts the background daemon again. `credvalet update --check` only looks.
+    - An update is installed only if it is signed with this project's Developer ID, built with the hardened runtime, and newer than what is installed. A copy built from source does not replace itself and is told how to update instead.
+    - To know about a release, CredValet asks GitHub once a day for the number of the latest one. The request names the program and its version, and nothing about you or your vault. The switch is in Settings and `credvalet update --auto-check off`.
+    - Releases 0.1.0 and 0.2.0 do not look for a newer one. Update those once with the install line in the README.
+    - In-app Release Notes viewer in Settings and the menu bar menu, backed by `CHANGELOG.md`.
+
     ## [0.2.0] - 2026-12-21
 
     A security release. One default changes, so read **Changed** before you update.

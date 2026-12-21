@@ -1,6 +1,7 @@
 import Foundation
 import CredValetCore
 import CredValetDaemon
+import CredValetUpdate
 
 // Must come first: when the daemon starts a command for `credvalet run`, it
 // re-executes this program, and that copy becomes the command right here.
@@ -155,6 +156,40 @@ do {
     }
     let daemon = try Daemon(configuration: configuration)
     try daemon.start()
+
+    // A daemon that asks in dialogs is the one that was installed to run
+    // in the background, with nobody reading what it reports. It looks
+    // for a newer release itself, and says so in a dialog, once. Not with
+    // the key in a file: that is development and tests, which ask GitHub
+    // nothing.
+    if mode == "dialog", !options.insecureFileKey {
+        let notice = ServiceNotice(
+            check: UpdateCheck(store: UpdateStore(paths: paths)), log: log,
+            show: { words in
+                await withCheckedContinuation { continuation in
+                    // Off the threads that serve requests: this waits for
+                    // as long as the dialog is up.
+                    Thread.detachNewThread {
+                        let pressed = Result {
+                            try DialogApprover.tell(
+                                title: words.title, text: words.text, buttons: words.buttons, stay: ServiceNotice.stay)
+                        }
+                        switch pressed {
+                        case .success(let index?): continuation.resume(returning: .button(index))
+                        case .success(nil): continuation.resume(returning: .closed)
+                        case .failure: continuation.resume(returning: .notShown)
+                        }
+                    }
+                }
+            },
+            open: { page in
+                let opener = Process()
+                opener.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                opener.arguments = [page.absoluteString]
+                try? opener.run()
+            })
+        Task.detached(priority: .utility) { await notice.run() }
+    }
 
     // Stop cleanly on Ctrl-C and on `kill`, removing the socket file.
     signal(SIGINT, SIG_IGN)

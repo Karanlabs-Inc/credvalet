@@ -15,7 +15,9 @@ struct CredValetApp: App {
         MenuBarExtra {
             MenuBarContent(controller: AppController.shared)
         } label: {
-            MenuBarLabel(store: AppController.shared.store, approvals: AppController.shared.approvals)
+            MenuBarLabel(
+                store: AppController.shared.store, approvals: AppController.shared.approvals,
+                updates: AppController.shared.updates)
         }
         .menuBarExtraStyle(.window)
     }
