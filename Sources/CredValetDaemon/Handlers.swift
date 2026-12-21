@@ -1113,6 +1113,50 @@ extension Daemon {
         } else {
             throw CredValetError.invalid("name a record or a URL to check")
         }
+        func refused(_ reason: String) -> Check.Reply {
+            Check.Reply(decision: "deny", reason: reason, ref: record.ref)
+        }
+        // Whether the record can be used this way at all comes first. The
+        // use itself stops there, before anybody is asked, so "ask" or
+        // "allow" would promise something that is not going to happen.
+        var decided = record
+        switch request.use {
+        case .http, .proxy:
+            guard record.kind.isSentInRequests else {
+                return refused(
+                    "\(record.ref) is a record of kind '\(record.kind.displayName)', which is never sent in a request")
+            }
+            guard record.supportsBrokeredHTTP else {
+                let how = request.use == .http ? "for HTTP requests" : "through the proxy"
+                return refused(
+                    "\(record.ref) cannot be used \(how): it needs hosts and an auth recipe "
+                    + "(`\(Brand.cli) edit \(record.ref) --host … --auth …`)")
+            }
+            if request.use == .proxy, proxy == nil { return refused("the proxy is not running") }
+        case .environment:
+            guard record.primarySecretField != nil else { return refused("record \(record.ref) has no secret") }
+            // A command that is handed the value makes its requests
+            // itself. No URL is looked at for it, here or when it runs.
+            shape = nil
+        case .field:
+            // A field that is not a secret, in a variable of a command.
+            // Nothing of the record is sent anywhere for it.
+            shape = nil
+        case .ssh:
+            guard record.kind == .server || record.kind == .sshKey else {
+                return refused("\(record.ref) is not a server or an SSH key")
+            }
+            guard sshAgent != nil else { return refused("the SSH agent is not running") }
+            // What signs for a server is the key its `key` field names,
+            // and that is the record a person is asked about.
+            if record.kind == .server, let pointer = record.field("key")?.plainValue {
+                guard let ref = try? SecretPointer(pointer).ref, let key = try? visibleRecord(ref) else {
+                    return refused("the 'key' field of \(record.ref) does not name a record")
+                }
+                decided = key
+            }
+            shape = nil
+        }
         // A request to a plain-http host on this machine depends on who
         // holds the port, as the request itself would.
         var local: LocalDestination?
@@ -1124,8 +1168,8 @@ extension Daemon {
             }
         }
         let decision = Policy.decide(
-            record: record, use: request.use, request: shape,
-            hasGrant: hasApproval(for: record, use: request.use, local: local, requester: requester),
+            record: decided, use: request.use, request: shape,
+            hasGrant: hasApproval(for: decided, use: request.use, local: local, requester: requester),
             globalRules: state.read { $0.contents.settings.rules },
             overLimit: { self.state.isOverLimit($0, limit: $1) })
         switch decision {
