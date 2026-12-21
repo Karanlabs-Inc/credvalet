@@ -58,6 +58,38 @@ public struct AuthRecipe: Codable, Sendable, Equatable {
         AuthRecipe(query: [name: "{secret}"])
     }
 
+    /// The forms `init(shorthand:)` reads, for help texts and messages.
+    public static let shorthandForms =
+        "\"bearer\", \"header:X-Api-Key\", \"header:Authorization=Token {secret}\", \"query:api_key\", "
+        + "\"basic:USERNAME\" or \"path:/bot{secret}\""
+
+    /// Reads a recipe written in one word, the way `--auth` takes it:
+    /// `bearer`, `header:NAME`, `header:NAME=TEXT {secret}`, `query:NAME`,
+    /// `basic:USERNAME` or `path:/PREFIX{secret}`. Nil if the text is none
+    /// of these. The recipe is not validated here.
+    public init?(shorthand text: String) {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        let lower = text.lowercased()
+        if lower == "bearer" {
+            self = .bearer
+        } else if lower.hasPrefix("header:") {
+            let rest = String(text.dropFirst(7))
+            if let equals = rest.firstIndex(of: "=") {
+                self = AuthRecipe(headers: [String(rest[..<equals]): String(rest[rest.index(after: equals)...])])
+            } else {
+                self = .header(rest)
+            }
+        } else if lower.hasPrefix("query:") {
+            self = .query(String(text.dropFirst(6)))
+        } else if lower.hasPrefix("basic:") {
+            self = AuthRecipe(basic: .init(username: String(text.dropFirst(6)), password: "{secret}"))
+        } else if lower.hasPrefix("path:") {
+            self = AuthRecipe(pathPrefix: String(text.dropFirst(5)))
+        } else {
+            return nil
+        }
+    }
+
     public var isEmpty: Bool {
         headers.isEmpty && query.isEmpty && pathPrefix == nil && basic == nil
     }

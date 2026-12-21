@@ -789,6 +789,74 @@ final class ToolTests: XCTestCase {
         XCTAssertTrue(session.call("credvalet_describe", ["ref": "acme/unwanted"]).isError, "nothing should have been stored")
     }
 
+    /// Hosts say where a secret may go and not how it gets there. A record
+    /// an agent creates is described as what it is, to the person who is
+    /// asked for the value and to the agent.
+    func testSaveSaysHowTheSecretIsSentOrThatNothingSendsIt() throws {
+        let typed = "typed-FAKE-value-000000000000002"
+        harness.approver.type { _ in Data(typed.utf8) }
+        let origin = JSON.string(server.origin)
+
+        // Hosts alone: nobody is told that the secret can be sent there.
+        var reply = session.call("credvalet_save", ["ref": "acme/hosts-only", "source": "prompt", "hosts": [origin]])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertEqual(reply["record"]?["uses"], ["run"])
+        XCTAssertTrue(reply["note"]?.string?.contains("cannot be used with credvalet_http or the proxy") ?? false, reply.text)
+        XCTAssertTrue(reply["note"]?.string?.contains("credvalet edit acme/hosts-only --auth") ?? false, reply.text)
+        var details = harness.approver.prompts.last?.details ?? []
+        XCTAssertTrue(details.contains { $0.contains("Nothing says how the secret is attached") }, "\(details)")
+        XCTAssertFalse(details.contains { $0.contains("may be sent to") }, "\(details)")
+        reply = session.call("credvalet_http", ["url": .string(server.origin + "/v1/x"), "ref": "acme/hosts-only"])
+        XCTAssertTrue(reply.isError, reply.text)
+        XCTAssertTrue(server.received.isEmpty)
+
+        // With the way it is sent, the record is one for requests: the
+        // person sees who chose the hosts and the recipe.
+        reply = session.call("credvalet_save", [
+            "ref": "acme/sent", "source": "prompt", "hosts": [origin], "auth": "header:X-Api-Key", "env_name": "SENT_KEY",
+        ])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertNil(reply["note"])
+        XCTAssertEqual(reply["record"]?["uses"], ["http", "proxy"])
+        details = harness.approver.prompts.last?.details ?? []
+        XCTAssertTrue(details.contains { $0.hasPrefix("its secret may be sent to: ") && $0.contains("chosen by the requester") }, "\(details)")
+        XCTAssertTrue(details.contains { $0.hasPrefix("it is attached as: ") && $0.hasSuffix("(chosen by the requester)") }, "\(details)")
+        let described = session.call("credvalet_describe", ["ref": "acme/sent"])
+        XCTAssertEqual(described["sent_as"]?["headers"]?["X-Api-Key"], "{secret}")
+        // Sent by the daemon, and for that reason not handed to programs.
+        XCTAssertEqual(described["may_go_in_environment"], false)
+
+        reply = session.call("credvalet_http", ["url": .string(server.origin + "/v1/x"), "ref": "acme/sent"])
+        XCTAssertEqual(reply["status"], 200, reply.text)
+        XCTAssertEqual(server.received.last?.headers["x-api-key"], typed)
+        XCTAssertFalse(reply.text.contains(typed), "the secret came back to the agent")
+
+        // The other forms are read too, with text around the secret.
+        reply = session.call("credvalet_save", [
+            "ref": "acme/token", "source": "prompt", "hosts": [origin], "auth": "header:Authorization=Token {secret}",
+        ])
+        XCTAssertFalse(reply.isError, reply.text)
+        reply = session.call("credvalet_http", ["url": .string(server.origin + "/v1/x"), "ref": "acme/token"])
+        XCTAssertEqual(server.received.last?.headers["authorization"], "Token \(typed)")
+
+        // A recipe that is not one is told before anyone is asked for a
+        // value, and nothing is stored.
+        let asked = harness.approver.prompts.count
+        for wrong in ["oauth", "header:Host", "header:Bad Name", "path:bot{secret}", ""] {
+            reply = session.call("credvalet_save", ["ref": "acme/wrong", "source": "prompt", "hosts": [origin], "auth": .string(wrong)])
+            XCTAssertTrue(reply.isError, wrong)
+        }
+        XCTAssertTrue(session.call("credvalet_save", ["ref": "acme/wrong", "source": "prompt", "auth": "nonsense"]).text.contains("\"auth\" is not understood"))
+        XCTAssertEqual(harness.approver.prompts.count, asked)
+        XCTAssertTrue(session.call("credvalet_describe", ["ref": "acme/wrong"]).isError, "nothing should have been stored")
+
+        // For a record that exists it is one more detail that is not applied.
+        reply = session.call("credvalet_save", ["ref": "acme/hosts-only", "source": "prompt", "auth": "bearer"])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertEqual(reply["not_applied"], ["auth"])
+        XCTAssertEqual(reply["record"]?["uses"], ["run"])
+    }
+
     func testSaveSaysNothingAboutARecordThatIsClosedToAgents() throws {
         // `credvalet_save` looks a name up and adds what is not there. A
         // record that is closed to agents is not there, as far as a tool
@@ -1065,6 +1133,12 @@ final class ToolTableTests: XCTestCase {
     func testSaveChecksItsArgumentsBeforeAnythingElse() {
         XCTAssertNoThrow(try CredValetTools.checkSave(arguments(["ref": "a/b", "source": "prompt", "title": "An ordinary title"])))
         XCTAssertNoThrow(try CredValetTools.checkSave(arguments(["ref": "a/b", "source": "clipboard", "hosts": ["api.example.com"], "tags": ["x"]])))
+        for form in ["bearer", "header:X-Api-Key", "header:Authorization=Token {secret}", "query:api_key", "basic:deploy", "path:/bot{secret}"] {
+            XCTAssertNoThrow(
+                try CredValetTools.checkSave(arguments(["ref": "a/b", "source": "prompt", "hosts": ["api.example.com"], "auth": .string(form)])), form)
+        }
+        // A secret where the recipe belongs is still a secret in an argument.
+        XCTAssertThrowsError(try CredValetTools.checkSave(arguments(["ref": "a/b", "source": "prompt", "auth": .string("header:Authorization=Bearer " + Fixture.gitHubToken)])))
         for wrong: JSON in [
             ["ref": "a/b", "source": "prompt", "value": ""],
             ["ref": "a/b", "source": "prompt", "PASSWORD": "x"],

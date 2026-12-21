@@ -105,25 +105,7 @@ struct RecipeOptions: ParsableArguments {
 
     func recipe() throws -> AuthRecipe? {
         guard let auth else { return nil }
-        let text = auth.trimmingCharacters(in: .whitespaces)
-        let lower = text.lowercased()
-        var recipe: AuthRecipe
-        if lower == "bearer" {
-            recipe = .bearer
-        } else if lower.hasPrefix("header:") {
-            let rest = String(text.dropFirst(7))
-            if let equals = rest.firstIndex(of: "=") {
-                recipe = AuthRecipe(headers: [String(rest[..<equals]): String(rest[rest.index(after: equals)...])])
-            } else {
-                recipe = .header(rest)
-            }
-        } else if lower.hasPrefix("query:") {
-            recipe = .query(String(text.dropFirst(6)))
-        } else if lower.hasPrefix("basic:") {
-            recipe = AuthRecipe(basic: .init(username: String(text.dropFirst(6)), password: "{secret}"))
-        } else if lower.hasPrefix("path:") {
-            recipe = AuthRecipe(pathPrefix: String(text.dropFirst(5)))
-        } else {
+        guard let recipe = AuthRecipe(shorthand: auth) else {
             throw CredValetError.invalid("--auth '\(auth)' is not understood (see `\(Brand.cli) add --help`)")
         }
         try recipe.validate()

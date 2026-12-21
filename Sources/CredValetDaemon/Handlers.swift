@@ -322,9 +322,19 @@ extension Daemon {
         } else {
             let chosen = hosts != (recipe?.defaultHostPatterns ?? [])
             if chosen { plain = false }
-            details.append(
-                "its secret may be sent to: \(hosts.map(\.description).joined(separator: ", "))"
-                + (chosen ? " (chosen by the requester, not from the catalog)" : ""))
+            let named = hosts.map(\.description).joined(separator: ", ")
+                + (chosen ? " (chosen by the requester, not from the catalog)" : "")
+            if auth == nil, kind.isSentInRequests {
+                // Hosts and no recipe: the record says where its secret
+                // may go and not how it is attached. Nothing sends it
+                // until that is said too, and the person is not told
+                // that something does.
+                details.append(
+                    "hosts: \(named). Nothing says how the secret is attached, so it is not sent in requests "
+                    + "until that is added (`\(Brand.cli) edit \(draft.ref) --auth …`)")
+            } else {
+                details.append("its secret may be sent to: \(named)")
+            }
         }
         if let auth, auth != recipe?.auth {
             plain = false

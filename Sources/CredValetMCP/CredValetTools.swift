@@ -316,7 +316,7 @@ struct CredValetTools {
 
     // MARK: - Saving
 
-    static let saveArguments = ["ref", "source", "field", "kind", "service", "hosts", "env_name", "title", "environment", "tags"]
+    static let saveArguments = ["ref", "source", "field", "kind", "service", "hosts", "auth", "env_name", "title", "environment", "tags"]
 
     /// What an agent that has the secret in hand would call the argument.
     private static let valueArguments: Set<String> = [
@@ -364,14 +364,25 @@ struct CredValetTools {
             throw ToolFailure("\(name("save")) needs \"source\": \"clipboard\" or \"prompt\".\n" + noInlineValue)
         }
         let secret = SecretInput(field: try arguments.string("field"), source: source)
-        let details = ["kind", "service", "hosts", "env_name", "title", "environment", "tags"]
+        let details = ["kind", "service", "hosts", "auth", "env_name", "title", "environment", "tags"]
+        // How the secret is attached is said in one word, as `--auth` of
+        // the command line takes it. Read here, so that a slip is told
+        // before a person is asked for anything.
+        var recipe: AuthRecipe?
+        if let text = try arguments.string("auth") {
+            guard let read = AuthRecipe(shorthand: text) else {
+                throw ToolFailure("\"auth\" is not understood. It is one of \(AuthRecipe.shorthandForms).")
+            }
+            try read.validate()
+            recipe = read
+        }
         if exists {
             return .replace(SetSecret(ref: ref, secret: secret), ignored: details.filter(arguments.has))
         }
         let draft = RecordDraft(
             ref: ref, kind: try arguments.choice("kind", kinds), title: try arguments.string("title"),
             service: try arguments.string("service"), environment: try arguments.string("environment"),
-            tags: try arguments.strings("tags"), hosts: try arguments.strings("hosts"),
+            tags: try arguments.strings("tags"), hosts: try arguments.strings("hosts"), auth: recipe,
             envName: try arguments.string("env_name"))
         return .add(Add(record: draft, secrets: [secret]))
     }
@@ -398,7 +409,8 @@ struct CredValetTools {
                     "field": ["type": "string", "description": "Which field of the record to set, for records with several secrets. The main one if not given."],
                     "kind": ["type": "string", "enum": .array(Self.kinds.map { .string($0.0) }), "description": "What it is. For a new record."],
                     "service": ["type": "string", "description": "The service it belongs to, such as \"stripe\". Known services fill in hosts and the way it is sent. For a new record."],
-                    "hosts": ["type": "array", "items": ["type": "string"], "description": "The hosts it may be sent to, such as [\"api.stripe.com\"]. For a new record."],
+                    "hosts": ["type": "array", "items": ["type": "string"], "description": "The hosts it may be sent to, such as [\"api.stripe.com\"]. For a new record of a service \(Self.product) does not know, give \"auth\" with it: hosts alone do not say how the secret is sent."],
+                    "auth": ["type": "string", "description": .string("How the secret is put into a request, for a new record of a service \(Self.product) does not know: \(AuthRecipe.shorthandForms). The secret itself is never written here: {secret} stands for it. Without hosts and this, the record cannot be used with \(Self.name("http")) or the proxy, only handed to a command.")],
                     "env_name": ["type": "string", "description": "The environment variable it usually goes in, such as STRIPE_API_KEY. For a new record."],
                     "title": ["type": "string", "description": "A short description for people. For a new record."],
                     "environment": ["type": "string", "description": "Which environment it is for, such as \"prod\". For a new record."],
@@ -423,6 +435,14 @@ struct CredValetTools {
             case .add(let request):
                 record = try ask(request, context)
                 payload.append(JSON.Member("created", true))
+                // Hosts say where a secret may go and not how it gets
+                // there. A record with the one and not the other is not
+                // what whoever named the hosts had in mind.
+                if !record.hosts.isEmpty, !record.uses.contains("http") {
+                    payload.append(JSON.Member("note", .string(
+                        "The record names hosts but not how the secret is sent, so it cannot be used with \(Self.name("http")) or the proxy. "
+                            + "The person can add that with `\(Brand.cli) edit \(ref.path) --auth …`.")))
+                }
             case .replace(let request, let ignored):
                 record = try ask(request, context)
                 payload.append(JSON.Member("created", false))
