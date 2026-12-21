@@ -216,6 +216,14 @@ struct HTTPBroker {
             // The body has been decoded by now, by URLSession or by
             // `LoopbackHTTP`, so these two no longer describe it.
             if lower == "content-encoding" || lower == "content-length" { continue }
+            // A name can hold the credential as well as a value can. A
+            // name with a marker in it would be no header a client knows,
+            // so the header is left out, as the proxy leaves it out, and
+            // counts as a place the credential was in.
+            guard !prepared.holdsSecret(headerName: name) else {
+                masked += 1
+                continue
+            }
             headers.append(HeaderField(name: name, value: prepared.redactor.redacting(value, replaced: &masked)))
         }
         var body = prepared.redactor.redacting(outcome.body, replaced: &masked)
@@ -242,6 +250,24 @@ struct HTTPBroker {
         /// The length of the longest form any of the secrets is searched
         /// for in.
         var longestForm = 0
+        /// The forms the secrets are searched for in, in lower case: what
+        /// the name of a response header is compared with.
+        var nameForms: [Data] = []
+
+        /// Whether the name of a response header holds one of the secrets.
+        ///
+        /// Case is not looked at. The name of a header has none, and
+        /// HTTP/2 writes every name in lower case, so that is how a
+        /// credential a service puts into one arrives here.
+        func holdsSecret(headerName name: String) -> Bool {
+            let bytes = Self.lowercased(Data(name.utf8))
+            return nameForms.contains { bytes.range(of: $0) != nil }
+        }
+
+        /// `data` with its ASCII letters in lower case.
+        static func lowercased(_ data: Data) -> Data {
+            Data(data.map { (0x41...0x5a).contains($0) ? $0 + 0x20 : $0 })
+        }
     }
 
     /// How much is taken off the end of a body that was cut at the size
@@ -397,8 +423,11 @@ struct HTTPBroker {
                 sensitive += Redactor.escapedForms(of: secret, allowing: allowed)
             }
         }
-        let longest = sensitive.flatMap { Redactor.forms(of: $0) }.map(\.count).max() ?? 0
-        return Prepared(request: request, redactor: Redactor(secrets: sensitive), longestForm: longest)
+        let forms = sensitive.flatMap { Redactor.forms(of: $0) }
+        let longest = forms.map(\.count).max() ?? 0
+        return Prepared(
+            request: request, redactor: Redactor(secrets: sensitive), longestForm: longest,
+            nameForms: forms.map(Prepared.lowercased))
     }
 
     private static let pathAllowed: CharacterSet = {

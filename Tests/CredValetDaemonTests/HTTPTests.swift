@@ -54,6 +54,27 @@ final class HTTPTests: XCTestCase {
         XCTAssertEqual(Int(length.value), reply.body.count)
     }
 
+    /// A service can put the credential into the name of a header as well
+    /// as into a value. Such a header is not passed on, in whatever case
+    /// the name arrives, and the answer counts as one that held the
+    /// secret.
+    func testACredentialInTheNameOfAHeaderIsNotPassedOn() throws {
+        for path in ["/named", "/named/lower"] {
+            let reply = try call("GET", path)
+            XCTAssertEqual(reply.status, 200, path)
+            XCTAssertEqual(server.received.last?.headers["authorization"], "Bearer \(secret)")
+            for header in reply.headers {
+                XCTAssertFalse(header.name.lowercased().contains(secret.lowercased()), "\(path): \(header.name)")
+                XCTAssertNotEqual(header.value, "in-a-name", "\(path): \(header.name)")
+            }
+            // The headers next to it are.
+            XCTAssertEqual(reply.headers.first { $0.name.lowercased() == "x-kept" }?.value, "yes", path)
+            let entry = try XCTUnwrap(try harness.call(ReadAudit(limit: 1)).entries.last)
+            XCTAssertEqual(entry.outcome.rawValue, "masked", path)
+            XCTAssertFalse(entry.detail?.lowercased().contains(secret.lowercased()) ?? false)
+        }
+    }
+
     func testTheRecordIsFoundFromTheURL() throws {
         let reply = try call("GET", "/v1/models", ref: nil)
         XCTAssertEqual(reply.ref.path, ref)

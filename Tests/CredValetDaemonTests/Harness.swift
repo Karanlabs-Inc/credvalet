@@ -440,6 +440,15 @@ final class EchoServer: @unchecked Sendable {
             try? Wire.writeAll(Data(first.utf8), to: client)
             _ = held.wait(timeout: .now() + 10)
             answer = "the end\n"
+        } else if request.target.hasPrefix("/named") {
+            // What the client sent as its credential, in the name of a
+            // header: as it was sent, or in lower case, which is how
+            // HTTP/2 writes every name.
+            var credential = (headers["authorization"] ?? "").replacingOccurrences(of: "Bearer ", with: "")
+            if request.target.hasPrefix("/named/lower") { credential = credential.lowercased() }
+            payload = Data(#"{"ok": true}"#.utf8)
+            answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\n"
+                + "X-\(credential): in-a-name\r\nX-Kept: yes\r\nConnection: close\r\n\r\n"
         } else if isQuiet {
             payload = Data(#"{"ok": true}"#.utf8)
             answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
