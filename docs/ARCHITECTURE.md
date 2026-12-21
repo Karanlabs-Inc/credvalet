@@ -84,6 +84,11 @@ A **record** is one credential plus what is needed to use it
 - `rules`: per-request rules. A method and a path pattern mapped to allow,
   ask, deny or a rate limit.
 - `allowEnvironment`: whether the value may be handed to a program at all.
+  False for an SSH key and for a new record that can be sent in requests
+  (hosts and a recipe), unless whoever adds it asks for it in front of the
+  person. An edit that comes through the socket and makes a record
+  sendable sets it to false in the same step. A session hands over only
+  the records that have it.
 - `writeOnce`: if set, not even the app displays the value again.
 - `expiresAt`: when the service stops taking the secret, as a person noted
   it. A note: nothing is decided by it.
@@ -257,7 +262,9 @@ expiry (four hours by default), and what it covers.
 - A grant given for an SSH key covers one purpose: logins as one user, or
   signatures of one kind.
 - A **session** (`credvalet session start`) creates grants for several records
-  with one question, for a task that will need them for a while.
+  with one question, for a task that will need them for a while. Its
+  grants cover handing a record to programs only for the records that
+  allow that, and the question names them.
 - A grant reaches a plain-http port on this machine only for the program
   it names there (`Grant.listeners`: the address, and the process id and
   start time of the program that held it when the person said yes). See
@@ -559,7 +566,12 @@ standard input and output. Its tools are `credvalet_find`, `credvalet_describe`,
 `credvalet_check`, `credvalet_status`, `credvalet_http`, `credvalet_run`, `credvalet_session` and
 `credvalet_save`. None returns a secret, and `credvalet_save` has no argument that
 could carry one: a new value comes from the clipboard or from a prompt
-that the person types into. A call to it with what looks like a secret
+that the person types into. Its `auth` argument says how the secret is
+attached to a request, in the words `--auth` of the command line takes. A
+record with hosts and no recipe sends nothing, and the prompt and the
+tool's answer say so. `credvalet_check` answers "deny" for a use the
+record cannot serve, such as a request with a record that has no recipe,
+before it looks at levels and rules. A call to it with what looks like a secret
 anywhere in its arguments is refused, because such a value has already
 been through the model.
 
@@ -594,7 +606,11 @@ two steps, in this order:
    in a message, never in an argument.
 2. Each server whose keys were stored is rewritten to start through
    `credvalet run --mode environment -e NAME=credvalet://ref -- <its
-   command>`. Claude's list is changed with `claude mcp remove` and
+   command>`. The records are stored as ones that may be handed to
+   programs, since that is how the server gets them, and the approval
+   says so for a key of a service that could also be sent by the daemon.
+   Each variable of a server gets a record of its own: a key added to a
+   server that was moved before does not take the name of the first. Claude's list is changed with `claude mcp remove` and
    `claude mcp add-json`, Gemini's file in place with `JSONDocument`, and
    for Codex the lines are shown.
 

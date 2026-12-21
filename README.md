@@ -20,7 +20,7 @@ There is no `credvalet reveal`. Agents ask for the operation, not for the raw ke
 | Run a program that calls an API | `credvalet run` | Inside credvalet. The program gets a placeholder; a local HTTPS proxy swaps in the real key on the wire. |
 | Log in to a server | `credvalet ssh` | Inside credvalet. Its built-in SSH agent signs the login without private keys on disk. |
 | Sign Git commits | `credvalet git-signing` | Inside credvalet, through the same SSH agent. |
-| Run a tool that needs the raw env var | `credvalet run --mode environment` | In that process's environment, masked in stdout/stderr. Mark a record `--no-env` to forbid this mode. |
+| Run a tool that needs the raw env var | `credvalet run --mode environment` | In that process's environment, masked in stdout/stderr. Off for a key credvalet can send itself (hosts and an auth recipe) until you allow it: `--allow-env`. |
 
 ```console
 $ credvalet run -e TOKEN=credvalet://demo/httpbin -- sh -c \
@@ -215,7 +215,7 @@ credvalet review && credvalet test myapp/github
 credvalet audit verify
 ```
 
-> Proxy mode works with tools that honor standard proxy/CA env vars (`curl`, `git`, Node, Python, Deno). Go binaries and macOS system Ruby ignore those vars, so use `credvalet http` or `--mode environment` for them.
+> Proxy mode works with tools that honor standard proxy/CA env vars (`curl`, `git`, Node, Python, Deno). Go binaries and macOS system Ruby ignore those vars, so use `credvalet http` for them, or `--mode environment` after `credvalet edit REF --allow-env true`.
 
 <details>
 <summary>All CLI commands (19 commands)</summary>
@@ -248,7 +248,7 @@ Every command supports `--help`, and most support `--json`.
 ## Where credvalet stops
 
 - **Protects against agents, not root/malware:** Assumes a coding agent running as your user that may be misled, not a compromised OS.
-- **Environment mode hides; proxy mode withholds:** A program given a secret via `--mode environment` (or a wrapped MCP server) can read its own env; use proxy mode / `credvalet http` whenever possible.
+- **Environment mode hides; proxy mode withholds:** A program given a secret via `--mode environment` (or a wrapped MCP server) can read its own env and makes its requests itself, so the record's hosts and rules do not bind it. A key with hosts and an auth recipe is therefore not handed to programs unless you allow it per record (`--allow-env`); use proxy mode / `credvalet http` whenever possible.
 - **An approved call can still do harm:** Use narrowly scoped keys and `deny` / `limit` rules for destructive or billable endpoints.
 - **Clipboard is shared for 30s:** Copy a secret only when typing it yourself; copy the `credvalet://` reference (`⇧⏎`) for agents.
 - **Self-built binaries are weaker than the release:** A build of your own is signed for your Mac only, and anew each time, so the Keychain's code-signing protection is weaker than what [SECURITY.md](SECURITY.md) describes for release builds.

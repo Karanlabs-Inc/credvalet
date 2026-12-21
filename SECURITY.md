@@ -120,9 +120,25 @@ removes the value and its common encodings from the command's output.
 
 That keeps a key out of a transcript by accident. It does not stop an agent
 that is trying: the command can write the value to a file, or print it in a
-form the filter does not know. The approval prompt says so in as many
-words. If a key must never be exposed this way, add it with `--no-env`. It
-can then only be used through `credvalet http` and the proxy.
+form the filter does not know. It also makes its requests itself, so the
+record's hosts, rules and rate limits do not apply to them. The approval
+prompt says so in as many words.
+
+For that reason a record the daemon can send itself, one with hosts and an
+auth recipe, is not handed to programs unless that was asked for: with
+`--allow-env` when it is added, or with `credvalet edit REF --allow-env
+true` later. Both are shown to you before they take effect. Until then the
+record can only be used through `credvalet http` and the proxy, whatever
+mode an agent asks for, and a session does not change that. An edit an
+agent asks for that gives a record hosts and a recipe closes it to
+programs in the same step, and the prompt says so. A record without hosts
+or without a recipe has no other use, so it is handed over after an
+approval, unless it was added with `--no-env`.
+
+A field of a record that is not a secret, a host name or an account id,
+can be put in a command's variable either way. It is shown to whoever
+describes the record, so nothing is handed over with it. The command is
+still asked about.
 
 An MCP server that `credvalet mcp-keys` moved is started this way. Its key
 is out of the agent's settings file and each start is asked about and
