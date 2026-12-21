@@ -269,8 +269,7 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   is meant to be signed with the hardened runtime, so that other programs
   cannot attach to it, and its Keychain item is tied to that signature.
   The first such release is 0.1.0, of 2026-12-20. What the keychain asks
-  when a release replaces an earlier one has not been measured yet: there
-  is no second release to measure it with.
+  when a release replaces an earlier one has not been measured yet.
 - A build made with `swift build` has neither. On a Mac with developer
   tools, a program running as you can attach to it and read its memory.
 - `scripts/bundle-app.sh` signs the app with the hardened runtime, for

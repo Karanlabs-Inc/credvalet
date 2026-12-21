@@ -16,5 +16,5 @@ public enum Brand {
     /// Prefix of the environment variables the tools read.
     public static let environmentPrefix = "CREDVALET"
     /// Version of the tools. Bumped by hand until releases are automated.
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
 }
