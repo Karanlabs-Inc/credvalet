@@ -543,10 +543,19 @@ is one that can be found this way.
 
 - A program has to honour the proxy variables and the certificate file it
   is given. curl, git, Python (urllib and requests), Node 26 and Deno were
-  tested and work. Go programs on macOS do not: they verify certificates
-  with the system and ignore the file. Neither does the Ruby that ships
-  with macOS. credvalet prints a hint when a command fails without having used
-  the proxy. Use `credvalet http` or environment mode for such programs.
+  tested and work. The Ruby that ships with macOS does not.
+- Go programs accept the certificate file on macOS since Go 1.27, and only
+  if the `go` line of the program's own `go.mod` says 1.27 or later. All
+  others verify certificates with the system and ignore the file. Tried on
+  2026-12-22 with Go 1.27.4: a program of a `go 1.27` module and `gh`
+  2.106.0 went through the proxy, the same program of a `go 1.25` module
+  did not. With `GODEBUG=x509sslcertoverrideplatform=1` set for the
+  command, that one did too. That setting does nothing for a program
+  built with a Go before 1.27. `credvalet audit show` has a `proxy` line for
+  each request that came through with a key.
+- credvalet prints a hint when a command fails without having used the proxy.
+  Use `credvalet http` for such programs, or environment mode for a record
+  that may be handed to programs.
 - The secret is put in only where the record's recipe names a place:
   headers, a Basic credential, query parameters, the start of the path. A
   placeholder in a request body is sent as it is.

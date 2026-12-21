@@ -1,8 +1,8 @@
 # credvalet
 
-**A local macOS vault for the keys you hand to AI coding agents.**
+**One place to approve, limit and log what AI coding agents do with your keys. For macOS.**
 
-Keep your API keys, tokens, SSH keys, and server details in one encrypted vault on your Mac. Tell Claude Code, Codex, Gemini CLI, or OpenCode *"use the Stripe key for myapp"*, and credvalet does the authenticated work so the agent never reads the secret.
+Tell Claude Code, Codex, Gemini CLI, or OpenCode *"use the Stripe key for myapp"*. You approve it with Touch ID, once or for a while. Your rules decide which hosts, methods and paths the key may reach, and every use goes into a log. credvalet does the authenticated work itself, so the agent gets the result and never reads the secret. API keys, tokens, SSH keys and server details stay encrypted on your Mac.
 
 [Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
@@ -36,50 +36,54 @@ Every use is bound to the record's allowed hosts, checked against method/path ru
 
 ## How it compares
 
-credvalet sits between traditional password managers and the new wave of AI-agent credential proxies. See the [interactive matrix with per-tool notes](https://karanlabs.com/credvalet/#compare) on the website.
+Giving an agent a placeholder and putting the real key in on the wire is no longer unusual. Several of the tools below do it, and Claude Code can do it by itself: its Bash sandbox can [mask environment variables](https://code.claude.com/docs/en/settings-reference#sandbox-credentials). If you use one agent and have a few variables to hide, that may be all you need.
 
-| Capability | **CredValet** | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | kow / AgentSecrets / Janee | Varlock |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Keeps raw key from agent (proxy)** | **✓** | ◐ env only | ✓ | ✓ | ✓ | ✗ env only |
-| **Response redaction & echo revoke** | **✓** | ✗ | ◐ | ✓ | ◐ | ✓ logs |
-| **Host / method / path rules & limits** | **✓** | ✗ | ✓ | ✓ | ✓ | ✗ schema |
-| **Chat Paste Guard hook** | **✓** | ✗ | ✗ | ✗ | ✗ | ◐ git scan |
-| **Touch ID + granular session grants** | **✓** | ◐ fatigue | ✓ Web/CLI | ✓ Web UI | ◐ TTL | ✗ |
-| **Native macOS menu bar app** | **✓** | ✓ | ◐ Web | ◐ Web | ✗ CLI | ✗ CLI |
-| **MCP + migrate other MCP keys** | **✓** | ◐ Env MCP | ✓ | ◐ proxy | ✓ | ◐ `run` |
-| **SSH agent & verified Git signing** | **✓** | ✓ | ◐ SSH/DB | ◐ env | ✗ | ✗ |
-| **76 built-in services + live `test`** | **✓** | ✗ | ◐ | ◐ | ✗ | ✗ |
-| **Local-only / zero cloud** | **✓** | ✗ cloud | ◐ self-host | ✓ | ✓ | ◐ backend |
-| **OAuth2 auto-refresh / AWS SigV4** | Later | ◐ | ✓ | ✓ | ✓ *(`kow`)* | ◐ |
-| **DB proxy / BYO vault / Linux** | Later | ✓ OS | ✓ DB + Linux | ✓ Linux | ✓ *(`kow` BYO)* | ✓ BYO + OS |
+credvalet is built around the decision, not the placeholder: one place on your Mac where you approve with Touch ID, set rules by method and path, and read one log, for all your agents and for SSH logins and Git signing as well as API calls. See the [interactive matrix with per-tool notes](https://karanlabs.com/credvalet/#compare) on the website.
+
+| Capability | **CredValet** | Claude Code *(by itself)* | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | kow / AgentSecrets / Janee | Varlock |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Keeps raw key from agent (proxy)** | **✓** | ◐ opt-in mask | ◐ env only | ✓ | ✓ | ✓ | ✗ env only |
+| **Response redaction & echo revoke** | **✓** | ✗ | ✗ | ◐ | ✓ | ◐ | ✓ logs |
+| **Host / method / path rules & limits** | **✓** | ◐ hosts | ✗ | ✓ | ✓ | ✓ | ✗ schema |
+| **Chat Paste Guard hook** | **✓** | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ git scan |
+| **Touch ID + granular session grants** | **✓** | ◐ per command | ◐ fatigue | ✓ Web/CLI | ✓ Web UI | ◐ TTL | ✗ |
+| **Native macOS menu bar app** | **✓** | ✗ | ✓ | ◐ Web | ◐ Web | ✗ CLI | ✗ CLI |
+| **MCP + migrate other MCP keys** | **✓** | ✗ shell only | ◐ Env MCP | ✓ | ◐ proxy | ✓ | ◐ `run` |
+| **SSH agent & verified Git signing** | **✓** | ✗ | ✓ | ◐ SSH/DB | ◐ env | ✗ | ✗ |
+| **76 built-in services + live `test`** | **✓** | ✗ | ✗ | ◐ | ◐ | ✗ | ✗ |
+| **Local-only / zero cloud** | **✓** | ✓ | ✗ cloud | ◐ self-host | ✓ | ✓ | ◐ backend |
+| **OAuth2 auto-refresh / AWS SigV4** | Later | ◐ SigV4 | ◐ | ✓ | ✓ | ✓ *(`kow`)* | ◐ |
+| **DB proxy / BYO vault / Linux** | Later | ◐ Linux | ✓ OS | ✓ DB + Linux | ✓ Linux | ✓ *(`kow` BYO)* | ✓ BYO + OS |
 
 `✓` built in · `◐` partial or different approach · `✗` not included · `Later` on [docs/ROADMAP.md](docs/ROADMAP.md)
 
-<details>
-<summary>Full 15-feature × 8-tool comparison table (broken out by tool)</summary>
+The Claude Code column is about what it does with keys by itself, from [its documentation](https://code.claude.com/docs/en/settings-reference#sandbox-credentials) on 2026-12-22. A `✗` there means the documentation names no such feature. Masking is off until you turn on the sandbox and its TLS termination, which the documentation calls experimental. It covers the shell commands Claude runs, not local MCP servers. On macOS it masks environment variables, and makes a credential file unreadable instead of masking it.
 
-| Capability | **CredValet** | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | AgentSecrets | Janee | kow *(Keys on the Wire)* | Varlock |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Proxy / broker keeps raw key from agent** | **✓** `http` + proxy | ◐ env only | ✓ MITM | ✓ HTTPS | ✓ proxy | ✓ MCP exec | ✓ wire swap | ✗ env only |
-| **Response redaction & echo revocation** | **✓** +revoke | ✗ | ◐ scrubbing | ✓ filter | ◐ log only | ◐ basic | ✗ | ✓ logs/stdout |
-| **Host / method / path rules & rate limit** | **✓** rules + limit | ✗ | ✓ +MCP rules | ✓ +limit | ◐ SSRF | ✓ path/method | ✓ fail-closed | ✗ schema |
-| **Paste guard (chat prompt hook)** | **✓** 3 agents | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ git scan |
-| **Tamper-evident audit log** | **✓** hash chain | ◐ Business | ✓ central | ✓ log | ✓ JSONL | ✓ local | ✓ append | ✗ |
-| **Touch ID & granular approvals** | **✓** Touch ID | ◐ prompt fatigue | ✓ Web/CLI | ✓ Web UI | ✗ | ◐ TTL | ✗ | ✗ |
-| **Native macOS menu bar app** | **✓** SwiftUI | ✓ mature | ◐ Web | ◐ Web | ✗ CLI | ✗ CLI | ✗ CLI | ✗ CLI |
-| **MCP + migrating other MCP keys** | **✓** +`mcp-keys` | ◐ Env MCP | ✓ gateway | ◐ proxy | ✓ MCP | ✓ native | ✓ `kow mcp` | ◐ `run` |
-| **SSH agent & verified Git signing** | **✓** SSH + Git | ✓ SSH + Git | ◐ SSH/DB | ◐ env | ✗ | ✗ | ✗ | ✗ |
-| **Built-in service catalog & live `test`** | **✓** 76 + `test` | ✗ | ◐ templates | ◐ templates | ✗ | ✗ | ◐ auth modes | ✗ |
-| **Local-only / zero cloud** | **✓** Keychain | ✗ cloud | ◐ self-host | ✓ local | ✓ Keychain | ✓ local | ✓ local | ◐ backend |
-| **OAuth2 auto-refresh & AWS SigV4** | **Later** | ◐ limited | ✓ OAuth | ✓ OAuth | ✗ | ✗ | ✓ +SigV4 | ◐ backend |
-| **Database protocol proxy** | **Later** | ✗ | ✓ DB tunnel | ✗ | ✗ | ✗ | ✗ | ✗ |
-| **Connect existing vaults (BYO)** | **Later** | ✗ own | ◐ sync | ✗ own | ◐ OS KC | ✗ own | ✓ multi | ✓ 7+ vaults |
-| **Cross-platform & packaged install** | **◐** macOS src | ✓ packaged | ✓ Docker | ✓ Docker | ✓ 3 OS | ✓ Mac/Lin | ✓ Mac/Lin | ✓ `npx` |
+<details>
+<summary>Full 15-feature × 9-tool comparison table (broken out by tool)</summary>
+
+| Capability | **CredValet** | Claude Code *(by itself)* | 1Password *(CLI + MCP)* | Infisical Agent Vault | OneCLI | AgentSecrets | Janee | kow *(Keys on the Wire)* | Varlock |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Proxy / broker keeps raw key from agent** | **✓** `http` + proxy | ◐ opt-in mask | ◐ env only | ✓ MITM | ✓ HTTPS | ✓ proxy | ✓ MCP exec | ✓ wire swap | ✗ env only |
+| **Response redaction & echo revocation** | **✓** +revoke | ✗ | ✗ | ◐ scrubbing | ✓ filter | ◐ log only | ◐ basic | ✗ | ✓ logs/stdout |
+| **Host / method / path rules & rate limit** | **✓** rules + limit | ◐ hosts | ✗ | ✓ +MCP rules | ✓ +limit | ◐ SSRF | ✓ path/method | ✓ fail-closed | ✗ schema |
+| **Paste guard (chat prompt hook)** | **✓** 3 agents | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ git scan |
+| **Tamper-evident audit log** | **✓** hash chain | ✗ | ◐ Business | ✓ central | ✓ log | ✓ JSONL | ✓ local | ✓ append | ✗ |
+| **Touch ID & granular approvals** | **✓** Touch ID | ◐ per command | ◐ prompt fatigue | ✓ Web/CLI | ✓ Web UI | ✗ | ◐ TTL | ✗ | ✗ |
+| **Native macOS menu bar app** | **✓** SwiftUI | ✗ | ✓ mature | ◐ Web | ◐ Web | ✗ CLI | ✗ CLI | ✗ CLI | ✗ CLI |
+| **MCP + migrating other MCP keys** | **✓** +`mcp-keys` | ✗ shell only | ◐ Env MCP | ✓ gateway | ◐ proxy | ✓ MCP | ✓ native | ✓ `kow mcp` | ◐ `run` |
+| **SSH agent & verified Git signing** | **✓** SSH + Git | ✗ | ✓ SSH + Git | ◐ SSH/DB | ◐ env | ✗ | ✗ | ✗ | ✗ |
+| **Built-in service catalog & live `test`** | **✓** 76 + `test` | ✗ | ✗ | ◐ templates | ◐ templates | ✗ | ✗ | ◐ auth modes | ✗ |
+| **Local-only / zero cloud** | **✓** Keychain | ✓ local | ✗ cloud | ◐ self-host | ✓ local | ✓ Keychain | ✓ local | ✓ local | ◐ backend |
+| **OAuth2 auto-refresh & AWS SigV4** | **Later** | ◐ SigV4 | ◐ limited | ✓ OAuth | ✓ OAuth | ✗ | ✗ | ✓ +SigV4 | ◐ backend |
+| **Database protocol proxy** | **Later** | ✗ | ✗ | ✓ DB tunnel | ✗ | ✗ | ✗ | ✗ | ✗ |
+| **Connect existing vaults (BYO)** | **Later** | ✗ | ✗ own | ◐ sync | ✗ own | ◐ OS KC | ✗ own | ✓ multi | ✓ 7+ vaults |
+| **Cross-platform & packaged install** | **◐** macOS only | ✓ Mac/Lin/WSL | ✓ packaged | ✓ Docker | ✓ Docker | ✓ 3 OS | ✓ Mac/Lin | ✓ Mac/Lin | ✓ `npx` |
 
 </details>
 
-- **Where credvalet stands out:** One native, zero-cloud macOS package (menu bar app, `⌃⌥⌘K` Quick Search, Touch ID approvals, HTTPS proxy, MCP, SSH/Git signing), plus agent-specific rails: chat Paste Guard, `credvalet mcp-keys` migration, echo-triggered grant revocation, `off-limits` sealed records, and 76 built-in services with live `credvalet test` probes.
-- **Where others are ahead today:** Packaged installs (`brew`/`npx`/Docker vs. credvalet's source build), OAuth2 auto-refresh and AWS SigV4 (`Infisical`, `OneCLI`, `kow`), database protocol proxies (`Infisical`), Linux/container support, and plugging into existing 1Password/Bitwarden vaults (`Varlock`, `kow`).
+- **Where credvalet stands out:** One set of approvals, rules and logs for all your agents, in one native, zero-cloud macOS package (menu bar app, `⌃⌥⌘K` Quick Search, Touch ID approvals, HTTPS proxy, MCP, SSH/Git signing), plus agent-specific rails: chat Paste Guard, `credvalet mcp-keys` migration, echo-triggered grant revocation, `off-limits` sealed records, and 76 built-in services with live `credvalet test` probes.
+- **Where others are ahead today:** Package managers and containers (`brew`, `npx`, Docker; credvalet has a signed installer of its own and no Homebrew cask yet), OAuth2 auto-refresh and AWS SigV4 (`Infisical`, `OneCLI`, `kow`), database protocol proxies (`Infisical`), Linux/container support, and plugging into existing 1Password/Bitwarden vaults (`Varlock`, `kow`).
 
 ## The app
 
@@ -228,10 +232,10 @@ credvalet review && credvalet test myapp/github
 credvalet audit verify
 ```
 
-> Proxy mode works with tools that honor standard proxy/CA env vars (`curl`, `git`, Node, Python, Deno). Go binaries and macOS system Ruby ignore those vars, so use `credvalet http` for them, or `--mode environment` after `credvalet edit REF --allow-env true`.
+> Proxy mode works with tools that honor standard proxy/CA env vars: `curl`, `git`, Node, Python, Deno, and Go programs whose own `go.mod` asks for Go 1.27 or later, such as a current `gh`. Other Go programs and macOS system Ruby do not accept the proxy's certificate, so use `credvalet http` for them, or `--mode environment` after `credvalet edit REF --allow-env true`. [SECURITY.md](SECURITY.md#known-limits) says how to tell.
 
 <details>
-<summary>All CLI commands (19 commands)</summary>
+<summary>All CLI commands</summary>
 
 | Command | What it does |
 | --- | --- |
@@ -253,6 +257,7 @@ credvalet audit verify
 | `credvalet mcp-keys` | Move plaintext API keys from other MCP server configs into the vault |
 | `credvalet mcp` | Run the MCP stdio server (registered automatically by `setup`) |
 | `credvalet service` | Without the app: start the daemon at login (`install`), show how it stands (`status`), take it out (`remove`) |
+| `credvalet update` | Install the latest release over this copy (`--check` only looks) |
 
 Every command supports `--help`, and most support `--json`.
 
