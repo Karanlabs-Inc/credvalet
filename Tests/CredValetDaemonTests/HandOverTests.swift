@@ -225,4 +225,39 @@ final class HandOverTests: XCTestCase {
         XCTAssertTrue(refusal.contains("may not be handed to a program"), refusal)
         XCTAssertTrue(harness.approver.requests.isEmpty)
     }
+
+    /// What the person is asked about is what the command gets. A field
+    /// that holds no secret when the prompt comes up and holds one when it
+    /// is answered is not put in the command's hands: nobody said yes to
+    /// that, and the record may not be handed to programs.
+    func testAFieldThatBecomesASecretWhileThePersonIsAskedIsNotHandedOver() throws {
+        let ref = try Ref("demo/account")
+        _ = try harness.call(Add(
+            record: RecordDraft(ref: ref, fields: ["account_id": "acct-000123"], hosts: [server.origin], auth: .bearer),
+            secrets: [SecretInput(value: Data(secret.utf8))]))
+        harness.approver.forget()
+
+        let later = "later-FAKE-value-000000000002"
+        let daemon = harness.daemon
+        harness.approver.answer { request in
+            // While the prompt for the command is up, the field is given
+            // a value that is a secret.
+            _ = try? daemon.setSecret(
+                SetSecret(ref: ref, secret: SecretInput(field: "account_id", value: Data(later.utf8))),
+                requester: OwnerAccess.requester, origin: .owner)
+            return .approved(remember: request.rememberable)
+        }
+        let message = assertFails(.failed) { try printed("demo/account#account_id") }
+        XCTAssertTrue(message.contains("was changed while this request was waiting"), message)
+        XCTAssertEqual(harness.approver.requests.count, 1)
+        XCTAssertEqual(harness.approver.requests.first?.handsOver, false)
+
+        // Asked again, it is the secret that is asked for, and the record
+        // does not hand that over.
+        harness.approver.approveAll()
+        harness.approver.forget()
+        let refusal = assertFails(.denied) { try printed("demo/account#account_id") }
+        XCTAssertTrue(refusal.contains("may not be handed to a program"), refusal)
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+    }
 }

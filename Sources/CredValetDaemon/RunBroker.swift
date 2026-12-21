@@ -162,11 +162,19 @@ final class RunBroker {
             ).listeners
         }
 
-        // A person may have taken a while to answer.
+        // A person may have taken a while to answer. What they were asked
+        // about is what the command gets: a field that held no secret
+        // then and holds one now would put a secret in its hands that
+        // nobody said yes to, of a record that may not be handed to
+        // programs at all.
         resolved = try resolved.map { item in
             var item = item
             item.record = try daemon.current(item.record)
-            item.field = try item.record.resolveField(item.binding.pointer.field)
+            let field = try item.record.resolveField(item.binding.pointer.field)
+            guard field.name == item.field.name, field.isSecret == item.field.isSecret else {
+                throw CredValetError.failed("\(item.record.ref) was changed while this request was waiting. Try again.")
+            }
+            item.field = field
             return item
         }
 
