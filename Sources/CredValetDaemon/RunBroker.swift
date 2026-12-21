@@ -371,10 +371,18 @@ final class RunBroker {
             // placeholder itself and is turned away by the service. That
             // looks like a wrong key, so say what happened.
             let names = delivery.filter { $0.value == "proxy" }.keys.sorted().joined(separator: ", ")
-            let hint = "\(Brand.cli): \(names) held a placeholder, and no request of this command reached "
-                + "\(Brand.name)'s proxy with it. If the command failed because of that, it does not use "
-                + "the proxy settings; run it again with `--mode environment`.\n"
-            try? Wire.writeAll(Data(hint.utf8), to: descriptors[2])
+            var hint = "\(Brand.cli): \(names) held a placeholder, and no request of this command reached "
+                + "\(Brand.name)'s proxy with it. If the command failed because of that, it ignores the proxy "
+                + "settings or does not accept the proxy's certificate. Make the request with "
+                + "`\(Brand.cli) http` instead."
+            // The other mode hands the value over. It is a way out only
+            // for a record a person has allowed that for. For any other it
+            // would be refused, and naming it would have an agent ask for
+            // the record to be opened.
+            if proxied.allSatisfy(\.record.allowEnvironment) {
+                hint += " Or run it again with `--mode environment`, which hands it the value."
+            }
+            try? Wire.writeAll(Data((hint + "\n").utf8), to: descriptors[2])
         }
         return Run.Reply(exitCode: exitCode)
     }

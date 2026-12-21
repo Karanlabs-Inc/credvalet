@@ -4,6 +4,10 @@ All notable changes to CredValet are documented here. Releases follow [Semantic 
 
 ## [Unreleased]
 
+### Fixed
+
+- When a command failed without its request reaching the proxy, `credvalet run` said to run it again with `--mode environment`, which is refused for a key that CredValet can send itself. It now points to `credvalet http`, and names the other mode only for a record that may be handed to programs.
+
 ## [0.2.1] - 2026-12-21
 
 CredValet now says when there is a newer release, and installs it when you tell it to. To know about one it asks GitHub once a day for the number of the latest release: **Added** says what that request carries and where the switch is.
