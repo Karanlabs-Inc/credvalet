@@ -16,7 +16,8 @@ final class UnrecordedUseTests: XCTestCase {
     override func setUpWithError() throws {
         harness = try Harness()
         server = try EchoServer()
-        try harness.add(ref, secret: secret, hosts: [server.origin], auth: .bearer)
+        // Used in requests and, in one test, handed to a command.
+        try harness.add(ref, secret: secret, hosts: [server.origin], auth: .bearer, allowEnvironment: true)
         harness.approver.forget()
         // The entries counted here are those of the uses. An answer that
         // held the secret would add one of its own.

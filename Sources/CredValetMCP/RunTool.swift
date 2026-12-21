@@ -44,7 +44,7 @@ extension CredValetTools {
                     ],
                     "mode": [
                         "type": "string", "enum": ["auto", "proxy", "environment"],
-                        "description": "How the secret reaches the command. \"auto\" (the default) uses the proxy when the record allows it, so the command never holds the secret.",
+                        "description": "How the secret reaches the command. \"auto\" (the default) uses the proxy when the record allows it, so the command never holds the secret. \"environment\" is refused for a record that may not be handed to programs (may_go_in_environment in \(Self.name("describe"))): only a person can change that, so do not ask for it to get around a rule.",
                     ],
                 ],
                 "required": ["command"],

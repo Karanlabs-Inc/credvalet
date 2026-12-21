@@ -303,6 +303,17 @@ public struct Record: Codable, Sendable, Equatable, Identifiable {
         hosts.contains { $0.matches(scheme: scheme, host: host, port: port) }
     }
 
+    /// Whether a new record is handed to programs when nobody says.
+    ///
+    /// Not if there is another way to use it: an SSH key signs, and a key
+    /// with hosts and a recipe is sent by the daemon or put in by the
+    /// proxy. Either way no program holds the value, so none can read it
+    /// or use it where the record's hosts and rules do not reach. A
+    /// record with no such way can only be handed over, and is.
+    public static func handsOverByDefault(kind: RecordKind, sentInRequests: Bool) -> Bool {
+        kind != .sshKey && !sentInRequests
+    }
+
     /// True if the record can be used without the secret entering the
     /// caller's process: it says where the secret goes and how.
     public var supportsBrokeredHTTP: Bool {

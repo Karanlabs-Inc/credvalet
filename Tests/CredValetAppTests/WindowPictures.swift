@@ -310,7 +310,9 @@ final class WindowPictures: XCTestCase {
 
     /// Records of every kind, with made-up values.
     private func fill(_ vault: TestVault) throws {
-        let stripe = try vault.add("myapp/stripe", title: "Stripe, test mode")
+        // The three that commands are run with below are handed to them:
+        // this vault has no proxy to put them into requests.
+        let stripe = try vault.add("myapp/stripe", title: "Stripe, test mode", allowEnvironment: true)
         var changes = RecordChanges()
         changes.environment = "dev"
         changes.tags = ["billing"]
@@ -318,9 +320,9 @@ final class WindowPictures: XCTestCase {
         changes.rules = try ["ask POST /v1/charges", "allow GET"].map { try AccessRule(parsing: $0) }
         try vault.settled { [changes] in try await $0.edit(stripe.ref, changes) }
 
-        try vault.add("myapp/anthropic", level: .strict)
+        try vault.add("myapp/anthropic", level: .strict, allowEnvironment: true)
         // A token that ends soon, for the mark in the list and on its page.
-        let token = try vault.add("shop/github", title: "CI token for the shop repository")
+        let token = try vault.add("shop/github", title: "CI token for the shop repository", allowEnvironment: true)
         var dated = RecordChanges()
         dated.expiresAt = Date().addingTimeInterval(12 * Lifecycle.day)
         try vault.settled { [dated] in try await $0.edit(token.ref, dated) }

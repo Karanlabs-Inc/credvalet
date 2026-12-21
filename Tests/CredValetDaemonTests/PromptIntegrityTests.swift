@@ -41,7 +41,7 @@ final class PromptIntegrityTests: XCTestCase {
     }
 
     func testWhatDecidesWhereASecretGoesIsAtTheTop() throws {
-        try harness.add("demo/anthropic")
+        try harness.add("demo/anthropic", allowEnvironment: true)
         let ref = try Ref("demo/anthropic")
         var changes = RecordChanges()
         changes.setFields = ["aaa": "first by name", "region": "eu"]

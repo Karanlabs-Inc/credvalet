@@ -51,7 +51,9 @@ struct AddRecordForm: Equatable {
     var auth = AuthSetting()
     var envName = ""
     var level: SecurityLevel = .standard
-    var allowEnvironment = true
+    /// What the person set the switch for handing the value to programs
+    /// to. Nil until they do.
+    private(set) var handOverChoice: Bool?
     var writeOnce = false
     var title = ""
     var notes = ""
@@ -138,6 +140,28 @@ struct AddRecordForm: Equatable {
 
     mutating func removeField(id: UUID) {
         fields.removeAll { $0.id == id && !$0.required }
+    }
+
+    /// Whether the value may be handed to programs.
+    ///
+    /// Until the person sets the switch it follows the rest of the form,
+    /// by the rule the daemon applies to `credvalet add`: a record that
+    /// says where its secret goes and how is used in requests, where no
+    /// program holds the value, and is not handed over. Any other can
+    /// only be handed over, and is. So the switch shows what will be
+    /// stored, and what the person chose stays as they chose it.
+    var allowEnvironment: Bool {
+        get {
+            handOverChoice ?? Record.handsOverByDefault(
+                kind: valueSource == .generateSSHKey ? .sshKey : kind, sentInRequests: saysWhereAndHow)
+        }
+        set { handOverChoice = newValue }
+    }
+
+    /// Whether the form, as it is filled in, names a host and a way to
+    /// attach the secret.
+    private var saysWhereAndHow: Bool {
+        isSentInRequests && !hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && auth.form != .none
     }
 
     /// Whether the record can say where its secret is sent.

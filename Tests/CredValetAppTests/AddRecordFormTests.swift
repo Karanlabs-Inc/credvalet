@@ -307,6 +307,43 @@ final class AddRecordFormTests: XCTestCase {
         XCTAssertNil(problem(empty), "fields left empty are simply not sent")
     }
 
+    // MARK: Handing the value to programs
+
+    /// The switch starts where the daemon would put it for `credvalet add`:
+    /// off for a record that can be used in requests, on for one that
+    /// can only be handed over. Once the person sets it, it stays.
+    func testTheHandOverSwitchFollowsTheFormUntilThePersonSetsIt() throws {
+        // A service the catalog knows: hosts and a recipe.
+        var stripe = form("myapp/stripe")
+        XCTAssertFalse(stripe.allowEnvironment)
+        XCTAssertEqual(try stripe.submission(existing: []).draft.allowEnvironment, false)
+
+        // Nothing says where the secret goes: handing it over is all there is.
+        var plain = form("myapp/internal")
+        XCTAssertTrue(plain.allowEnvironment)
+        XCTAssertEqual(try plain.submission(existing: []).draft.allowEnvironment, true)
+        // A host alone does not say how, a host and a recipe do.
+        plain.edit(\.hosts, to: "api.internal.example")
+        XCTAssertTrue(plain.allowEnvironment)
+        plain.edit(\.auth, to: AuthSetting(AuthRecipe.bearer))
+        XCTAssertFalse(plain.allowEnvironment)
+        plain.edit(\.hosts, to: "  ")
+        XCTAssertTrue(plain.allowEnvironment)
+
+        // What the person chose is not taken back by the rest of the form.
+        stripe.allowEnvironment = true
+        stripe.edit(\.hosts, to: "api.stripe.com")
+        XCTAssertTrue(stripe.allowEnvironment)
+        XCTAssertEqual(try stripe.submission(existing: []).draft.allowEnvironment, true)
+        plain.allowEnvironment = false
+        XCTAssertFalse(plain.allowEnvironment)
+
+        // A key that signs is not handed over.
+        var key = form("keys/box")
+        key.choose(source: .generateSSHKey)
+        XCTAssertFalse(key.allowEnvironment)
+    }
+
     // MARK: What is sent
 
     func testATypedValueIsSentWithEverythingTheFormShows() throws {

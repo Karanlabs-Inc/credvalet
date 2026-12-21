@@ -187,7 +187,10 @@ final class RecordListModelTests: XCTestCase {
     // MARK: How to use a record
 
     func testCommandLinesForAKeyOfAKnownService() throws {
+        // Not handed to programs, and a command can be run with it all
+        // the same: the proxy puts it into the command's requests.
         let stripe = try vault.owner.record(try Ref("myapp/stripe"))
+        XCTAssertFalse(stripe.allowEnvironment)
         XCTAssertEqual(UsageHints.hints(for: stripe).map(\.command), [
             "credvalet run --with myapp/stripe -- <command>",
             "credvalet http myapp/stripe GET https://api.stripe.com/...",
@@ -212,13 +215,18 @@ final class RecordListModelTests: XCTestCase {
         XCTAssertEqual(commands.last, "credvalet://ops/prod/server")
     }
 
-    func testNoRunLineForASecretThatMayNotBeHandedToPrograms() throws {
+    func testNoRunLineForASecretThatNoProgramCanBeGiven() throws {
+        // Not handed to programs, and nothing says where it is sent, so
+        // the proxy has no request to put it into either.
         var changes = RecordChanges()
         changes.allowEnvironment = false
-        let stripe = try vault.settled { [changes] in try await $0.edit(try Ref("myapp/stripe"), changes) }
+        let database = try vault.settled { [changes] in try await $0.edit(try Ref("blog/db"), changes) }
+        XCTAssertEqual(UsageHints.hints(for: database).map(\.command), ["credvalet://blog/db"])
 
+        // A key the proxy sends keeps its line when it is not handed over.
+        let stripe = try vault.settled { [changes] in try await $0.edit(try Ref("myapp/stripe"), changes) }
         let commands = UsageHints.hints(for: stripe).map(\.command)
-        XCTAssertFalse(commands.contains { $0.hasPrefix("credvalet run") }, "\(commands)")
+        XCTAssertTrue(commands.contains("credvalet run --with myapp/stripe -- <command>"), "\(commands)")
         XCTAssertTrue(commands.contains("credvalet http myapp/stripe GET https://api.stripe.com/..."))
     }
 

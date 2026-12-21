@@ -418,6 +418,12 @@ final class HTTPTests: XCTestCase {
     /// Saying yes to a request the daemon sends is not saying yes to
     /// handing the secret to a program.
     func testAnApprovalForRequestsDoesNotCoverHandingTheSecretOut() throws {
+        // A record that is sent in requests is handed to a program only
+        // if that was said for it. Here it was.
+        var handed = RecordChanges()
+        handed.allowEnvironment = true
+        _ = try harness.call(Edit(ref: try Ref(ref), changes: handed))
+        harness.approver.forget()
         // An approval that lasts: the service does not send the key back.
         server.isQuiet = true
         _ = try call("GET", "/v1/models")

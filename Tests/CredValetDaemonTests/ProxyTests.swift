@@ -288,6 +288,21 @@ final class ProxyTests: XCTestCase {
     }
 
     func testTheModeCanBeChosen() throws {
+        // A record the proxy can serve is not handed to a command for the
+        // asking: the command would hold the value, and the record's
+        // hosts and rules would not bind it. Nobody is asked, either.
+        harness.approver.forget()
+        let refused = assertFails(.denied) { try run("printf %s \"${#KEY}\"", mode: .environment) }
+        XCTAssertTrue(refused.contains("demo/local may not be handed to a program"), refused)
+        XCTAssertTrue(refused.contains("credvalet edit demo/local --allow-env true"), refused)
+        XCTAssertTrue(harness.approver.requests.isEmpty)
+        // A person can say that it may be.
+        var changes = RecordChanges()
+        changes.allowEnvironment = true
+        _ = try harness.call(Edit(ref: try Ref("demo/local"), changes: changes))
+        XCTAssertTrue(harness.approver.requests.last?.details.contains {
+            $0.hasPrefix("may be handed to programs: true") && $0.contains("not bound by the record's hosts and rules")
+        } ?? false, "\(harness.approver.requests.last?.details ?? [])")
         // In the environment the command holds the value itself.
         let handed = try run("printf %s \"${#KEY}\"", mode: .environment)
         XCTAssertEqual(handed.output, String(secret.count))

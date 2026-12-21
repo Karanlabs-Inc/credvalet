@@ -165,6 +165,13 @@ public enum SecretUse: String, Codable, Sendable {
     case environment
     /// It signs an SSH authentication challenge or a git commit.
     case ssh
+    /// A field of the record that is not a secret is placed in a child
+    /// process's environment: a host name, an account id. Whoever may
+    /// describe the record can read that field, so nothing is handed over
+    /// and a record whose secret stays in the vault allows it. It is a use
+    /// all the same: the daemon starts a program for it, and a person is
+    /// asked as for any other.
+    case field
 
     /// Whether the secret leaves the daemon. In every other use the daemon
     /// keeps it and does the work itself.
@@ -280,7 +287,10 @@ public enum Policy {
             let instead = record.kind == .sshKey
                 ? "use it with `\(Brand.cli) ssh`, which signs with it"
                 : "use it through `\(Brand.cli) http` or the proxy"
-            return .deny(reason: "\(record.ref) may not be handed to a program; \(instead)")
+            // Only a person can change that, and is asked when it is tried.
+            return .deny(reason:
+                "\(record.ref) may not be handed to a program; \(instead). "
+                + "A person can allow it with `\(Brand.cli) edit \(record.ref) --allow-env true`")
         }
 
         var ruleAction: RuleAction?

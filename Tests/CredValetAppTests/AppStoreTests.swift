@@ -249,8 +249,8 @@ final class AppStoreTests: XCTestCase {
     // MARK: Approvals, rules, settings
 
     func testApprovalsInEffectAreListedAndCanBeEnded() async throws {
-        try vault.add("myapp/stripe")
-        try vault.add("blog/openai")
+        try vault.add("myapp/stripe", allowEnvironment: true)
+        try vault.add("blog/openai", allowEnvironment: true)
         store.attach(vault.daemon)
 
         let vault = try XCTUnwrap(self.vault)

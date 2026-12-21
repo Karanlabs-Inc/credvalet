@@ -87,9 +87,12 @@ final class WriteCommandTests: XCTestCase {
     /// How long the value of a record is, learned without seeing it: a
     /// command is handed the value and counts it.
     private func length(of ref: String) throws -> Int? {
-        let result = try harness.run(
-            ["/bin/sh", "-c", "printf %s \"$VALUE\" | /usr/bin/wc -c"], bindings: ["VALUE": ref], mode: .environment)
-        return Int(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+        let name = try Ref(ref)
+        return try harness.daemon.state.read { vault -> Int? in
+            guard let record = vault.record(name), let field = record.primarySecretField else { return nil }
+            let value = try vault.revealValue(of: record, field: field.name)
+            return String(decoding: value, as: UTF8.self).withoutTrailingLineEnds.utf8.count
+        }
     }
 
     // MARK: rotate
@@ -155,7 +158,9 @@ final class WriteCommandTests: XCTestCase {
             "SERVICE_TOKEN=\(made(31))", "service_token=\(made(32))", "SERVICE__TOKEN=\(made(33))",
             "GITHUB_TOKEN=\(made(40))", "GH_TOKEN=\(made(41))", "PORT=3000",
         ])
-        let result = try tool.run(["import", ".env"], in: folder)
+        // Handed to the command below, which counts them: said here,
+        // because two of them are keys of a service the catalog knows.
+        let result = try tool.run(["import", ".env", "--allow-env"], in: folder)
         XCTAssertEqual(result.status, 0, result.error)
         XCTAssertEqual(result.output, """
             added     credvalet://shop/service-token
@@ -190,6 +195,10 @@ final class WriteCommandTests: XCTestCase {
         XCTAssertEqual(
             try lengths(["SERVICE_TOKEN", "service_token", "SERVICE__TOKEN", "GITHUB_TOKEN", "GH_TOKEN"], in: folder),
             "31 32 33 40 41")
+        XCTAssertTrue(try harness.call(Describe(ref: try Ref("shop/github"))).allowEnvironment)
+        XCTAssertTrue(harness.approver.requests.first?.details.contains {
+            $0.contains("may also be handed to programs")
+        } ?? false, "the person was not told that these keys are handed to programs")
         // All five are in the vault, so all five may go from the file.
         XCTAssertTrue(result.error.contains("remove these from the file: SERVICE_TOKEN, service_token, SERVICE__TOKEN, GITHUB_TOKEN, GH_TOKEN\n"), result.error)
         XCTAssertFalse(result.error.contains("Keep these"), result.error)
@@ -275,6 +284,9 @@ final class WriteCommandTests: XCTestCase {
         let result = try tool.run(["import", ".env"], in: folder)
         XCTAssertEqual(result.status, 0, result.error)
         XCTAssertEqual(result.output, "added     credvalet://shop/resend\nskipped   credvalet://shop/openai  (exists)\n")
+        // A key of a service the catalog knows is sent in requests, and
+        // is not handed to programs unless the import says so.
+        XCTAssertFalse(try harness.call(Describe(ref: try Ref("shop/resend"))).allowEnvironment)
         // The variable is not pointed at a record that may hold something else.
         XCTAssertEqual(manifest(in: folder), header + "RESEND_API_KEY=credvalet://shop/resend\n")
         XCTAssertEqual(try length(of: "shop/openai"), 20)

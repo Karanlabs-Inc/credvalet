@@ -152,9 +152,12 @@ final class ExpiryDaemonTests: XCTestCase {
 
     private var owner: OwnerAccess { harness.daemon.owner }
 
-    private func add(expires: Date?) throws -> RecordInfo {
+    /// - Parameter handed: whether the record may be handed to programs.
+    ///   Left to the daemon if nil.
+    private func add(expires: Date?, handed: Bool? = nil) throws -> RecordInfo {
         try harness.call(Add(
-            record: RecordDraft(ref: try Ref(ref), expiresAt: expires), secrets: [SecretInput(value: Data(secret.utf8))]))
+            record: RecordDraft(ref: try Ref(ref), allowEnvironment: handed, expiresAt: expires),
+            secrets: [SecretInput(value: Data(secret.utf8))]))
     }
 
     private func expiry() throws -> Date? {
@@ -220,7 +223,7 @@ final class ExpiryDaemonTests: XCTestCase {
     }
 
     func testADateIsNotWhatAnApprovalWasGivenFor() throws {
-        _ = try add(expires: nil)
+        _ = try add(expires: nil, handed: true)
         _ = try harness.run(["/usr/bin/true"], bindings: ["K": ref])
         XCTAssertEqual(try harness.call(ListGrants()).grants.count, 1)
         var changes = RecordChanges()

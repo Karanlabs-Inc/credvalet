@@ -330,6 +330,20 @@ extension Daemon {
             plain = false
             details.append("it is attached as: \(auth.summary) (chosen by the requester)")
         }
+        // A record that says where its secret goes and how can be used
+        // without any program holding the value. Handing it to one is
+        // the weaker way: the program can read it and pass it on, and
+        // the record's hosts and rules do not bind the requests it then
+        // makes itself. So that is not on unless somebody asks for it,
+        // and the person is told that somebody did.
+        let brokered = kind.isSentInRequests && !hosts.isEmpty && auth != nil
+        let handedToPrograms = draft.allowEnvironment ?? Record.handsOverByDefault(kind: kind, sentInRequests: brokered)
+        if brokered, handedToPrograms {
+            plain = false
+            details.append(
+                "it may also be handed to programs, which can then read it and are not bound by its hosts and rules "
+                + "(asked for by the requester)")
+        }
         let level = draft.level ?? .standard
         if level != .standard { plain = false }
         switch level {
@@ -344,9 +358,10 @@ extension Daemon {
             environment: Self.nonEmpty(draft.environment), tags: draft.tags ?? [],
             hosts: hosts, auth: auth, envName: Self.nonEmpty(draft.envName) ?? recipe?.environmentNames.first,
             level: level, rules: draft.rules ?? [], writeOnce: draft.writeOnce ?? false,
-            // An SSH key is used by signing with it. Unless someone asks
-            // for it, it is not something to hand to a program.
-            allowEnvironment: draft.allowEnvironment ?? (kind != .sshKey), notes: Self.nonEmpty(draft.notes),
+            // An SSH key is used by signing with it, and a key that is
+            // sent in requests by sending it. Unless someone asks for
+            // it, neither is something to hand to a program.
+            allowEnvironment: handedToPrograms, notes: Self.nonEmpty(draft.notes),
             expiresAt: draft.expiresAt)
         if let expires = draft.expiresAt {
             // A date somebody chose is shown, also in a long import.
@@ -356,6 +371,7 @@ extension Daemon {
         if !record.rules.isEmpty {
             plain = false
             details.append("access rules: \(record.rules.map(\.summary).joined(separator: "; "))")
+            if record.allowEnvironment { details.append(Self.rulesDoNotBindPrograms) }
         }
         if record.writeOnce { details.append("write once: its value is never shown again, in the app either") }
         for (name, value) in (draft.fields ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -380,6 +396,10 @@ extension Daemon {
         }
         return PlannedRecord(record: record, details: details, plain: plain)
     }
+
+    /// For a record that has rules and is handed to programs all the same.
+    static let rulesDoNotBindPrograms =
+        "note: its rules do not bind a program that is handed the value, which makes its requests itself"
 
     /// Says where the values come from, for the prompt.
     static func sourceDetails(_ secrets: [SecretInput]) -> [String] {
@@ -856,9 +876,34 @@ extension Daemon {
             record.writeOnce = writeOnce
         }
         if let allow = changes.allowEnvironment, allow != record.allowEnvironment {
-            first.append("may be handed to programs: \(allow)")
+            first.append(
+                "may be handed to programs: \(allow)"
+                + (allow && record.supportsBrokeredHTTP
+                    ? " (a program that holds the value can read it, and is not bound by the record's hosts and rules)" : ""))
             policy.append(allow ? "may be handed to programs" : "not handed to programs")
             record.allowEnvironment = allow
+        }
+        // A record that this change makes usable in requests no longer
+        // has to be handed to programs to be of any use, and what holds
+        // for a new record holds for it: it is not, unless somebody says
+        // so. Said in the prompt, as every change is. In the app the
+        // switch is on the form the person saves, and stays as they
+        // left it.
+        if origin == .client, changes.allowEnvironment == nil, record.allowEnvironment,
+           !original.supportsBrokeredHTTP, record.supportsBrokeredHTTP
+        {
+            first.append(
+                "may be handed to programs: false. It can be used in requests now, where no program holds it "
+                + "(`\(Brand.cli) edit \(record.ref) --allow-env true` goes on handing it over)")
+            policy.append("not handed to programs")
+            record.allowEnvironment = false
+        }
+        // Rules are about requests the daemon sends or lets through.
+        // Whoever writes them should know which requests those are not.
+        if record.allowEnvironment, !record.rules.isEmpty,
+           record.rules != original.rules || !original.allowEnvironment
+        {
+            first.append(Self.rulesDoNotBindPrograms)
         }
 
         for (name, value) in (changes.setFields ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -942,11 +987,20 @@ extension Daemon {
         // Say what a yes covers for the records that were asked for, and
         // nothing that does not apply to them.
         var details: [String] = []
-        let handed = records.contains { $0.allowEnvironment }
+        let handedOver = records.filter(\.allowEnvironment)
+        let handed = !handedOver.isEmpty
         if records.contains(where: { $0.kind != .sshKey }) || handed {
-            details.append(
-                "This covers requests made through \(Brand.name)"
-                + (handed ? " and handing the secrets to programs it starts." : "."))
+            // A record that may not be handed to programs is not handed
+            // over under a session either, and the line says which is which.
+            var line = "This covers requests made through \(Brand.name)"
+            if handedOver.count == records.count {
+                line += " and handing the secrets to programs it starts."
+            } else if handed {
+                line += ", and handing \(handedOver.map(\.ref.path).joined(separator: ", ")) to programs it starts. The others are not handed over."
+            } else {
+                line += "."
+            }
+            details.append(line)
         }
         if records.contains(where: { $0.kind == .sshKey }) {
             details.append("For SSH keys it covers every login and every signature made with them.")
@@ -996,9 +1050,11 @@ extension Daemon {
                     approved[destination.endpoint.description] = destination.program?.approved
                 }
             }
+            // Handing over is part of the session for the records the
+            // person was told it is, and for no other.
             return state.addGrant(
                 record: item.record, requester: requester, duration: request.duration, session: session,
-                handsOver: true, listeners: approved)
+                handsOver: item.record.allowEnvironment, listeners: approved)
         }
         approvedAfterMaskedAnswer(records, lasting: true, requester: requester, duration: request.duration)
         return ListGrants.Reply(grants: grants)

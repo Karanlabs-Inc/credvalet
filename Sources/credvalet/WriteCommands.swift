@@ -199,8 +199,11 @@ struct AddCommand: ParsableCommand {
     @Flag(name: .customLong("write-once"), help: "Never display the value again, not even in the app.")
     var writeOnce = false
 
-    @Flag(name: .customLong("no-env"), help: "Never hand the value to a program. Usable through `http` and the proxy only.")
+    @Flag(name: .customLong("no-env"), help: "Never hand the value to a program. Usable through `http` and the proxy only. This is how a record with hosts and an auth recipe starts out.")
     var noEnvironment = false
+
+    @Flag(name: .customLong("allow-env"), help: "Let the value be handed to a program, for a record that has hosts and an auth recipe. The program can read it, and the record's hosts and rules do not bind it.")
+    var allowEnvironment = false
 
     @Flag(name: .customLong("generate-ssh-key"), help: "Generate a new Ed25519 SSH key in the vault.")
     var generateSSHKey = false
@@ -216,6 +219,9 @@ struct AddCommand: ParsableCommand {
 
     func run() throws {
         try attempt {
+            guard !(noEnvironment && allowEnvironment) else {
+                throw CredValetError.invalid("--no-env and --allow-env say opposite things: give one of them")
+            }
             var secrets: [SecretInput] = []
             if generateSSHKey {
                 guard source.isUnspecified else {
@@ -234,7 +240,8 @@ struct AddCommand: ParsableCommand {
                 environment: environment, tags: tags.isEmpty ? nil : tags, fields: try parseFields(fields),
                 hosts: recipe.hosts.isEmpty ? nil : recipe.hosts, auth: try recipe.recipe(),
                 envName: envName, level: level, writeOnce: writeOnce ? true : nil,
-                allowEnvironment: noEnvironment ? false : nil, notes: notes, expiresAt: expires?.date)
+                allowEnvironment: noEnvironment ? false : (allowEnvironment ? true : nil), notes: notes,
+                expiresAt: expires?.date)
             let record = try connect().call(Add(record: draft, secrets: secrets))
             if !generateSSHKey, source.asksHere, let value = secrets.first?.value {
                 warn("Stored a value of \(SecretSourceOptions.size(of: value)).")
@@ -370,7 +377,7 @@ struct EditCommand: ParsableCommand {
     @Option(name: .customLong("write-once"), help: "true or false.")
     var writeOnce: Bool?
 
-    @Option(name: .customLong("allow-env"), help: "true or false: whether the value may be handed to a program.")
+    @Option(name: .customLong("allow-env"), help: "true or false: whether the value may be handed to a program, which can then read it and is not bound by the record's hosts and rules.")
     var allowEnvironment: Bool?
 
     @Option(help: "Free-text notes. Empty to clear.")
@@ -472,6 +479,9 @@ struct ImportCommand: ParsableCommand {
     @Option(help: "Level for the new records.")
     var level: SecurityLevel?
 
+    @Flag(name: .customLong("allow-env"), help: "Let the new records be handed to a program, also those of services \(Brand.displayName) can send requests for. Such a program can read the value, and the record's hosts and rules do not bind it.")
+    var allowEnvironment = false
+
     @OptionGroup var output: OutputOptions
 
     func run() throws {
@@ -487,7 +497,8 @@ struct ImportCommand: ParsableCommand {
             let source = Printable.clean(url.lastPathComponent)
 
             let plan = ImportPlan(
-                entries: DotEnv.parse(text), project: projectSlug, environment: environmentName, all: all, level: level)
+                entries: DotEnv.parse(text), project: projectSlug, environment: environmentName, all: all, level: level,
+                allowEnvironment: allowEnvironment)
             for note in plan.notes { warn(note) }
 
             if dryRun {
@@ -633,7 +644,13 @@ struct ImportPlan {
     /// What a person should be told about the names that were chosen.
     var notes: [String] = []
 
-    init(entries: [DotEnv.Entry], project: String, environment: String?, all: Bool, level: SecurityLevel?) {
+    /// - Parameter allowEnvironment: whether the records are to be handed
+    ///   to programs whatever they are. Left to the daemon otherwise,
+    ///   which hands over only what cannot be used in another way.
+    init(
+        entries: [DotEnv.Entry], project: String, environment: String?, all: Bool, level: SecurityLevel?,
+        allowEnvironment: Bool = false
+    ) {
         // A variable that is set twice has the value a program reading
         // the file would end up with: the last one.
         var order: [String] = []
@@ -695,7 +712,7 @@ struct ImportPlan {
             let draft = RecordDraft(
                 ref: ref, kind: definition?.kind ?? (isURL ? .database : .apiKey),
                 service: definition?.id, environment: environment,
-                envName: name, level: level)
+                envName: name, level: level, allowEnvironment: allowEnvironment ? true : nil)
             items.append(Item(variable: name, ref: ref, add: Add(record: draft, secrets: [SecretInput(value: Data(value.utf8))])))
         }
     }

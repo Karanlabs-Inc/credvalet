@@ -142,7 +142,9 @@ final class WithdrawnRequestTests: XCTestCase {
         approver = HoldingApprover()
         harness = try Harness(sshAgent: sshAgent, proxy: proxy, approver: approver)
         server = try EchoServer()
-        try harness.add(ref, hosts: [server.origin], auth: .bearer)
+        // Some of these hand it to a command, which has to be said for
+        // a record that can be sent in requests.
+        try harness.add(ref, hosts: [server.origin], auth: .bearer, allowEnvironment: true)
         approver.hold()
     }
 
@@ -600,7 +602,7 @@ final class WithdrawnCommandTests: XCTestCase {
         let scratch = harness.home.appendingPathComponent("scratch")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         tool = CommandLineTool(vault: harness.home, directory: scratch)
-        try harness.add(ref, hosts: ["https://api.example.com"], auth: .bearer)
+        try harness.add(ref, hosts: ["https://api.example.com"], auth: .bearer, allowEnvironment: true)
         approver.hold()
     }
 

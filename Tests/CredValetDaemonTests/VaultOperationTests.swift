@@ -152,7 +152,7 @@ final class VaultOperationTests: XCTestCase {
     }
 
     func testEditingAsksListsTheChangesAndEndsApprovals() throws {
-        try harness.add("demo/anthropic")
+        try harness.add("demo/anthropic", allowEnvironment: true)
         let ref = try Ref("demo/anthropic")
         // An approval that is in effect.
         _ = try harness.run(["/usr/bin/true"], bindings: ["K": "demo/anthropic"])
@@ -231,7 +231,8 @@ final class VaultOperationTests: XCTestCase {
         XCTAssertEqual(token.hosts, ["api.github.com", "uploads.github.com"])
         XCTAssertNotNil(token.auth)
         XCTAssertEqual(token.envName, "GITHUB_TOKEN")
-        XCTAssertEqual(token.uses, ["http", "proxy", "run"])
+        // Sent in requests, and so not handed to programs unless that is asked for.
+        XCTAssertEqual(token.uses, ["http", "proxy"])
     }
 
     func testAKeyThatSignsCannotBeGivenAPlaceToBeSentTo() throws {
@@ -370,7 +371,7 @@ final class VaultOperationTests: XCTestCase {
     }
 
     func testEverythingIsLoggedAndTheLogChecksOut() throws {
-        try harness.add("demo/anthropic")
+        try harness.add("demo/anthropic", allowEnvironment: true)
         harness.approver.denyAll()
         assertFails(.denied) { try harness.call(Remove(ref: try Ref("demo/anthropic"))) }
         assertFails(.denied) { try harness.run(["/usr/bin/true"], bindings: ["K": "demo/anthropic"]) }

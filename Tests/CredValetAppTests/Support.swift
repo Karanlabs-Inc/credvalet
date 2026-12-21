@@ -100,11 +100,11 @@ final class TestVault: @unchecked Sendable {
         _ ref: String, secret: String = TestVault.madeUpSecret(), kind: RecordKind? = nil,
         title: String? = nil, service: String? = nil, hosts: [String]? = nil, auth: AuthRecipe? = nil,
         envName: String? = nil, level: SecurityLevel? = nil, fields: [String: String]? = nil,
-        writeOnce: Bool? = nil
+        writeOnce: Bool? = nil, allowEnvironment: Bool? = nil
     ) throws -> RecordInfo {
         let draft = RecordDraft(
             ref: try Ref(ref), kind: kind, title: title, service: service, fields: fields, hosts: hosts,
-            auth: auth, envName: envName, level: level, writeOnce: writeOnce)
+            auth: auth, envName: envName, level: level, writeOnce: writeOnce, allowEnvironment: allowEnvironment)
         return try settled { try await $0.add(draft, secrets: [SecretInput(value: Data(secret.utf8))]) }
     }
 

@@ -63,7 +63,8 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(stripe["environment"], "prod")
         XCTAssertEqual(stripe["env_name"], "STRIPE_SECRET_KEY")
         XCTAssertEqual(stripe["hosts"], ["api.stripe.com", "files.stripe.com"])
-        XCTAssertEqual(stripe["uses"], ["http", "proxy", "run"])
+        // Sent in requests, so not handed to a command unless a person said so.
+        XCTAssertEqual(stripe["uses"], ["http", "proxy"])
         XCTAssertEqual(records.first { $0["ref"] == "credvalet://acme/github" }?["kind"], "token")
         let deploy = try XCTUnwrap(records.first { $0["ref"] == "credvalet://acme/deploy" })
         XCTAssertEqual(deploy["kind"], "server")
@@ -125,7 +126,7 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(reply["hosts"], [.string(server.origin)])
         XCTAssertEqual(reply["tags"], ["billing", "db"])
         XCTAssertEqual(reply["protection"], "strict")
-        XCTAssertEqual(reply["may_go_in_environment"], true)
+        XCTAssertEqual(reply["may_go_in_environment"], false)
         XCTAssertEqual(reply["notes"], "rotate monthly")
         XCTAssertNotNil(reply["updated"]?.string)
         XCTAssertEqual(reply["sent_as"]?["headers"]?["Authorization"], "Bearer {secret}", "the recipe is a template, not a value")
@@ -264,7 +265,7 @@ final class ToolTests: XCTestCase {
     }
 
     func testWithUsesTheRecordsOwnVariableName() throws {
-        try harness.add("acme/stripe", secret: "stripe-FAKE-value-000000000001")
+        try harness.add("acme/stripe", secret: "stripe-FAKE-value-000000000001", allowEnvironment: true)
         try harness.add("demo/unnamed")
 
         var reply = session.call("credvalet_run", [

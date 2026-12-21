@@ -204,7 +204,9 @@ enum UsageHints {
     static func hints(for record: RecordInfo) -> [Hint] {
         var hints: [Hint] = []
         let uses = record.uses
-        if uses.contains("run") {
+        // Handed to the program, or put into its requests by the proxy:
+        // either way it is one command.
+        if uses.contains("run") || uses.contains("proxy") {
             let command = record.envName != nil
                 ? "\(Brand.cli) run --with \(record.ref.path) -- <command>"
                 : "\(Brand.cli) run -e NAME=\(record.ref.url) -- <command>"

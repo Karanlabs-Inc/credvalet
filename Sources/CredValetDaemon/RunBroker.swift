@@ -111,14 +111,21 @@ final class RunBroker {
                 + "(\(shownLength) characters, and \(Daemon.maximumPromptAction) fit). "
                 + "Put it in a script and run that.")
         }
-        var seen = Set<UUID>()
+        // How much a use asks for: a field that is not a secret, a
+        // placeholder for the secret, the secret itself.
+        func weight(_ use: SecretUse) -> Int { use == .environment ? 2 : use == .proxy ? 1 : 0 }
         var uses: [IntendedUse] = []
         for item in resolved {
-            // A record bound to two variables is still one use, unless one
-            // of them puts it in the environment.
-            let use: SecretUse = item.viaProxy ? .proxy : .environment
-            if seen.insert(item.record.id).inserted || use == .environment {
-                uses.removeAll { $0.record.id == item.record.id && use == .environment }
+            // A field that is not a secret is shown to whoever describes
+            // the record. In a variable it hands nothing over, so it is
+            // not refused for a record whose secret stays in the vault.
+            // The command is still asked about.
+            let use: SecretUse = item.viaProxy ? .proxy : item.field.isSecret ? .environment : .field
+            // A record bound to several variables is still one use: the
+            // one that asks for the most.
+            let earlier = uses.first { $0.record.id == item.record.id }?.use
+            if earlier.map({ weight(use) > weight($0) }) ?? true {
+                uses.removeAll { $0.record.id == item.record.id }
                 var intended = IntendedUse(record: item.record, use: use, request: nil)
                 // A placeholder may be filled in on the way to a program
                 // on this machine. Whoever listens there now is named in
@@ -138,7 +145,7 @@ final class RunBroker {
             // program does: once it holds a value, it can pass it on. That
             // warning travels as names and not as a line among these,
             // which quote a path and a directory the client chose.
-            let handed = resolved.filter { !$0.viaProxy }.map(\.binding.name)
+            let handed = resolved.filter { !$0.viaProxy && $0.field.isSecret }.map(\.binding.name)
             let placeholders = resolved.filter(\.viaProxy).map(\.binding.name)
             if !placeholders.isEmpty {
                 details.append(

@@ -322,7 +322,7 @@ final class AppApproverTests: XCTestCase {
         let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
         let vault = try TestVault(approver: AppApprover(center: center))
         defer { vault.stop() }
-        try vault.add("myapp/stripe")
+        try vault.add("myapp/stripe", allowEnvironment: true)
         XCTAssertTrue(vault.owner.grants().isEmpty)
 
         let running = inBackground { try vault.run(["/usr/bin/true"], binding: "STRIPE_SECRET_KEY", to: "myapp/stripe") }
@@ -358,7 +358,7 @@ final class AppApproverTests: XCTestCase {
         let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
         let vault = try TestVault(approver: AppApprover(center: center))
         defer { vault.stop() }
-        try vault.add("myapp/stripe")
+        try vault.add("myapp/stripe", allowEnvironment: true)
 
         let running = inBackground { try vault.run(["/usr/bin/true"], binding: "KEY", to: "myapp/stripe") }
         await eventually { center.current != nil }
@@ -384,7 +384,7 @@ final class AppApproverTests: XCTestCase {
         let center = ApprovalCenter(presence: FixedPresence(present: true), timeout: 30)
         let vault = try TestVault(approver: AppApprover(center: center))
         defer { vault.stop() }
-        try vault.add("myapp/stripe", level: .strict)
+        try vault.add("myapp/stripe", level: .strict, allowEnvironment: true)
 
         let running = inBackground { try vault.run(["/usr/bin/true"], binding: "KEY", to: "myapp/stripe") }
         await eventually { center.current != nil }
