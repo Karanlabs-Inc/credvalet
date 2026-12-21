@@ -16,7 +16,7 @@ public enum Brand {
     /// Prefix of the environment variables the tools read.
     public static let environmentPrefix = "CREDVALET"
     /// Version of the tools. Bumped by hand until releases are automated.
-    public static let version = "0.2.0"
+    public static let version = "0.2.1"
     /// The repository on GitHub that releases are published in, as
     /// owner and name. `install.sh` carries the same.
     public static let repository = "Karanlabs-Inc/credvalet"

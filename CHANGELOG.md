@@ -4,6 +4,10 @@ All notable changes to CredValet are documented here. Releases follow [Semantic 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
+CredValet now says when there is a newer release, and installs it when you tell it to. To know about one it asks GitHub once a day for the number of the latest release: **Added** says what that request carries and where the switch is.
+
 ### Added
 
 - CredValet says when there is a newer release. The app shows a band at the top of its windows and a dot on its menu bar item, a command you type at a terminal says it in one line, `credvalet status` has a row for it, and the daemon in the background says it once in a dialog. What an agent reads from a command is not changed.
@@ -54,6 +58,7 @@ The first release of CredValet: a local macOS vault for the keys you hand to AI 
 - MCP server (`credvalet mcp`) with 8 tools, one-command setup (`credvalet setup`) for Claude Code, Codex, Gemini CLI, and OpenCode, Paste Guard chat prompt hooks, and `credvalet mcp-keys` migration for plaintext keys in other MCP server configs.
 - One-command installer (`install.sh`) and release pipeline (`scripts/release.sh`) producing universal Apple silicon and Intel builds signed with Developer ID, hardened runtime, and Apple notarization.
 
-[Unreleased]: https://github.com/Karanlabs-Inc/credvalet/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Karanlabs-Inc/credvalet/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Karanlabs-Inc/credvalet/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Karanlabs-Inc/credvalet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Karanlabs-Inc/credvalet/releases/tag/v0.1.0
