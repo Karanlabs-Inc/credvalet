@@ -1,9 +1,9 @@
 # Architecture
 
-credvalet is a local credential vault for people who work with AI coding agents.
-A person keeps API keys, tokens, SSH keys and server details in one place.
-An agent can ask credvalet to *use* a credential on its behalf. It cannot ask credvalet
-to *show* one.
+credvalet decides what AI coding agents may do with a person's credentials, and
+does it for them. A person keeps API keys, tokens, SSH keys and server details
+in its vault, approves uses and sets rules for them. An agent can ask credvalet
+to *use* a credential on its behalf. It cannot ask credvalet to *show* one.
 
 This document describes how the pieces fit together and where each decision
 is made in the code. What credvalet defends against, and where it stops, is in

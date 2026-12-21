@@ -801,7 +801,7 @@ struct SettingsPage: View {
                                     Text(verbatim: "\(Brand.displayName) \(Brand.version)")
                                         .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(Theme.textPrimary)
-                                    Text("Local macOS vault for AI coding agents.")
+                                    Text("Approvals, rules and a log for the keys your agents use.")
                                         .font(.system(size: 12))
                                         .foregroundStyle(Theme.textSecondary)
                                 }

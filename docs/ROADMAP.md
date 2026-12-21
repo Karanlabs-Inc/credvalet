@@ -4,7 +4,8 @@ Where credvalet is, and what comes next. Nothing here is a promise or a date.
 
 ## What exists today
 
-Version 0.1, macOS only, built from source.
+Version 0.2, macOS only: a signed and notarized release, or a build of your
+own.
 
 - **The vault.** API keys, tokens, logins, recovery codes, SSH keys,
   private keys, servers and free notes, grouped by project, service and
@@ -32,21 +33,21 @@ Version 0.1, macOS only, built from source.
   used, and `credvalet test` to ask a service whether a key still works.
 - **For people.** A menu bar app to search, copy, edit and approve, with
   Touch ID. An audit log that shows who used what and notices tampering.
+- **Installing and updating.** `install.sh` installs a release with one
+  command. The app and `credvalet update` say when there is a newer one and
+  install it when told to.
 
 ## Next
 
 Roughly in this order.
 
-1. **A release you can install.** `scripts/release.sh` makes one: the app
-   and the command line programs, signed with a Developer ID and the
-   hardened runtime, and notarized. `install.sh` installs it with one
-   command. 0.1.0 is the first. Still to do: a Homebrew cask, and start
-   at login for the app. A build of your own does not have the protection
-   of the master key that [SECURITY.md](../SECURITY.md) describes for
-   release builds.
-2. **Verification on a release build.** Keychain access lists, Touch ID
-   and the approval window have been built against documentation and
-   tested with stand-ins. They need to be checked on the real thing.
+1. **Easier to install.** A Homebrew cask, and start at login for the app.
+2. **Verification on a release build.** Touch ID, the approval window and
+   the keychain were tried by hand on one Mac, with a local build.
+   [SECURITY.md](../SECURITY.md#known-limits) says what was tried. Still
+   open: what the keychain asks when a release replaces the one before it,
+   the password in place of a finger, a Mac without Touch ID, and **Update
+   Now** in the app.
 3. **A command line tool that knows its daemon.** Before it sends a new
    secret, check the code signature of the process on the other end of
    the socket.
@@ -56,10 +57,11 @@ Roughly in this order.
 5. **SSH approvals that name the server.** Use OpenSSH's host-bound
    signatures and the known hosts of a server record, so that "log in as
    root" becomes "log in to web1 as root".
-6. **Go programs behind the proxy.** They ignore the certificate file. The
-   options are a per-user trust setting for credvalet's certificate authority,
-   which every program would then trust, or better support for the tools
-   people actually use. This needs a decision, not only code.
+6. **Older Go programs behind the proxy.** Since Go 1.27 a Go program accepts
+   the certificate file, if its own module asks for Go 1.27. For programs
+   built with Go 1.27 from an older module a setting in the command's
+   environment does the same, which `credvalet run` could set by itself. What
+   was built with an earlier Go needs a new build.
 7. **Rules that see more.** Query parameters in rules and prompts. Body
    matching for JSON requests where it can be done without buffering.
 8. **An audit log that cannot be set back.** Keep the end of the chain

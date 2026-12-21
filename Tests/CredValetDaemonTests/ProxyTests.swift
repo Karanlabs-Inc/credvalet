@@ -278,13 +278,23 @@ final class ProxyTests: XCTestCase {
         let result = try run("exit 3")
         XCTAssertEqual(result.exitCode, 3)
         XCTAssertTrue(result.error.contains("KEY held a placeholder"), result.error)
-        XCTAssertTrue(result.error.contains("--mode environment"), result.error)
+        XCTAssertTrue(result.error.contains("credvalet http"), result.error)
+        // This record is not handed to programs, so the hint does not send
+        // anybody to a mode that would be refused.
+        XCTAssertFalse(result.error.contains("--mode environment"), result.error)
         // No noise when the command went well, or when its request reached
         // the proxy and was turned away there.
         XCTAssertEqual(try run("true").error, "")
         let refused = try run("\(curl) -sS -f -o /dev/null -H \"X-Other: $KEY\" '\(server.origin)/x'")
         XCTAssertNotEqual(refused.exitCode, 0)
         XCTAssertFalse(refused.error.contains("held a placeholder"), refused.error)
+        // Where a person has allowed it, the other mode is a way out too.
+        var changes = RecordChanges()
+        changes.allowEnvironment = true
+        _ = try harness.call(Edit(ref: try Ref("demo/local"), changes: changes))
+        let allowed = try run("exit 3")
+        XCTAssertTrue(allowed.error.contains("credvalet http"), allowed.error)
+        XCTAssertTrue(allowed.error.contains("--mode environment"), allowed.error)
     }
 
     func testTheModeCanBeChosen() throws {
