@@ -1,9 +1,9 @@
 import ArgumentParser
 import CryptoKit
 import Foundation
-import Security
 import CredValetCore
 import CredValetMCP
+import CredValetUpdate
 
 // Running the daemon in the background, for a setup without the app.
 
@@ -327,10 +327,20 @@ struct BackgroundService {
         var standing = Standing(installed: false, daemon: nil, job: job(), answering: environment.servingDaemon())
         if let data = FileManager.default.contents(atPath: file.path) {
             standing.installed = true
-            let read = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-            standing.daemon = (read?["ProgramArguments"] as? [String])?.first
+            standing.daemon = Self.arguments(in: data)?.first
         }
         return standing
+    }
+
+    /// What the job's file starts the daemon with, the program first. Nil
+    /// if there is no file or it cannot be read.
+    func installedArguments() -> [String]? {
+        FileManager.default.contents(atPath: file.path).flatMap(Self.arguments)
+    }
+
+    private static func arguments(in file: Data) -> [String]? {
+        let read = try? PropertyListSerialization.propertyList(from: file, format: nil) as? [String: Any]
+        return read?["ProgramArguments"] as? [String]
     }
 }
 
@@ -364,18 +374,7 @@ extension BackgroundService {
     /// which keeps other programs of the same account from attaching to
     /// it. Nil if its signature cannot be read.
     static func isHardened(_ path: String) -> Bool? {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else {
-            return nil
-        }
-        var information: CFDictionary?
-        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let read = information as? [String: Any] else {
-            return nil
-        }
-        // A program that is not signed at all has no flags to read.
-        guard let flags = read[kSecCodeInfoFlags as String] as? UInt32 else { return false }
-        return flags & SecCodeSignatureFlags.runtime.rawValue != 0
+        CodeSignature.isHardened(URL(fileURLWithPath: path))
     }
 }
 

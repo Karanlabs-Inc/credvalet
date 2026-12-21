@@ -131,6 +131,19 @@ Use one or the other: one vault has one daemon. Both lines take the latest [rele
 
 With the command line setup, `credvalet service status` shows how the daemon stands and `credvalet service remove` takes it out again.
 
+### Updating
+
+CredValet says when there is a newer release, and installs it when you tell it to.
+
+- **The app** shows a band at the top of its windows and a dot on its menu bar item. **Update Now** downloads the release, checks it, puts it in the place of the app and restarts. Settings → Software Update has the same button, and **Check Now**.
+- **Command line**: `credvalet update` replaces `credvalet` and `credvaletd` where they are and starts the background daemon again. A command you type at a terminal says in one line when there is a newer release, and the background daemon says it once in a dialog. `credvalet update --check` only looks.
+
+An update is installed only if it is signed with this project's Developer ID and newer than what you have. Your vault and its key are not touched. A copy you built from source does not replace itself: update it with `git pull` and `./install.sh --build`.
+
+To know about a release, CredValet asks GitHub once a day for the number of the latest one. The request names the program and its version, and nothing about you or your vault. The switch is in Settings, or `credvalet update --auto-check off`. Nothing an agent runs is changed by any of this: the line is only said to a person at a terminal. [SECURITY.md](SECURITY.md#known-limits) has the details.
+
+Versions 0.1.0 and 0.2.0 do not look for releases. Update those once with the install line above.
+
 <details>
 <summary>Build from source</summary>
 

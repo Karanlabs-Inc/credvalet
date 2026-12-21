@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import CredValetCore
+import CredValetUpdate
 
 struct StatusCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -12,7 +13,7 @@ struct StatusCommand: ParsableCommand {
         try attempt {
             let status = try connect().call(Status())
             if output.json { return try Output.json(status) }
-            Output.table([
+            var rows = [
                 ["version", status.version],
                 ["daemon", "running (pid \(status.processID))"],
                 ["vault", status.home],
@@ -22,7 +23,12 @@ struct StatusCommand: ParsableCommand {
                 ["you are", "\(status.requester.summary)\(status.requester.isAgent ? ", an agent" : "")"],
                 ["ssh agent", status.sshAgentSocket ?? "off"],
                 ["proxy", status.proxyPort.map { "127.0.0.1:\($0)" } ?? "off"],
-            ])
+            ]
+            // What the last look found. Nothing is asked of GitHub here.
+            if let newer = UpdateStore().read().newer(than: ReleaseVersion(status.version) ?? .current) {
+                rows.insert(["update", "\(newer) is available: \(UpdateWording.command)"], at: 1)
+            }
+            Output.table(rows)
         }
     }
 }

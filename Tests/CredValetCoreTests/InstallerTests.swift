@@ -51,6 +51,14 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(repository.split(separator: "/").count, 2)
     }
 
+    /// The programs update themselves from where the installer installs
+    /// them, and take only what the same team signed. An installer that
+    /// named another would install what then refuses every update.
+    func testThePlaceAndTheTeamAreTheOnesTheProgramsUpdateFrom() throws {
+        XCTAssertEqual(try named("team"), Brand.releaseTeam)
+        XCTAssertEqual(try named("repository"), Brand.repository)
+    }
+
     func testTheScriptsAreShellThatParses() throws {
         let scripts = Self.checkout.appendingPathComponent("scripts")
         var files = [Self.installer]

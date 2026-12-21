@@ -8,6 +8,8 @@ struct MainView: View {
     @Bindable var navigation: MainNavigation
     let hotkeys: HotkeyController
     let appearance: AppearanceController
+    /// What is known about newer releases. Nil where nobody looks for one.
+    var updates: UpdateModel?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -129,6 +131,7 @@ struct MainView: View {
         VStack(spacing: 0) {
             DevelopmentBanner(options: store.options)
             OutsideChangeBanner(store: store)
+            UpdateBanner(updates: updates)
             ZStack(alignment: .bottomTrailing) {
                 page
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -181,6 +184,7 @@ struct MainView: View {
                 SettingsPage(
                     hotkeys: hotkeys,
                     appearance: appearance,
+                    updates: updates,
                     onShowChangelog: { navigation.isShowingChangelog = true }
                 )
             }

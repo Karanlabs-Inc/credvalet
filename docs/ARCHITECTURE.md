@@ -54,6 +54,7 @@ A reviewer can check this rule by reading one file: the list of operations in
 | `CredValetSSH` | ssh-agent protocol server and OpenSSH key handling. No dependency on the rest. |
 | `CredValetProxy` | Intercepting forward proxy built on SwiftNIO. No dependency on the rest. |
 | `CredValetMCP` | MCP server over stdio, agent setup, and the paste guard. A client of the daemon like the CLI. |
+| `CredValetUpdate` | Finds out about a newer release and installs it: the look at GitHub, the checks on what was downloaded, the swap. Knows `CredValetCore` only, and nothing about records. The daemon does not depend on it. |
 | `credvalet` | Command-line tool. |
 | `credvaletd` | The daemon without the app: in a terminal, or in the background as a job of launchd that `credvalet service install` sets up. Also the program that starts commands for `credvalet run`. |
 | `CredValetApp` | Menu bar app. Hosts the daemon in its own process and provides the UI. |
@@ -692,6 +693,64 @@ closed record, should one exist.
 An entry written before `ids` were kept is read by name: it is kept from
 clients if a record that is closed now has a name it gives, unless it is a
 client's own refused request to add. SECURITY.md says what that misses.
+
+## Updates
+
+`CredValetUpdate` is used by the three programs a person runs: the app,
+`credvalet` and `credvaletd`. `CredValetDaemon` does not link it, so the
+code that serves the vault makes no request of its own to anybody.
+
+**The look.** `UpdateCheck` sends one request to
+`github.com/<repository>/releases/latest` and reads a version out of the
+address GitHub sends on to (`…/releases/tag/v1.2.3`). Nothing else is
+taken from the answer: no body is read, and what is not three numbers is
+not a version (`ReleaseVersion`). The session keeps no cookies and no
+cache, and follows a redirect only to https.
+
+**What is known** is kept in `update.json` next to the vault
+(`UpdateState`): whether the daily look is on, when GitHub was asked and
+answered, the newest version, and which version the person has been told
+of or has put away. The three programs share it, so GitHub is asked once
+a day whichever of them runs. The file is never what an update is made
+from: any program running as the person can write it.
+
+**Who looks, and how it is said:**
+
+| Program | Looks | Says |
+| --- | --- | --- |
+| The app (`UpdateModel`) | 20 s after its start, then whenever a day has gone by. Not with a development switch. | A band in the main window and in the quick access panel, a dot on the menu bar item, and Settings → Software Update. "Later" puts the band away until the next release. |
+| `credvalet` (`UpdateNotice`) | In a process of its own that it starts and does not wait for, when a day has gone by. | One line on standard error, once a day, and a row in `credvalet status`. Only for commands a person types, and only when input and errors are both a terminal: what an agent reads from a command is never changed. |
+| `credvaletd` (`ServiceNotice`) | Only with `--approve dialog` and the key in the keychain, which is how the service runs it: a minute after its start, then whenever a day has gone by. | A line in its log, and one dialog for each release. |
+
+**The update** (`ReleaseFetcher`, then `AppInstall` or `ProgramInstall`)
+asks GitHub again, downloads `SHA256SUMS` and one archive into a folder of
+its own, and takes what is in the archive only if all of this holds:
+
+1. the archive matches its checksum;
+2. what it holds is the app, or the two programs, as plain files and
+   folders, with no link in the place of one;
+3. each program is signed with the Developer ID of this project and the
+   hardened runtime, checked with the system's own verification and the
+   requirement `install.sh` uses;
+4. the program says the version that was asked for;
+5. that version is newer than the one that runs. An update never goes back.
+
+A program that is not itself signed by the project does not replace
+itself: it was built on this Mac, the release is a different program to
+the keychain, and the person is told how to update a build instead.
+
+The app is replaced by two renames, with the old one kept beside it until
+the new one has been checked in its place, and put back if that fails. A
+small shell process waits for the app to quit and opens the new one. The
+two programs are each copied beside their name, checked there once more
+(signature, hardened runtime, version), and renamed over the old ones only
+when both have passed. Where the folder is not the person's this is done
+with `sudo`, which is handed the open file and never a path outside the
+folder. `credvalet service install` of the new release is run if a service
+was installed, so that the daemon in the background is the new one.
+
+What was downloaded lies in a folder the person's own programs can write,
+so the last check is always made on the copy that is about to be used.
 
 ## Module contracts
 

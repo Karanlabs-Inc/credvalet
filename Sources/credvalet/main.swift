@@ -26,7 +26,10 @@ struct CredValet: ParsableCommand {
             RunCommand.self, HTTPCommand.self, TestCommand.self, CheckCommand.self, SSHCommand.self, GitSigningCommand.self,
             GrantsCommand.self, SessionCommand.self, RulesCommand.self, AuditCommand.self,
             SetupCommand.self, ServerKeysCommand.self, MCPCommand.self, HookCommand.self, ServiceCommand.self,
+            UpdateCommand.self,
         ])
 }
 
+// Before the command, which ends the program when it is done.
+UpdateNotice.show()
 CredValet.main()

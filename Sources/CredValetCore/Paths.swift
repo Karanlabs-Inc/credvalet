@@ -43,6 +43,9 @@ public struct CredValetPaths: Sendable, Equatable {
     public var certificateFile: URL { home.appendingPathComponent("credvalet-ca.pem") }
     /// Held by the running daemon so two never share a vault.
     public var lockFile: URL { home.appendingPathComponent("daemon.lock") }
+    /// What is known about newer releases, and whether to look for them.
+    /// Nothing of the vault is in it.
+    public var updateState: URL { home.appendingPathComponent("update.json") }
 
     /// Creates the directory with owner-only permissions.
     public func ensureHome() throws {

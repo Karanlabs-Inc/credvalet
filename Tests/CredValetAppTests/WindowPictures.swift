@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import CredValetCore
 import CredValetDaemon
+import CredValetUpdate
 @testable import CredValetApp
 
 /// Draws the app's windows into PNG files, so that they can be looked at
@@ -275,9 +276,96 @@ final class WindowPictures: XCTestCase {
             size: NSSize(width: menuBar.width, height: menuBar.height + 70), to: "quick-access-changed-from-outside",
             frameless: true, in: folder)
 
+        // The notice about a newer release: as it is found, while it is
+        // downloaded, after an update that did not go through, for a copy
+        // that was built here, and the part of Settings about it. GitHub
+        // is made up, and nothing is downloaded.
+        let made = try MadeUpUpdates()
+        defer { made.remove() }
+        let found = made.model(latest: "0.3.0")
+        await found.checkNow()
+        let listed = MainNavigation()
+        listed.show(try Ref("myapp/stripe"))
+        for (name, look) in [("update-available", AppAppearance.light), ("update-available-dark", .dark)] {
+            try await draw(
+                MainView(store: store, navigation: listed, hotkeys: hotkeys, appearance: appearance, updates: found),
+                size: Self.main, to: name, mainWindow: true, appearance: look, in: folder)
+        }
+        for (name, look) in [("quick-access-update-available", AppAppearance.light), ("quick-access-update-available-dark", .dark)] {
+            try await draw(
+                QuickAccessView(
+                    store: store, model: quick, style: .menuBar, updates: found, onClose: {}, onOpen: { _ in }),
+                size: NSSize(width: menuBar.width, height: menuBar.height + 40), to: name,
+                frameless: true, appearance: look, then: { quick.query = "" }, in: folder)
+        }
+        let settingsPage = MainNavigation()
+        settingsPage.section = .settings
+        for (name, look) in [("settings-update-available", AppAppearance.light), ("settings-update-available-dark", .dark)] {
+            try await draw(
+                MainView(store: store, navigation: settingsPage, hotkeys: hotkeys, appearance: appearance, updates: found),
+                size: NSSize(width: Self.main.width, height: 1500), to: name, mainWindow: true, appearance: look,
+                in: folder)
+        }
+
+        let onItsWay = made.model(latest: "0.3.0") { _, _, progress in
+            progress(.downloading(0.42))
+            try await Task.sleep(for: .seconds(600))
+        }
+        await onItsWay.checkNow()
+        let downloading = Task { await onItsWay.install(ReleaseVersion(0, 3, 0), over: made.bundle) }
+        await eventually("the download is under way") { onItsWay.activity == .downloading(0.42) }
+        try await draw(
+            MainView(store: store, navigation: listed, hotkeys: hotkeys, appearance: appearance, updates: onItsWay),
+            size: Self.main, to: "update-downloading", mainWindow: true, in: folder)
+        try await draw(
+            QuickAccessView(
+                store: store, model: quick, style: .menuBar, updates: onItsWay, onClose: {}, onOpen: { _ in }),
+            size: NSSize(width: menuBar.width, height: menuBar.height + 50), to: "quick-access-update-downloading",
+            frameless: true, in: folder)
+        downloading.cancel()
+        await downloading.value
+
+        let notInstalled = made.model(latest: "0.3.0") { _, _, _ in
+            throw CredValetError.denied(
+                "CredValet.app is not signed by the \(Brand.displayName) project. Nothing was installed.")
+        }
+        await notInstalled.checkNow()
+        await notInstalled.install(ReleaseVersion(0, 3, 0), over: made.bundle)
+        for (name, look) in [("update-not-installed", AppAppearance.light), ("update-not-installed-dark", .dark)] {
+            try await draw(
+                MainView(store: store, navigation: listed, hotkeys: hotkeys, appearance: appearance, updates: notInstalled),
+                size: Self.main, to: name, mainWindow: true, appearance: look, in: folder)
+        }
+        try await draw(
+            QuickAccessView(
+                store: store, model: quick, style: .menuBar, updates: notInstalled, onClose: {}, onOpen: { _ in }),
+            size: NSSize(width: menuBar.width, height: menuBar.height + 90), to: "quick-access-update-not-installed",
+            frameless: true, in: folder)
+
+        let builtHere = made.model(latest: "0.3.0", builtHere: true)
+        await builtHere.checkNow()
+        try await draw(
+            MainView(store: store, navigation: listed, hotkeys: hotkeys, appearance: appearance, updates: builtHere),
+            size: Self.main, to: "update-available-built-here", mainWindow: true, in: folder)
+        try await draw(
+            MainView(store: store, navigation: settingsPage, hotkeys: hotkeys, appearance: appearance, updates: builtHere),
+            size: NSSize(width: Self.main.width, height: 1500), to: "settings-update-built-here", mainWindow: true,
+            in: folder)
+
+        made.store.change { $0 = UpdateState() }
+        let upToDate = made.model(latest: "0.2.0")
+        await upToDate.checkNow()
+        try await draw(
+            MainView(store: store, navigation: settingsPage, hotkeys: hotkeys, appearance: appearance, updates: upToDate),
+            size: NSSize(width: Self.main.width, height: 1500), to: "settings-update-latest", mainWindow: true,
+            in: folder)
+
         // The item in the menu bar in each of its states, on a light and
         // on a dark bar: the system colours the pictures, as it does here.
-        let states = [MenuBarIcon.key, MenuBarIcon.waiting, MenuBarIcon.done, MenuBarIcon.failed, MenuBarIcon.warning]
+        let states = [
+            MenuBarIcon.key, MenuBarIcon.waiting, MenuBarIcon.done, MenuBarIcon.failed, MenuBarIcon.warning,
+            MenuBarIcon.update,
+        ]
         try await draw(
             VStack(spacing: 0) {
                 ForEach([false, true], id: \.self) { dark in
@@ -287,11 +375,11 @@ final class WindowPictures: XCTestCase {
                         }
                     }
                     .foregroundStyle(dark ? Color.white : Color.black)
-                    .frame(width: 220, height: 28)
+                    .frame(width: 260, height: 28)
                     .background(dark ? Color(white: 0.16) : Color(white: 0.93))
                 }
             },
-            size: NSSize(width: 220, height: 56), to: "menu-bar-icons", frameless: true, in: folder)
+            size: NSSize(width: 260, height: 56), to: "menu-bar-icons", frameless: true, in: folder)
 
         // Every logo there is, and after them the letters of services
         // that have none: to look them over after one was added.
