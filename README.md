@@ -6,7 +6,7 @@ Keep your API keys, tokens, SSH keys, and server details in one encrypted vault 
 
 [Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Roadmap](docs/ROADMAP.md)
 
-> **Status: early (v0.1, macOS).** Nobody outside the project has audited it yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
+> **Status: early (v0.2, macOS).** Nobody outside the project has audited it yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
 
 <img src="docs/images/records.webp" width="760" alt="The CredValet Records window: keys for Claude, OpenAI, xAI, Cloudflare, Hetzner, ElevenLabs, fal and Shopify under their projects, and the details of infra/cloudflare.">
 

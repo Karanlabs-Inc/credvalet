@@ -318,10 +318,10 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
 - Nothing checks the installer itself. It comes over HTTPS from GitHub,
   and whoever can change this repository can change it. If that matters
   to you, download it, read it, and then run it. It does not ask whether
-  a release is notarized. It was not tried with the real `sudo`, only
-  with a stand-in, and not against GitHub's own address, which answers
-  only once the repository is public: the files were taken from a folder,
-  and over HTTP from the same Mac.
+  a release is notarized. The CLI path (`--prefix`, `--no-service`) was
+  tried against GitHub's public release on 2026-12-21; the `--app` path
+  and the real `sudo` prompt have not been tried against GitHub (only
+  with a stand-in `sudo`, from a local folder and over local HTTP).
 - With `--insecure-file-key` any program running as you can read the key.
 - The first start is a moment of trust. If there is no vault yet and a
   master key is already waiting in the keychain, credvalet refuses to start
