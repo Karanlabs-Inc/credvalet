@@ -242,6 +242,23 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(session.unclaimed(), [])
     }
 
+    /// A client with nothing to say may leave `params` and `arguments`
+    /// out, and some write `null` in their place. Both mean none.
+    func testNullStandsForParamsAndArgumentsThatAreLeftOut() {
+        session.send(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":null}"#)
+        XCTAssertEqual(session.reply(to: 1)?["result"], [:])
+        session.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":null}"#)
+        XCTAssertNotNil(session.reply(to: 2)?["result"]?["tools"]?.array)
+        session.send(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":null}}"#)
+        let reply = MCPSession.toolReply(session.reply(to: 3) ?? .null)
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertEqual(reply.json, [:])
+        // A tool still needs its name.
+        session.send(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":null}"#)
+        XCTAssertEqual(code(session.reply(to: 4)), -32602)
+        XCTAssertEqual(session.unclaimed(), [])
+    }
+
     func testMalformedInputGetsAParseErrorAndServiceGoesOn() {
         for line in [#"{"jsonrpc": "2.0", "method""#, "not json at all", "{]", #"{"jsonrpc":"2.0","id":1,"method":"ping"} trailing"#, "{\"a\":1,}"] {
             session.send(line)
@@ -415,6 +432,75 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(session.unclaimed(), [])
     }
 
+    /// Two calls under one id could not be told apart by a cancellation,
+    /// nor by the client when they answer. The second is refused, and
+    /// the first is still the one a cancellation reaches.
+    func testAnIdThatIsInUseIsNotTakenTwice() {
+        let first = session.post("tools/call", ["name": "slow"], id: "same")
+        XCTAssertTrue(tools.waitForStarted(1))
+
+        session.post("tools/call", ["name": "slow"], id: "same")
+        let refusal = session.reply(to: "same", within: 5)
+        XCTAssertEqual(code(refusal), -32600)
+        XCTAssertEqual(refusal?["error"]?["message"]?.string, "Invalid Request: a call with this id is still in progress")
+        XCTAssertEqual(tools.started, 1, "the second call ran")
+        // In a batch as well.
+        session.send(#"[{"jsonrpc":"2.0","id":"same","method":"tools/call","params":{"name":"count"}}]"#)
+        let batch = session.next(within: 5)?.array ?? []
+        XCTAssertEqual(batch.map { code($0) }, [-32600])
+        XCTAssertEqual(tools.counted, 0)
+
+        session.notify("notifications/cancelled", ["requestId": "same"])
+        XCTAssertTrue(eventually { self.tools.cancelled == 1 }, "the first call could no longer be cancelled")
+        XCTAssertNil(session.reply(to: first, within: 0.3))
+        // Cancelled, the id is free again.
+        let again = session.request("tools/call", ["name": "echo", "arguments": ["n": 1]], id: "same")
+        XCTAssertEqual(MCPSession.toolReply(again).json, ["n": 1])
+        XCTAssertEqual(session.unclaimed(), [])
+    }
+
+    /// A batch waits for the calls in it. It is not a call more.
+    func testABatchDoesNotCountAsACall() {
+        let limit = MCPServer.maximumConcurrentCalls
+        let ids = (0..<(limit - 1)).map { _ in session.post("tools/call", ["name": "slow"]) }
+        XCTAssertTrue(tools.waitForStarted(limit - 1))
+
+        session.send(#"[{"jsonrpc":"2.0","id":"in-a-batch","method":"tools/call","params":{"name":"echo","arguments":{"n":1}}}]"#)
+        let batch = session.next(within: 5)?.array ?? []
+        XCTAssertEqual(batch.count, 1)
+        let reply = MCPSession.toolReply(batch.first ?? .null)
+        XCTAssertFalse(reply.isError, reply.text)
+
+        tools.release()
+        for id in ids {
+            XCTAssertEqual(MCPSession.toolReply(session.reply(to: id) ?? .null).text, "done")
+        }
+    }
+
+    func testOnlySoManyBatchesRunAtOnce() {
+        let limit = MCPServer.maximumConcurrentCalls
+        // Each of these waits for a call that will not end yet.
+        for number in 0..<limit {
+            session.send(#"[{"jsonrpc":"2.0","id":"batch-\#(number)","method":"tools/call","params":{"name":"slow"}}]"#)
+        }
+        XCTAssertTrue(tools.waitForStarted(limit))
+
+        session.send(#"[{"jsonrpc":"2.0","id":"one-more","method":"ping"}]"#)
+        let refusal = session.next(within: 5)
+        XCTAssertEqual(code(refusal), -32000)
+        XCTAssertEqual(refusal?["id"], JSON.null)
+        XCTAssertEqual(session.request("ping", within: 5)["result"], [:])
+
+        tools.release()
+        var answers = 0
+        while answers < limit, let batch = session.next(within: 5)?.array {
+            for reply in batch { XCTAssertEqual(MCPSession.toolReply(reply).text, "done") }
+            answers += batch.count
+        }
+        XCTAssertEqual(answers, limit)
+        XCTAssertEqual(session.unclaimed(), [])
+    }
+
     func testOnlySoManyCallsRunAtOnce() {
         let limit = MCPServer.maximumConcurrentCalls
         let ids = (0..<limit).map { _ in session.post("tools/call", ["name": "slow"]) }
@@ -461,6 +547,28 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(tools.cancelled, 1)
         XCTAssertNil(session.reply(to: id, within: 0.1))
         XCTAssertEqual(session.protocolViolations, [])
+    }
+
+    /// Once the calls in progress have been stopped, a batch does not go
+    /// on to its next call: nobody would be left to stop that one.
+    func testABatchStartsNoCallOnceTheOthersWereStopped() throws {
+        let tools = FakeTools()
+        let session = try MCPSession(tools: tools.all, closingGrace: 0.3)
+        session.send(
+            #"[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow"}},"#
+                + #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"count"}}]"#)
+        XCTAssertTrue(tools.waitForStarted(1))
+        XCTAssertTrue(session.finish(within: 5))
+        XCTAssertEqual(tools.cancelled, 1)
+        XCTAssertEqual(tools.counted, 0, "a call began after the calls in progress were stopped")
+        // The stopped call has no answer. The one that never began says so.
+        let batch = session.next(within: 1)?.array ?? []
+        XCTAssertEqual(batch.map { $0["id"] ?? "missing" }, [2])
+        let reply = MCPSession.toolReply(batch.first ?? .null)
+        XCTAssertTrue(reply.isError)
+        XCTAssertTrue(reply.text.contains("closing"), reply.text)
+        XCTAssertEqual(session.protocolViolations, [])
+        XCTAssertEqual(session.log, [])
     }
 
     func testALastLineWithoutANewlineStillCounts() {

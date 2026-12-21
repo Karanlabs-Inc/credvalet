@@ -27,6 +27,9 @@ enum MCP {
         static let methodNotFound = -32601
         static let invalidParams = -32602
         static let internalError = -32603
+        /// In the range JSON-RPC leaves to the server: it has too much
+        /// to do to take this on.
+        static let serverBusy = -32000
         static let unsupportedProtocolVersion = -32022
     }
 
@@ -114,6 +117,13 @@ public final class MCPServer: @unchecked Sendable {
     private var calls: [String: CallContext] = [:]
     /// Work that still owes the client a reply: tool calls and batches.
     private var running = 0
+    /// How many of those are tool calls. This is what the limit is on: a
+    /// batch that is waiting for a call of its own is not a call more.
+    private var runningCalls = 0
+    private var runningBatches = 0
+    /// True once the input has ended and the calls still in progress
+    /// were told to stop. No call begins after that.
+    private var closing = false
 
     /// A server with credvalet's tools.
     ///
@@ -179,16 +189,25 @@ public final class MCPServer: @unchecked Sendable {
             write(Self.failure(id: .null, MCP.ErrorCode.invalidRequest, "Invalid Request: an empty batch"))
             return
         }
+        // Each batch has a thread of its own, so there are only so many.
         state.lock()
-        running += 1
+        let room = runningBatches < Self.maximumConcurrentCalls
+        if room {
+            runningBatches += 1
+            running += 1
+        }
         state.unlock()
+        guard room else {
+            write(Self.failure(id: .null, MCP.ErrorCode.serverBusy, "Too many batches are in progress. Wait for some to finish."))
+            return
+        }
         Thread.detachNewThread { [self] in
             var replies: [JSON] = []
             for element in batch {
                 handle(element, concurrently: false) { replies.append($0) }
             }
             if !replies.isEmpty { write(.array(replies)) }
-            finished()
+            finished(.batch)
         }
     }
 
@@ -222,7 +241,7 @@ public final class MCPServer: @unchecked Sendable {
             respond(Self.failure(id: .null, MCP.ErrorCode.invalidRequest, "Invalid Request: an id is a string or a number"))
             return
         }
-        let params = message["params"] ?? .object([])
+        let params = Self.objectIfAbsent(message["params"])
         guard case .object = params else {
             respond(Self.failure(id: id, MCP.ErrorCode.invalidParams, "Invalid params: params is an object"))
             return
@@ -295,15 +314,28 @@ public final class MCPServer: @unchecked Sendable {
                 respond(Self.failure(id: id, MCP.ErrorCode.invalidParams, "Unknown tool: \(name)"))
                 return
             }
-            let arguments = params["arguments"] ?? .object([])
+            let arguments = Self.objectIfAbsent(params["arguments"])
             guard case .object = arguments else {
                 respond(Self.failure(id: id, MCP.ErrorCode.invalidParams, "Invalid params: arguments is an object"))
                 return
             }
             // The call is on the books before this returns, so that a
             // cancellation on the next line finds it.
-            guard let context = begin(id) else {
+            let context: CallContext
+            switch begin(id) {
+            case .began(let begun):
+                context = begun
+            case .tooMany:
                 succeed(Self.toolResult(text: "Too many calls are in progress. Wait for some to finish.", isError: true))
+                return
+            case .idInUse:
+                // Two calls under one id could not be told apart: not by
+                // a cancellation, and not by the client when they answer.
+                respond(Self.failure(
+                    id: id, MCP.ErrorCode.invalidRequest, "Invalid Request: a call with this id is still in progress"))
+                return
+            case .closing:
+                succeed(Self.toolResult(text: "The server is closing. The call was not started.", isError: true))
                 return
             }
             let work = { [self] in
@@ -312,7 +344,7 @@ public final class MCPServer: @unchecked Sendable {
                 // the end of the input the server waits for that count to
                 // reach zero and is gone the moment it does.
                 if settle(id, context) { succeed(result) }
-                finished()
+                finished(.call)
             }
             if concurrently {
                 Thread.detachNewThread(work)
@@ -327,21 +359,46 @@ public final class MCPServer: @unchecked Sendable {
     /// Notifications are never answered, known or not.
     private func notification(_ method: String, _ params: JSON?) {
         guard method == "notifications/cancelled", let id = params?["requestId"] else { return }
+        // Off the books at once: the call sends no reply any more, so its
+        // id is free for the next request, whenever the tool notices.
         state.lock()
-        let context = calls[id.serialized()]
+        let context = calls.removeValue(forKey: id.serialized())
         state.unlock()
         // Unknown, finished already or malformed: nothing to do.
         context?.cancel()
     }
 
-    private func begin(_ id: JSON) -> CallContext? {
+    /// `params` and `arguments` may be left out. A client with nothing to
+    /// say may also write `null` in their place, which means the same.
+    private static func objectIfAbsent(_ value: JSON?) -> JSON {
+        switch value {
+        case nil, .null?: return .object([])
+        case let value?: return value
+        }
+    }
+
+    private enum Beginning {
+        case began(CallContext)
+        /// As many calls as may run at once are running.
+        case tooMany
+        /// A call with this id has not answered yet.
+        case idInUse
+        /// The input has ended and the server is on its way out.
+        case closing
+    }
+
+    private func begin(_ id: JSON) -> Beginning {
         state.lock()
         defer { state.unlock() }
-        guard running < Self.maximumConcurrentCalls else { return nil }
+        guard !closing else { return .closing }
+        let key = id.serialized()
+        guard calls[key] == nil else { return .idInUse }
+        guard runningCalls < Self.maximumConcurrentCalls else { return .tooMany }
         let context = CallContext()
-        calls[id.serialized()] = context
+        calls[key] = context
+        runningCalls += 1
         running += 1
-        return context
+        return .began(context)
     }
 
     /// Takes a call that has its result off the books, so that a late
@@ -355,10 +412,19 @@ public final class MCPServer: @unchecked Sendable {
         return !context.isCancelled
     }
 
+    private enum Work {
+        case call
+        case batch
+    }
+
     /// A piece of work has written what it had to write.
-    private func finished() {
+    private func finished(_ work: Work) {
         state.lock()
         running -= 1
+        switch work {
+        case .call: runningCalls -= 1
+        case .batch: runningBatches -= 1
+        }
         state.broadcast()
         state.unlock()
     }
@@ -384,9 +450,12 @@ public final class MCPServer: @unchecked Sendable {
         state.lock()
         let deadline = Date().addingTimeInterval(closingGrace)
         while running > 0, state.wait(until: deadline) {}
+        // Nothing begins from here on. A batch that is still going
+        // through its messages would otherwise start its next call after
+        // the ones in progress were stopped, with nobody left to stop it.
+        closing = true
         let remaining = Array(calls.values)
         state.unlock()
-        guard !remaining.isEmpty else { return }
         for context in remaining { context.cancel() }
         state.lock()
         let last = Date().addingTimeInterval(1)
