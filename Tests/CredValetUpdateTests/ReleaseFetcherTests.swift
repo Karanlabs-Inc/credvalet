@@ -207,7 +207,159 @@ final class ReleaseFetcherTests: XCTestCase {
         ])
         try MadeUpRelease.writeSums(in: release)
         let refused = await refusal(.programs, fetcher())
-        XCTAssertTrue(refused?.message.contains("has no \(Brand.cli)d in it") == true, refused?.message ?? "")
+        XCTAssertEqual(refused?.code, .denied)
+        XCTAssertTrue(refused?.message.contains("which is a link or not a file") == true, refused?.message ?? "")
+    }
+
+    // MARK: An archive that anybody could have made
+
+    // The archive is unpacked before any signature can be read: the
+    // signature is on the programs inside it. Whoever can put files into
+    // a release can put any archive there, with a list of sums to match.
+
+    private func top(_ kind: InstallKind) -> String {
+        kind == .app ? "\(Brand.displayName).app" : "\(Brand.cli)-cli"
+    }
+
+    /// A folder like the one a release is packed from, with a file
+    /// `stray` beside what belongs in the archive.
+    private func staging(_ kind: InstallKind) throws -> URL {
+        let staging = try folder.folder("staging-\(UUID().uuidString.prefix(6))")
+        switch kind {
+        case .app:
+            _ = try MadeUpRelease.app(in: staging)
+        case .programs:
+            let programs = staging.appendingPathComponent(top(kind))
+            try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+            for program in [Brand.cli, "\(Brand.cli)d"] {
+                try FileManager.default.copyItem(at: MadeUpRelease.tool, to: programs.appendingPathComponent(program))
+            }
+        }
+        try Data("made up".utf8).write(to: staging.appendingPathComponent("stray"))
+        return staging
+    }
+
+    /// Packs `staging` with `tar`, which writes both kinds of archive,
+    /// puts the result in the place of the release's own and writes the
+    /// list of sums anew.
+    ///
+    /// - Returns: the names in the archive, as `tar` reads them back.
+    @discardableResult
+    private func pack(_ kind: InstallKind, from staging: URL, _ arguments: [String]) throws -> [String] {
+        let archive = release.appendingPathComponent(kind.archive)
+        try FileManager.default.removeItem(at: archive)
+        let format = kind == .app ? ["--format", "zip"] : ["-z"]
+        try MadeUpRelease.shell(["/usr/bin/tar", "-c", "-f", archive.path, "-C", staging.path] + format + arguments)
+        try MadeUpRelease.writeSums(in: release)
+        return ReleaseFetcher.run(["/usr/bin/tar", "-tf", archive.path], withErrors: false).output
+            .split(separator: "\n").map(String.init)
+    }
+
+    /// Everything under the folder of this test with this name.
+    private func found(_ name: String) -> [String] {
+        (FileManager.default.enumerator(atPath: folder.url.path)?.allObjects as? [String] ?? [])
+            .filter { ($0 as NSString).lastPathComponent == name }
+    }
+
+    func testANameThatLeadsOutOfTheArchiveIsNotUnpacked() async throws {
+        for kind in [InstallKind.app, .programs] {
+            let staging = try staging(kind)
+            let names = try pack(kind, from: staging, ["-s", ",^stray$,../escaped,", top(kind), "stray"])
+            XCTAssertTrue(names.contains("../escaped"), "the archive is not what this test is about: \(names.suffix(3))")
+            let before = try workFolders()
+            let refused = await refusal(kind, fetcher())
+            XCTAssertEqual(refused?.code, .denied, kind.archive)
+            XCTAssertTrue(refused?.message.contains("which is outside of \(top(kind))") == true, refused?.message ?? "")
+            XCTAssertEqual(found("escaped"), [], kind.archive)
+            XCTAssertEqual(try workFolders(), before)
+        }
+    }
+
+    func testANameThatStartsAtTheRootIsNotUnpacked() async throws {
+        for kind in [InstallKind.app, .programs] {
+            let staging = try staging(kind)
+            let target = folder.url.appendingPathComponent("escaped").path
+            let names = try pack(kind, from: staging, ["-P", "-s", ",^stray$,\(target),", top(kind), "stray"])
+            XCTAssertTrue(names.contains(target), "the archive is not what this test is about: \(names.suffix(3))")
+            let refused = await refusal(kind, fetcher())
+            XCTAssertEqual(refused?.code, .denied, kind.archive)
+            XCTAssertEqual(found("escaped"), [], kind.archive)
+        }
+    }
+
+    func testWhatLiesBesideTheReleaseInItsArchiveIsNotUnpacked() async throws {
+        for kind in [InstallKind.app, .programs] {
+            let staging = try staging(kind)
+            try pack(kind, from: staging, [top(kind), "stray"])
+            let refused = await refusal(kind, fetcher())
+            XCTAssertEqual(refused?.code, .denied, kind.archive)
+            XCTAssertTrue(refused?.message.contains("holds stray, which is outside of") == true, refused?.message ?? "")
+        }
+    }
+
+    /// A link is where a later file could be written through, and what a
+    /// signature is read through. A release has none.
+    func testALinkAnywhereInTheReleaseIsNotTaken() async throws {
+        let outside = try folder.folder("outside")
+        for kind in [InstallKind.app, .programs] {
+            let staging = try staging(kind)
+            let inside = kind == .app ? "\(top(kind))/Contents/Resources/link" : "\(top(kind))/link"
+            try FileManager.default.createSymbolicLink(
+                at: staging.appendingPathComponent(inside), withDestinationURL: outside)
+            try pack(kind, from: staging, [top(kind)])
+            let refused = await refusal(kind, fetcher())
+            XCTAssertEqual(refused?.code, .denied, kind.archive)
+            XCTAssertTrue(refused?.message.contains("which is a link or not a file") == true, refused?.message ?? "")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), [])
+    }
+
+    /// A file that is written through a link, to a place outside.
+    func testAFileThatGoesThroughALinkIsNotWritten() async throws {
+        let outside = try folder.folder("outside")
+        let staging = try staging(.programs)
+        let programs = staging.appendingPathComponent(top(.programs))
+        try FileManager.default.createSymbolicLink(at: programs.appendingPathComponent("way"), withDestinationURL: outside)
+        // The link first, then a file whose name goes through it.
+        let names = try pack(
+            .programs, from: staging, ["-s", ",^stray$,\(top(.programs))/way/escaped,", top(.programs), "stray"])
+        XCTAssertTrue(names.contains("\(top(.programs))/way/escaped"), "\(names.suffix(3))")
+        let refused = await refusal(.programs, fetcher())
+        XCTAssertNotNil(refused)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), [])
+        XCTAssertEqual(found("escaped"), [])
+    }
+
+    func testAFileUnderTwoNamesIsNotTaken() async throws {
+        let staging = try staging(.programs)
+        let programs = staging.appendingPathComponent(top(.programs))
+        try FileManager.default.linkItem(
+            at: programs.appendingPathComponent(Brand.cli), to: programs.appendingPathComponent("also"))
+        try pack(.programs, from: staging, [top(.programs)])
+        let refused = await refusal(.programs, fetcher())
+        XCTAssertEqual(refused?.code, .denied)
+        XCTAssertTrue(refused?.message.contains("which is a link or not a file") == true, refused?.message ?? "")
+    }
+
+    func testWhatIsNoArchiveIsSaidToBeNone() async throws {
+        let archive = release.appendingPathComponent(InstallKind.app.archive)
+        try Data("not an archive".utf8).write(to: archive)
+        try MadeUpRelease.writeSums(in: release)
+        let refused = await refusal(.app, fetcher())
+        XCTAssertTrue(refused?.message.contains("is not an archive of a release") == true, refused?.message ?? "")
+    }
+
+    func testANameBelongsOnlyInTheFolderOfTheRelease() {
+        let top = "\(Brand.cli)-cli"
+        for name in [top, "\(top)/", "\(top)/\(Brand.cli)", "\(top)/a/b/c", "\(top)/a/"] {
+            XCTAssertTrue(ReleaseFetcher.belongs(name, in: top), name)
+        }
+        for name in [
+            "", "/", "stray", "../escaped", "/\(top)/x", "\(top)/../x", "\(top)/a/../../x", "\(top)//x", "\(top)/./x",
+            "\(top)-other/x", "./\(top)/x", "..", "\(top)/..", "__MACOSX/\(top)/._x",
+        ] {
+            XCTAssertFalse(ReleaseFetcher.belongs(name, in: top), name)
+        }
     }
 
     // MARK: A release as it is published

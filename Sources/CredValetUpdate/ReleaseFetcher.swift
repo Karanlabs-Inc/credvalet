@@ -114,7 +114,7 @@ public struct ReleaseFetcher: Sendable {
             let tool: URL
             switch kind {
             case .app:
-                try Self.unpack(["/usr/bin/ditto", "-x", "-k", archive.path, unpacked.path], kind.archive)
+                try Self.unpack(archive, into: unpacked, holding: "\(Brand.displayName).app", called: kind.archive)
                 item = unpacked.appendingPathComponent("\(Brand.displayName).app")
                 tool = item.appendingPathComponent("Contents/Helpers/\(Brand.cli)")
                 guard Self.isFolder(item) else {
@@ -131,7 +131,7 @@ public struct ReleaseFetcher: Sendable {
                     throw CredValetError.denied("the app of the release is not \(Brand.displayName). Nothing was installed.")
                 }
             case .programs:
-                try Self.unpack(["/usr/bin/tar", "-xzf", archive.path, "-C", unpacked.path], kind.archive)
+                try Self.unpack(archive, into: unpacked, holding: "\(Brand.cli)-cli", called: kind.archive)
                 item = unpacked.appendingPathComponent("\(Brand.cli)-cli")
                 tool = item.appendingPathComponent(Brand.cli)
                 for program in [Brand.cli, "\(Brand.cli)d"] {
@@ -228,12 +228,81 @@ public struct ReleaseFetcher: Sendable {
         }
     }
 
-    private static func unpack(_ arguments: [String], _ name: String) throws {
-        let result = run(arguments)
+    /// More files than a release ever holds: not one.
+    static let mostEntries = 5000
+
+    /// Unpacks the archive of a release into `folder`, which was just
+    /// made and is empty.
+    ///
+    /// Nothing says yet who made the archive: the signature is on the
+    /// programs inside it, and the list of checksums comes from where the
+    /// archive came from. So it is unpacked as something anybody could
+    /// have made, in three steps, each of which stops it:
+    ///
+    /// 1. Its names are read first. Every one of them has to lie in the
+    ///    one folder a release holds, `top`, with no `..` in it.
+    /// 2. `tar` unpacks it, the zip as well. It reads the names the way
+    ///    it read them for step 1, and it refuses what would be written
+    ///    outside the folder: a name with `..` in it, and a file that
+    ///    would go through a link. Owners, flags, attributes and the
+    ///    bits that give a program another account's rights are left out,
+    ///    whoever runs this.
+    /// 3. What lies there afterwards has to be that one folder, holding
+    ///    plain files and folders: no link of either kind, and nothing
+    ///    else that is not a file.
+    ///
+    /// What this does not do is keep the archive from the code that
+    /// reads it: `tar` has parsed it by the time anything is refused.
+    static func unpack(_ archive: URL, into folder: URL, holding top: String, called name: String) throws {
+        let listed = run(["/usr/bin/tar", "-tf", archive.path], timeout: 120, withErrors: false)
+        let entries = listed.output.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        guard listed.status == 0, !entries.isEmpty, entries.count <= mostEntries else {
+            throw CredValetError.failed("\(name) is not an archive of a release that can be read. Nothing was installed.")
+        }
+        if let stray = entries.first(where: { !belongs($0, in: top) }) {
+            throw CredValetError.denied(
+                "\(name) holds \(Printable.clean(stray, limit: 120)), which is outside of \(top). "
+                + "It was not unpacked, and nothing was installed.")
+        }
+
+        let result = run([
+            "/usr/bin/tar", "-x", "-f", archive.path, "-C", folder.path,
+            "--no-same-owner", "--no-same-permissions", "--no-acls", "--no-fflags", "--no-xattrs", "--no-mac-metadata",
+        ])
         guard result.status == 0 else {
             throw CredValetError.failed(
                 "\(name) could not be unpacked (\(Printable.clean(result.output, limit: 300))). Nothing was installed.")
         }
+
+        guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [top],
+              let walk = FileManager.default.enumerator(atPath: folder.path) else {
+            throw CredValetError.denied("\(name) did not unpack to \(top) alone. Nothing was installed.")
+        }
+        var count = 0
+        // The walk does not go through a link to a folder, and what is
+        // asked about a link is asked about the link itself.
+        for case let inside as String in walk {
+            count += 1
+            let attributes = try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(inside).path)
+            let kind = attributes?[.type] as? FileAttributeType
+            if kind == .typeDirectory, count <= mostEntries { continue }
+            guard kind == .typeRegular, (attributes?[.referenceCount] as? NSNumber)?.intValue == 1,
+                  count <= mostEntries else {
+                throw CredValetError.denied(
+                    "\(name) holds \(Printable.clean(inside, limit: 120)), which is a link or not a file. "
+                    + "Nothing was installed.")
+            }
+        }
+    }
+
+    /// Whether a name in an archive lies in the folder `top`: it starts
+    /// there, and no part of it leads up or is empty.
+    static func belongs(_ entry: String, in top: String) -> Bool {
+        var parts = entry.split(separator: "/", omittingEmptySubsequences: false)
+        // A folder is listed with a slash at its end.
+        if parts.count > 1, parts.last == "" { parts.removeLast() }
+        guard let first = parts.first, first == top else { return false }
+        return !parts.contains { $0.isEmpty || $0 == "." || $0 == ".." }
     }
 
     /// A folder that is one itself, and not a link to one.
@@ -259,14 +328,19 @@ public struct ReleaseFetcher: Sendable {
     /// Runs a program, the first argument being its full path, and
     /// returns what it printed and how it ended. A program that takes
     /// longer than `timeout` seconds is stopped.
-    static func run(_ arguments: [String], timeout: TimeInterval = 300) -> (status: Int32, output: String) {
+    ///
+    /// - Parameter withErrors: whether what it says on standard error is
+    ///   part of what is returned. Without it, that is thrown away.
+    static func run(
+        _ arguments: [String], timeout: TimeInterval = 300, withErrors: Bool = true
+    ) -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: arguments[0])
         process.arguments = Array(arguments.dropFirst())
         let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
-        process.standardError = pipe
+        process.standardError = withErrors ? pipe : FileHandle.nullDevice
         do {
             try process.run()
         } catch {

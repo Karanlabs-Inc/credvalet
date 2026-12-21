@@ -373,6 +373,26 @@ was tried by hand on one Mac with macOS 27.2, against a build made with
   that was asked for, and that version has to be newer than the one that
   runs: an update never goes back to an older release, signed or not.
   It does not ask whether a release is notarized.
+- The archive is unpacked before any signature can be read: the
+  signature is on the programs inside it. Until then it is handled as
+  one that anybody could have made. Its names are read first, and it is
+  unpacked only if every one of them lies in the one folder a release
+  holds. `tar` unpacks it, the zip as well: it refuses a name that leads
+  out of the folder and a file that would be written through a link.
+  What lies there afterwards has to be plain files and folders, with no
+  link of either kind among them. Tried on 2026-12-21 with archives made
+  for it: a name with `..` in it, a name that starts at the root, a file
+  beside the release, a link, a file written through a link, and one
+  file under two names were all refused, and nothing was written outside
+  the folder.
+- What that does not close: `tar` has read the archive by the time
+  anything is refused. A fault in the code that reads archives could be
+  reached by whoever can put files into a release, without the Developer
+  ID. A list of checksums signed with a key the programs carry would
+  close it, and there is none yet. `install.sh` unpacks in the same
+  order, the app with `ditto`. Given the same archives on the same day,
+  `ditto` kept a name with `..` and a name from the root inside its
+  folder, and stopped at the file that went through a link.
 - So whoever can publish a release in this repository cannot make your
   copy install something: they would need the Developer ID as well.
   Whoever has both can, and you would be told of their release as of any

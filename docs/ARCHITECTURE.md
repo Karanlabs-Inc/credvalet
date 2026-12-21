@@ -727,8 +727,11 @@ asks GitHub again, downloads `SHA256SUMS` and one archive into a folder of
 its own, and takes what is in the archive only if all of this holds:
 
 1. the archive matches its checksum;
-2. what it holds is the app, or the two programs, as plain files and
-   folders, with no link in the place of one;
+2. every name in it lies in the one folder a release holds, `tar`
+   unpacks it without a complaint, and what lies there afterwards is the
+   app, or the two programs, as plain files and folders with no link
+   among them. The archive is unpacked before a signature can be read,
+   so until step 3 it is handled as one that anybody could have made;
 3. each program is signed with the Developer ID of this project and the
    hardened runtime, checked with the system's own verification and the
    requirement `install.sh` uses;
