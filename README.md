@@ -4,11 +4,11 @@
 
 Tell Claude Code, Codex, Gemini CLI, or OpenCode *"use the Stripe key for myapp"*. You approve it with Touch ID, once or for a while. Your rules decide which hosts, methods and paths the key may reach, and every use goes into a log. credvalet does the authenticated work itself, so the agent gets the result and never reads the secret. API keys, tokens, SSH keys and server details stay encrypted on your Mac.
 
-[Website & Docs](https://karanlabs.com/credvalet/) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Website & Docs](https://karanlabs.com/credvalet/) · [Try it in the browser](https://karanlabs.com/credvalet/#demo) · [Video](https://youtu.be/dkq7RJk1Dn4) · [How it compares](#how-it-compares) · [Install](#install) · [Security Model](SECURITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 > **Status: early (v0.2, macOS).** Nobody outside the project has audited it yet. Read [known limits](SECURITY.md#known-limits) before storing keys you could not rotate.
 
-<img src="docs/images/records.webp" width="760" alt="The CredValet Records window: keys for Claude, OpenAI, xAI, Cloudflare, Hetzner, ElevenLabs, fal and Shopify under their projects, and the details of infra/cloudflare.">
+[<img src="docs/images/video.webp" width="760" alt="Watch the video, 2 minutes: Claude Code asks to use a Stripe key, you approve it with Touch ID, and it gets the answer without reading the key.">](https://youtu.be/dkq7RJk1Dn4)
 
 ## How it works
 
@@ -89,6 +89,9 @@ The Claude Code column is about what it does with keys by itself, from [its docu
 
 CredValet lives in your macOS menu bar with System, Light, and Dark modes, a `⌃⌥⌘K` Quick Search palette (`⏎` copies secret for 30s, `⇧⏎` copies `credvalet://` ref, `⌘⏎` opens record), one-click **Revoke All**, and Touch ID confirmation for every vault change.
 
+<p>
+  <img src="docs/images/records.webp" width="760" alt="The CredValet Records window: keys for Claude, OpenAI, xAI, Cloudflare, Hetzner, ElevenLabs, fal and Shopify under their projects, and the details of infra/cloudflare.">
+</p>
 <p>
   <img src="docs/images/approval-request.webp" width="375" alt="The approval panel: claude-code wants to send a POST request to api.elevenlabs.io with the record media/elevenlabs.">
   &nbsp;
@@ -195,7 +198,7 @@ build/CredValet.app/Contents/MacOS/CredValet --insecure-file-key --no-presence
 
 ## Connect your agents
 
-One command configures **Claude Code**, **Codex**, **Gemini CLI**, and **OpenCode** (preview first with `--print`, undo with `--remove`):
+One command connects **Claude Code**, **Codex**, and **Gemini CLI** (preview first with `--print`, undo with `--remove`). For **OpenCode** it writes the agent rules and prints the command that adds the MCP server:
 
 ```sh
 credvalet setup --print    # preview changes without touching files
@@ -206,7 +209,7 @@ credvalet mcp-keys         # move them into the vault and launch those servers v
 
 - **MCP server:** Lets agents find records, check rules, make requests, run commands, or ask you to store a key, without ever returning a secret.
 - **Agent rules:** Adds a short block to `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` instructing the agent to use credvalet instead of reading keys.
-- **Paste Guard:** Blocks a chat message before it reaches the model if you accidentally paste a key (bypass with `credvalet-allow`). Every edited file is backed up first.
+- **Paste Guard:** Blocks a chat message before it reaches the model if you accidentally paste a key (bypass with `credvalet-allow`). Not available in OpenCode. Every edited file is backed up first.
 
 Full walkthrough: [Coding Agents, MCP Server & Paste Guard](https://karanlabs.com/credvalet/docs/agents-and-mcp/).
 
@@ -253,7 +256,7 @@ credvalet audit verify
 | `credvalet session`, `credvalet grants` | Start multi-record sessions, inspect active grants, or revoke all |
 | `credvalet rules` | Manage global `deny`, `ask`, and `limit` rules across all records |
 | `credvalet audit` | Inspect usage history and verify the hash chain (`audit verify`) |
-| `credvalet setup` | Connect Claude Code, Codex, Gemini CLI, and OpenCode |
+| `credvalet setup` | Connect Claude Code, Codex, and Gemini CLI, and write the agent rules for OpenCode |
 | `credvalet mcp-keys` | Move plaintext API keys from other MCP server configs into the vault |
 | `credvalet mcp` | Run the MCP stdio server (registered automatically by `setup`) |
 | `credvalet service` | Without the app: start the daemon at login (`install`), show how it stands (`status`), take it out (`remove`) |
